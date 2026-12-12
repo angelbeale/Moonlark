@@ -10,7 +10,7 @@ export const PLANET_GRAVITY = 9.8; // m/s² at the planet's surface (like Earth)
 export const MOON_RADIUS = 30;
 // Same density as the planet, so surface gravity scales with radius: 14 × 30/100 = 4.2 m/s².
 export const MOON_GRAVITY = PLANET_GRAVITY * (MOON_RADIUS / PLANET_RADIUS);
-export const MOON_DISTANCE = 280; // center to center
+export const MOON_DISTANCE = PLANET_RADIUS + 100 + MOON_RADIUS; // center to center: its near side 100 m up
 export const MOON_DIR = new THREE.Vector3(0.35, 0.8, 0.45).normalize();
 // The sun circles the planet once every SUN_PERIOD seconds, on an orbit tilted like Earth's axis.
 export const SUN_PERIOD = 120; // seconds per revolution (one full day/night cycle)
@@ -78,7 +78,7 @@ export const WALK_SPEED = 7; // reference speed for the walk animation
 export const AIR_ACCEL = 3;
 export const AIR_DRAG = 0.15;
 export const ATMOSPHERE_HEIGHT = 600; // drag fades by ~1/3 every 600 m up (10× the original 60 m)
-export const ATMOSPHERE_THICKNESS = 150; // edge of the air above the surface: glow shell, breathing, wings
+export const ATMOSPHERE_THICKNESS = 120; // edge of the air above the surface: glow shell, breathing, wings
 
 /* ---------- Space: beyond the atmosphere, gravity on the player is tripled ---------- */
 export const SPACE_GRAVITY_MULT = 3;

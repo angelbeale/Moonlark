@@ -320,6 +320,7 @@ export function animateCharacter(refs, state, dt) {
   const rollGoal = limp ? 0 : grounded ? clamp(bank * 0.25, -0.15, 0.15) : clamp(bank, -0.8, 0.8);
   // In a dive the body follows the flight path all the way, nose down toward the ground.
   const pitchGoal = grounded || limp ? 0
+    : state.inSpace ? 1.45 // out of the air: head down toward the planet, whichever way it's coasting
     : state.diving ? clamp(-Math.atan2(state.vUp, Math.max(speed, 0.5)), -0.7, 1.45)
     : clamp(-Math.atan2(state.vUp, Math.max(speed, 4)) * 0.8, -0.7, 0.7);
   mem.roll += (rollGoal - mem.roll) * k;

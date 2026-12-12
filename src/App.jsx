@@ -58,6 +58,37 @@ function Hints({ started }) {
   );
 }
 
+/**
+ * Touch screens get a first-flight guide instead of written instructions: a blinking arrow to
+ * swipe up, then (once the bird is 50 m up) a blinking line to hold a finger down and glide.
+ */
+function FlightGuide({ started, paused }) {
+  const [stage, setStage] = useState('swipe'); // swipe → glide → done
+  useEffect(() => {
+    const next = (e) => {
+      if (e.detail === 'high') setStage((st) => (st === 'swipe' ? 'glide' : st));
+      if (e.detail === 'glide') setStage('done');
+    };
+    window.addEventListener('game-input', next);
+    return () => window.removeEventListener('game-input', next);
+  }, []);
+  if (!started || paused || stage === 'done') return null;
+  return (
+    <div className="guide" key={stage}>
+      {stage === 'swipe' ? (
+        <svg className="guide-mark" viewBox="0 0 100 160" width="110" height="176" aria-hidden="true">
+          <path d="M50 8 L88 58 H62 V152 H38 V58 H12 Z" fill="#fff" />
+        </svg>
+      ) : (
+        <svg className="guide-mark" viewBox="0 0 320 60" width="320" height="60" aria-hidden="true">
+          <path d="M4 30 L40 6 V24 H280 V6 L316 30 L280 54 V36 H40 V54 Z" fill="#fff" />
+        </svg>
+      )}
+      <p className="guide-text">{stage === 'swipe' ? 'swipe' : 'hold to glide'}</p>
+    </div>
+  );
+}
+
 export default function App() {
   const hudRef = useRef();
   const chargeRef = useRef();
@@ -92,7 +123,7 @@ export default function App() {
           <p className="start">{TOUCH.device ? 'Tap to play' : 'Click to play'}</p>
         </div>
       )}
-      <Hints started={started} />
+      {TOUCH.device ? <FlightGuide started={started} paused={paused} /> : <Hints started={started} />}
       {TOUCH.device && !paused && (
         <button className="pause-button" aria-label="Pause" onClick={() => window.dispatchEvent(new Event('game-pause'))}>
           <span />

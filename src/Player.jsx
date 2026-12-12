@@ -114,6 +114,9 @@ function nearestSurface(p, tmpDir) {
   return { body: best, alt };
 }
 
+const GUIDE = { high: false, glided: false }; // first-flight milestones, once per game
+const guideDir = new THREE.Vector3();
+
 /* ---------- Crashing: the bird vanishes in a puff of dust and feathers ---------- */
 const crashAt = new THREE.Vector3();
 function crash(s, root, normal, vel) {
@@ -435,7 +438,9 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
       vTan.multiplyScalar(Math.exp(-AIR_DRAG * air * dt));
       // Hands off (no WASD, not flapping): the bird tucks its wings and noses over into a dive.
       // Its forward speed bends round into speed straight down, and nothing slows the fall.
-      s.diving = !s.limp && !s.under && air > 1e-4 && !hasInput && !(space && !s.jumpHold);
+      // Beyond the atmosphere there is nothing to fly on: the bird always noses over toward the planet.
+      s.inSpace = s.pos.length() > ATMOSPHERE_RADIUS;
+      s.diving = !s.limp && !s.under && (s.inSpace || (air > 1e-4 && !hasInput && !(space && !s.jumpHold)));
       if (s.diving) {
         const hs = vTan.length();
         const bent = hs * (1 - Math.exp(-DIVE_TURN * air * dt));
@@ -477,6 +482,19 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
     // Flapping, only in the air, as long as you like. WASD: along the ground (perpendicular to
     // gravity), in that direction. Space (a new press, not the one that jumped): straight up.
     const airborne = !standing && !jumped;
+    // First-flight guide on touch screens: tell it when the bird first gets 50 m up, and when it
+    // first glides (a finger held down in the air for a second).
+    if (k !== NO_KEYS) {
+      if (!GUIDE.high && s.pos.length() - groundRadius(PLANET, guideDir.copy(s.pos).normalize()) >= 50) {
+        GUIDE.high = true;
+        window.dispatchEvent(new CustomEvent('game-input', { detail: 'high' }));
+      }
+      s.glideHeld = airborne && TOUCH.fingers > 0 && !s.touchDive ? (s.glideHeld || 0) + dt : 0;
+      if (GUIDE.high && !GUIDE.glided && s.glideHeld > 1) {
+        GUIDE.glided = true;
+        window.dispatchEvent(new CustomEvent('game-input', { detail: 'glide' }));
+      }
+    }
     // No flying with your head under water.
     const headUnder = rel.copy(s.pos).addScaledVector(up, HEAD_HEIGHT).length() < PLANET.radius + SEA;
     // Wings need air: both pushes fade with the dying-light curve and are gone beyond the atmosphere.
@@ -714,6 +732,7 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
         jetting: jetOn,
         lifting: liftOn,
         diving: !grounded && !!s.diving,
+        inSpace: !grounded && !!s.inSpace,
         limp: s.limp,
         rising: s.vel.dot(up) > 1,
       },
