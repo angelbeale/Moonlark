@@ -41,7 +41,8 @@ const GLIDE_ALIGN = 2.2; // per second: how fast a glide's momentum swings round
 const GLIDE_SINK = 2.5; // m/s: the slow sink of a steady glide
 const SWIPE_BEAT = 0.4; // s: one swipe up is Space held this long (a jump, or one wing beat)
 const DIVE_TURN = 1.6; // per second: how fast a hands-off bird's flight bends down into a dive
-const GLIDE_LIFT = 1.8; // per second: how fast the wings turn a faster fall into forward speed
+const GLIDE_DRAG = 0.4; // gliding meets this fraction of the full air drag
+const GLIDE_LIFT = 5; // per second: how fast the wings turn a faster fall into forward speed
 const WALK_SPEED_BIRD = 2.6; // m/s: on the ground the bird always walks (a waddle)
 const MAX_CLIMB = 12; // m/s: fastest climb on flapping wings
 // How much the air still holds up a wing, by height through the atmosphere: the windowed
@@ -284,7 +285,7 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
 
   /* ---------- Simulation ---------- */
   const tmp = useRef({
-    up: V(), right: V(), wish: V(), vTan: V(), d: V(), g: V(), rel: V(), thrust: V(), heading: V(), q: new THREE.Quaternion(), tumbleAxis: V(0.6, 0.3, 0.74).normalize(), target: V(), desired: V(), knockAt: V(), knockN: V(), m: new THREE.Matrix4(),
+    up: V(), right: V(), wish: V(), vTan: V(), d: V(), g: V(), rel: V(), thrust: V(), heading: V(), vert: V(), vel: V(), q: new THREE.Quaternion(), tumbleAxis: V(0.6, 0.3, 0.74).normalize(), target: V(), desired: V(), knockAt: V(), knockN: V(), m: new THREE.Matrix4(),
   }).current;
 
   // Bumping into something: feathers fly, more the harder the knock, none for a light one.
@@ -435,12 +436,24 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
       // Airborne: keep momentum. Air resistance from the planet's atmosphere, thinning with altitude.
       const planetAlt = Math.max(0, s.pos.length() - groundRadius(PLANET, planetDir));
       const air = Math.exp(-planetAlt / ATMOSPHERE_HEIGHT) * wingAir(s.pos.length()); // 0 in space: pure inertia
-      vTan.multiplyScalar(Math.exp(-AIR_DRAG * air * dt));
       // Hands off (no WASD, not flapping): the bird tucks its wings and noses over into a dive.
       // Its forward speed bends round into speed straight down, and nothing slows the fall.
       // Beyond the atmosphere there is nothing to fly on: the bird always noses over toward the planet.
       s.inSpace = s.pos.length() > ATMOSPHERE_RADIUS;
       s.diving = !s.limp && !s.under && (s.inSpace || (air > 1e-4 && !hasInput && !(space && !s.jumpHold)));
+      // A streamlined glide meets far less drag, so a long unbroken glide keeps picking up speed
+      // instead of levelling off in the twenties (only the physics limits it: drag against the
+      // speed the wings win from the fall).
+      const gliding = !s.diving && !s.limp && !s.under;
+      // Flight works in the true vertical, straight away from the pull. Local up eases round
+      // smoothly (for the camera), so on a fast flight it lags behind: measured against it, speed
+      // ahead looks like a fall, which the wings would turn into yet more speed.
+      const vert = tmp.vert.copy(gMag > 1e-4 ? g : up);
+      if (gMag > 1e-4) vert.divideScalar(-gMag);
+      const vel0 = tmp.vel.copy(vTan).addScaledVector(up, vUp);
+      vUp = vel0.dot(vert);
+      vTan.copy(vel0).addScaledVector(vert, -vUp);
+      vTan.multiplyScalar(Math.exp(-AIR_DRAG * (gliding ? GLIDE_DRAG : 1) * air * dt));
       if (s.diving) {
         const hs = vTan.length();
         const bent = hs * (1 - Math.exp(-DIVE_TURN * air * dt));
@@ -448,7 +461,7 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
         vUp -= bent;
       } else if (!s.limp && !s.under && air > 1e-4) {
         // Gliding: the bird flies where it points. Its momentum swings round to its heading...
-        const heading = tmp.heading.copy(s.face).projectOnPlane(up);
+        const heading = tmp.heading.copy(s.face).projectOnPlane(vert);
         const hs = vTan.length();
         if (heading.lengthSq() > 1e-6 && hs > 1e-3) {
           heading.normalize();
@@ -460,10 +473,25 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
         // ...and its spread wings turn a faster fall into forward speed, so it sinks slowly.
         if (vUp < -GLIDE_SINK && heading.lengthSq() > 1e-6) {
           const caught = (-vUp - GLIDE_SINK) * (1 - Math.exp(-GLIDE_LIFT * air * dt));
+          // Energy, not speed, carries over (most of it): a slow bird gains a lot from a drop, a fast
+          // one only a little, so gliding downhill can't speed it up for ever.
+          const hs2 = vTan.length();
+          const gain = 0.8 * (vUp * vUp - (vUp + caught) * (vUp + caught));
           vUp += caught;
-          vTan.addScaledVector(heading, caught * 0.8);
+          const to = Math.sqrt(hs2 * hs2 + gain);
+          if (hs2 > 1e-3) vTan.multiplyScalar(to / hs2);
+          else vTan.copy(heading).multiplyScalar(to);
         }
+        const gs = vTan.length();
+        // The planet is small: by about 30 m/s, flying straight ahead the ground curves away
+        // beneath you as fast as you fall (orbit), and faster carries you off into the sky. A glide
+        // follows the curve of the planet instead, the wings pressing it round with the surface.
+        if (gliding) vUp -= ((gs * gs) / s.pos.length()) * dt;
       }
+      // Back to local up.
+      vel0.copy(vTan).addScaledVector(vert, vUp);
+      vUp = vel0.dot(up);
+      vTan.copy(vel0).addScaledVector(up, -vUp);
     }
 
     // Jump the moment Space is pressed.

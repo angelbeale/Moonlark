@@ -8,6 +8,7 @@ import Glow from './Glow.jsx';
 import Grass from './Grass.jsx';
 import Clouds from './Clouds.jsx';
 import { stoneMaterial } from './stone.js';
+import { GLOW } from './glow.js';
 import {
   PLANET, MOON, SEA, ATMOSPHERE_THICKNESS,
 } from './world.js';
@@ -273,6 +274,67 @@ function Atmosphere() {
   );
 }
 
+// A glowing edge on the planet, so its horizon and outline stand out against a dark sky: a thin
+// layer of glowing air hugging the ground. Each view ray adds up how much of the layer it passes
+// through, so a ray that grazes the edge (a long path through it) glows far more than one looking
+// up or straight down. Drawn on the inside of a shell around the layer and depth-tested, so the
+// ground, hills, trees and the bird stand in front of it as silhouettes. Brighter at night.
+const EDGE_HEIGHT = 7; // m: the glowing layer's thickness (density falls by e every 7 m up)
+const EDGE_SHELL = 45; // m above the surface: where the layer is too thin to matter
+function HorizonGlow() {
+  const material = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.BackSide,
+        blending: THREE.AdditiveBlending,
+        uniforms: {
+          uPlanetR: { value: PLANET.radius },
+          uShellR: { value: PLANET.radius + EDGE_SHELL },
+          uH: { value: EDGE_HEIGHT },
+          uNight: { value: 0 },
+        },
+        vertexShader: `
+          varying vec3 vWorld;
+          void main() {
+            vec4 w = modelMatrix * vec4(position, 1.0);
+            vWorld = w.xyz;
+            gl_Position = projectionMatrix * viewMatrix * w;
+          }`,
+        fragmentShader: `
+          uniform float uPlanetR, uShellR, uH, uNight;
+          varying vec3 vWorld;
+          void main() {
+            vec3 o = cameraPosition;
+            vec3 dir = normalize(vWorld - o);
+            float b = dot(o, dir), c = dot(o, o) - uShellR * uShellR;
+            float disc = b * b - c;
+            if (disc <= 0.0) discard;
+            float t0 = max(0.0, -b - sqrt(disc)), t1 = -b + sqrt(disc); // the ray's stretch in the shell
+            float cp = dot(o, o) - uPlanetR * uPlanetR, dp = b * b - cp;
+            if (dp > 0.0 && -b - sqrt(dp) > 0.0) t1 = min(t1, -b - sqrt(dp)); // stops at the ground
+            if (t1 <= t0) discard;
+            float step = (t1 - t0) / 32.0, sum = 0.0;
+            for (int i = 0; i < 32; i++) {
+              float h = length(o + dir * (t0 + (float(i) + 0.5) * step)) - uPlanetR;
+              sum += exp(-max(h, 0.0) / uH);
+            }
+            float glow = 1.0 - exp(-0.012 * sum * step);  // ~0.6 along the horizon, ~0.08 straight up
+            glow *= mix(0.3, 0.9, uNight);
+            gl_FragColor = vec4(pow(vec3(0.5, 0.78, 1.0) * glow, vec3(2.2)), 1.0); // display → linear colour
+          }`,
+      }),
+    [],
+  );
+  useFrame(() => { material.uniforms.uNight.value = GLOW.night; });
+  return (
+    <mesh material={material} renderOrder={1}>
+      <sphereGeometry args={[PLANET.radius + EDGE_SHELL, 96, 64]} />
+    </mesh>
+  );
+}
+
 /** The moon's terrain and rocks, carried along its orbit every frame. */
 function Moon() {
   const ref = useRef();
@@ -286,7 +348,65 @@ function Moon() {
 }
 
 /** Rock satellites: a dozen irregular rock shapes, each instanced, stretched per rock, moved and spun every frame. */
-const SATELLITE_MATERIAL = stoneMaterial(5);
+// The orbiting rocks: the planet's procedural ground texture (layered noise: broad patches,
+// finer mottling, grain), in shades of grey, worked out in each rock's own space so the pattern
+// turns with it. Dark enough not to glare against the night sky, with the noise as a bump.
+function makeSatelliteMaterial() {
+  // No ground haze: the rocks orbit above it, and the haze would wash them out to pale blobs.
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, flatShading: true, fog: false });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = 'varying vec3 vRockPos;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\n  vRockPos = position;',
+    );
+    shader.fragmentShader = /* glsl */ `varying vec3 vRockPos;
+float rHash( vec3 p ) { return fract( sin( dot( p, vec3( 127.1, 311.7, 74.7 ) ) ) * 43758.5453 ); }
+float rNoise( vec3 p ) {
+  vec3 i = floor( p ), f = fract( p );
+  f = f * f * ( 3.0 - 2.0 * f );
+  return mix( mix( mix( rHash( i ), rHash( i + vec3( 1, 0, 0 ) ), f.x ), mix( rHash( i + vec3( 0, 1, 0 ) ), rHash( i + vec3( 1, 1, 0 ) ), f.x ), f.y ),
+              mix( mix( rHash( i + vec3( 0, 0, 1 ) ), rHash( i + vec3( 1, 0, 1 ) ), f.x ), mix( rHash( i + vec3( 0, 1, 1 ) ), rHash( i + vec3( 1, 1, 1 ) ), f.x ), f.y ), f.z );
+}
+float rFbm( vec3 p ) { return 0.5 * rNoise( p ) + 0.25 * rNoise( p * 2.03 ) + 0.125 * rNoise( p * 4.07 ) + 0.0625 * rNoise( p * 8.13 ); }
+` + shader.fragmentShader
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float rockH;
+        {
+          vec3 p = vRockPos * 2.2;
+          float broad = rFbm( p );
+          float fine = rFbm( p * 4.0 );
+          float grain = rNoise( p * 22.0 );
+          rockH = broad * 0.6 + fine * 0.3 + grain * 0.1;
+          // Shades of grey (linear): dark basalt, mid grey, paler weathered patches.
+          vec3 grey = mix( vec3( 0.09 ), vec3( 0.20 ), smoothstep( 0.32, 0.55, broad ) );
+          grey = mix( grey, vec3( 0.36 ), smoothstep( 0.62, 0.82, broad ) * 0.85 );
+          grey *= 0.78 + 0.42 * fine + 0.12 * ( grain - 0.5 );
+          // Keep the rock's own facet-to-facet shading (its vertex colours, around 0.136).
+          float facet = clamp( dot( diffuseColor.rgb, vec3( 0.3333 ) ) / 0.136, 0.7, 1.3 );
+          diffuseColor.rgb = grey * facet * vec3( 1.0, 1.0, 1.03 );
+        }`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        {
+          // Bump from the same noise, via screen-space derivatives.
+          vec3 surfPos = -vViewPosition;
+          vec3 sx = dFdx( surfPos ), sy = dFdy( surfPos );
+          vec2 dh = vec2( dFdx( rockH ), dFdy( rockH ) ) * 0.9;
+          vec3 r1 = cross( sy, normal ), r2 = cross( normal, sx );
+          float det = dot( sx, r1 );
+          vec3 grad = sign( det ) * ( dh.x * r1 + dh.y * r2 );
+          vec3 bumped = abs( det ) * normal - grad;
+          if ( dot( bumped, bumped ) > 1e-24 && abs( det ) > 1e-12 ) normal = normalize( bumped );
+        }`,
+      );
+  };
+  return mat;
+}
+const SATELLITE_MATERIAL = makeSatelliteMaterial();
 function SatelliteShape({ shape }) {
   const ref = useRef();
   const items = useMemo(() => SATELLITES.filter((s) => s.shape === shape), [shape]);
@@ -307,6 +427,7 @@ export default function World() {
       <Terrain body={PLANET} detail={110} colorFn={planetColor} />
       <Water />
       <Atmosphere />
+      <HorizonGlow />
       <Flora body={PLANET} />
       <Grass />
       <Glow />
