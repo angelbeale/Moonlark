@@ -9,8 +9,10 @@ import { TOUCH } from './touch.js';
 const HINT_TIME = 10000; // ms the controls stay up at the start, unless used sooner
 const HINTS = TOUCH.device
   ? [
-      { id: 'wasd', keys: [], label: 'Tilt', text: 'walk and steer; in the air, glide where you point' },
-      { id: 'space', keys: [], label: 'Swipe up', text: 'jump; in the air, each swipe is a wing beat' },
+      { id: 'hold', keys: [], label: 'Hold', text: 'a finger down to move and glide' },
+      { id: 'drag', keys: [], label: 'Drag', text: 'left and right to steer' },
+      { id: 'space', keys: [], label: 'Swipe up', text: 'to jump and fly' },
+      { id: 'dive', keys: [], label: 'Swipe down', text: 'to nose dive' },
     ]
   : [
       { id: 'wasd', keys: ['KeyW', 'KeyA', 'KeyS', 'KeyD'], label: 'W A S D', text: 'move and glide' },
@@ -30,7 +32,7 @@ function Hints({ started }) {
       const h = HINTS.find((x) => x.keys.includes(e.code));
       if (h) use(h.id);
     };
-    const touched = (e) => use(e.detail); // tilt or swipe, from the player
+    const touched = (e) => use(e.detail); // hold, drag or swipe, from the player
     const moved = (e) => {
       if (document.pointerLockElement && (Math.abs(e.movementX) > 2 || Math.abs(e.movementY) > 2)) use('mouse');
     };

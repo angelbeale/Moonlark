@@ -6,7 +6,7 @@ import { SATELLITES, updateSatellites, satelliteContact } from './satellites.js'
 import * as THREE from 'three';
 import Feathers, { emitImpact, emitCrash } from './Feathers.jsx';
 import Craters, { addCrater } from './Craters.jsx';
-import { TOUCH, startTilt, recenterTilt } from './touch.js';
+import { TOUCH, DRAG_TURN } from './touch.js';
 import {
   BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
@@ -88,6 +88,9 @@ function spawnState() {
     limp: 0, // seconds limp (0 = conscious)
     under: false, // below the surface of deep water (diving, or bobbing back up)
     beatsSeen: TOUCH.beats, // swipes already turned into wing beats
+    divesSeen: TOUCH.dives, // swipes down already acted on
+    pressesSeen: TOUCH.presses,
+    touchDive: false, // diving from a swipe down
     beatLeft: 0, // s of the current swipe's wing beat still to go
     diving: false, // airborne with hands off: nosing down toward the ground
     broken: 0, // seconds since crashing (0 = in one piece)
@@ -138,7 +141,6 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
       if (paused.current === v) return;
       paused.current = v;
       keys.current = {};
-      if (!v) recenterTilt(); // tilt is measured from how the device is held on resuming
       onPauseChange(v);
     };
     const capture = () => {
@@ -174,7 +176,6 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
     };
     const click = () => {
       const byFinger = performance.now() - TOUCH.lastTouch < 1000;
-      if (byFinger) startTilt(); // tap to play: start reading tilt (iPadOS asks permission once)
       setPaused(false);
       if (!byFinger) capture();
     };
@@ -185,26 +186,50 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
       TOUCH.beats++; // the simulation turns each one into a short press (see SWIPE_BEAT)
       window.dispatchEvent(new CustomEvent('game-input', { detail: 'space' }));
     };
+    let dragged = 0; // px of sideways drag so far (the hint goes once you've steered a little)
     const touchStart = (e) => {
       TOUCH.lastTouch = performance.now();
-      for (const t of e.changedTouches) swipes.set(t.identifier, { x: t.clientX, y: t.clientY, done: false });
+      for (const t of e.changedTouches) {
+        swipes.set(t.identifier, { x: t.clientX, y: t.clientY, lastX: t.clientX, at: TOUCH.lastTouch, done: false });
+        TOUCH.presses++;
+      }
+      TOUCH.fingers = swipes.size; // a finger down moves the bird forward
     };
     const touchMove = (e) => {
       e.preventDefault(); // no page scrolling or zooming
       for (const t of e.changedTouches) {
         const sw = swipes.get(t.identifier);
-        if (!sw || sw.done) continue;
+        if (!sw) continue;
+        // Dragging sideways turns the camera, the way the mouse does on a computer.
+        const step = t.clientX - sw.lastX;
+        sw.lastX = t.clientX;
+        if (!paused.current) {
+          look.current.yaw -= step * DRAG_TURN;
+          dragged += Math.abs(step);
+          if (dragged > 40) window.dispatchEvent(new CustomEvent('game-input', { detail: 'drag' }));
+        }
+        if (sw.done) continue;
         const dx = t.clientX - sw.x;
         const dy = t.clientY - sw.y;
         if (dy < -35 && -dy > Math.abs(dx)) {
           sw.done = true;
           beat();
+        } else if (dy > 35 && dy > Math.abs(dx) && !paused.current) {
+          // Swipe down: tuck the wings and nose-dive, until the next touch.
+          sw.done = true;
+          TOUCH.dives++;
+          window.dispatchEvent(new CustomEvent('game-input', { detail: 'dive' }));
         }
       }
     };
     const touchEnd = (e) => {
       TOUCH.lastTouch = performance.now();
-      for (const t of e.changedTouches) swipes.delete(t.identifier);
+      for (const t of e.changedTouches) {
+        const sw = swipes.get(t.identifier);
+        if (sw && !paused.current && TOUCH.lastTouch - sw.at > 500) window.dispatchEvent(new CustomEvent('game-input', { detail: 'hold' }));
+        swipes.delete(t.identifier);
+      }
+      TOUCH.fingers = swipes.size;
     };
     const pauseButton = () => setPaused(true);
     const lockChange = () => {
@@ -320,25 +345,25 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
     up.copy(s.up);
 
     // Camera heading: apply mouse yaw around local up, keep it tangent.
-    if (TOUCH.tilting && k !== NO_KEYS) {
-      // Tilt play has no mouse: the camera swings round behind the bird, so tilting steers it.
-      const behind = Math.atan2(tmp.heading.crossVectors(s.fwd, s.face).dot(up), s.fwd.dot(s.face));
-      L.yaw += behind * (1 - Math.exp(-2.2 * dt));
-    }
     tangentize(s.fwd.applyAxisAngle(up, L.yaw), up);
     L.yaw = 0;
     right.crossVectors(s.fwd, up).normalize();
 
     // Input direction from WASD, relative to the camera (unit length, or zero).
-    // On a touch device, tilting adds in (analog, -1 … 1).
-    const tiltX = k === NO_KEYS ? 0 : TOUCH.x;
-    const tiltY = k === NO_KEYS ? 0 : TOUCH.y;
-    if ((tiltX || tiltY) && !s.toldTilt) {
-      s.toldTilt = true;
-      window.dispatchEvent(new CustomEvent('game-input', { detail: 'wasd' }));
+    // On a touch device, a finger on the screen is W: forward, where the camera points.
+    // A swipe down dives instead, until a finger is put down again (or a swipe up, or landing).
+    if (TOUCH.presses !== s.pressesSeen) {
+      s.pressesSeen = TOUCH.presses;
+      s.touchDive = false;
     }
-    const ix = THREE.MathUtils.clamp((k.KeyD || k.ArrowRight ? 1 : 0) - (k.KeyA || k.ArrowLeft ? 1 : 0) + tiltX, -1, 1);
-    const iz = THREE.MathUtils.clamp((k.KeyW || k.ArrowUp ? 1 : 0) - (k.KeyS || k.ArrowDown ? 1 : 0) + tiltY, -1, 1);
+    if (TOUCH.dives !== s.divesSeen) {
+      s.divesSeen = TOUCH.dives;
+      s.touchDive = true;
+    }
+    if (s.ground || TOUCH.beats !== s.beatsSeen) s.touchDive = false;
+    const fingerFwd = k !== NO_KEYS && TOUCH.fingers > 0 && !s.touchDive ? 1 : 0;
+    const ix = (k.KeyD || k.ArrowRight ? 1 : 0) - (k.KeyA || k.ArrowLeft ? 1 : 0);
+    const iz = Math.min(1, (k.KeyW || k.ArrowUp ? 1 : 0) - (k.KeyS || k.ArrowDown ? 1 : 0) + fingerFwd);
     const planetDir = rel.copy(s.pos).normalize();
     const waterDepth = SEA - PLANET.height(planetDir); // > 0 where the ground is under water
     const inWater = s.ground === PLANET && waterDepth > 0.2;
