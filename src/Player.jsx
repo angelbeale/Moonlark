@@ -8,7 +8,7 @@ import Feathers, { emitImpact, emitCrash } from './Feathers.jsx';
 import Craters, { addCrater } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import {
-  BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, moonSpinAt, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
+  BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, moonSpinAt, MOON_REACH, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
@@ -17,7 +17,7 @@ const V = () => new THREE.Vector3();
 
 
 // Close to the moon you move with it (its frame), so you can stand on it while it orbits.
-const MOON_FRAME_RADIUS = 75; // from the moon's center
+const MOON_FRAME_RADIUS = MOON_REACH + 25; // from the moon's center
 const moonPrev = new THREE.Vector3();
 const moonPrevQ = new THREE.Quaternion();
 const moonSpin = new THREE.Quaternion();
@@ -36,14 +36,18 @@ const SAT_ORBIT_RATE = (Math.PI * 2) / MOON_PERIOD; // rad/s: satellites orbit w
 const NO_KEYS = {}; // limp or crashed: no controls
 const HEAD_HEIGHT = 1.8; // feet to head: when this point is below sea level, you're under water
 const RESPAWN_DELAY = 6; // seconds after crashing
-const FAST_FALL_SPEED = 30; // m/s toward the planet: double-speed red pulse
 const LIMP_PULL = 4; // gravity multiplier while passed out beyond the atmosphere
 const LIMP_BRAKE = 0.6; // per second: outward speed lost while passed out
 const GLIDE_ALIGN = 2.2; // per second: how fast a glide's momentum swings round to the heading
 const GLIDE_SINK = 2.5; // m/s: the slow sink of a steady glide
 const SWIPE_BEAT = 0.4; // s: one swipe up is Space held this long (a jump, or one wing beat)
 const DIVE_TURN = 1.6; // per second: how fast a hands-off bird's flight bends down into a dive
-const DIVE_DELAY = 2; // s: hands off this long in the air before the bird noses over into a dive
+const PULL_OUT = 28; // m/s²: the most the wings can bend a fall into forward flight (about 3 g)
+const DIVE_OPEN = 0.6; // s: how fast the wings open again when you take over in a dive
+const SWOOP_TIME = 1.8; // s: how long a swoop's climb lasts after the bottom of the arc
+const SWOOP_CLIMB = 15; // m/s: the steepest climb a swoop carries up into
+const DIVE_EASE = 3; // s: how long the bird takes to fold its wings into a dive
+const DIVE_DELAY = 1; // s: hands off this long in the air before the bird noses over into a dive
 const GLIDE_DRAG = 0.4; // gliding meets this fraction of the full air drag
 const GLIDE_LIFT = 5; // per second: how fast the wings turn a faster fall into forward speed
 const WALK_SPEED_BIRD = 2.6; // m/s: on the ground the bird always walks (a waddle)
@@ -130,7 +134,7 @@ function crash(s, root, normal, vel) {
   root.visible = false;
 }
 
-export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseChange }) {
+export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
   const { camera, gl } = useThree();
   const refs = useCharacterRefs();
   const keys = useRef({});
@@ -288,7 +292,7 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
 
   /* ---------- Simulation ---------- */
   const tmp = useRef({
-    up: V(), right: V(), wish: V(), vTan: V(), d: V(), g: V(), rel: V(), thrust: V(), heading: V(), vert: V(), vel: V(), q: new THREE.Quaternion(), tumbleAxis: V(0.6, 0.3, 0.74).normalize(), target: V(), desired: V(), knockAt: V(), knockN: V(), m: new THREE.Matrix4(),
+    up: V(), right: V(), wish: V(), vTan: V(), d: V(), g: V(), rel: V(), thrust: V(), heading: V(), vert: V(), vel: V(), liftDir: V(), across: V(), q: new THREE.Quaternion(), tumbleAxis: V(0.6, 0.3, 0.74).normalize(), target: V(), desired: V(), knockAt: V(), knockN: V(), m: new THREE.Matrix4(),
   }).current;
 
   // Bumping into something: feathers fly, more the harder the knock, none for a light one.
@@ -415,6 +419,7 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
 
     // Split velocity into "along the ground" (vTan) and "away from the surface" (vUp).
     let vUp = s.vel.dot(up);
+    if (standing) { s.diveMix = 0; s.handsOff = 0; } // a fresh takeoff starts gliding
     vTan.copy(s.vel).addScaledVector(up, -vUp);
     let sp = vTan.length();
     // On land the bird walks and on the water it paddles; only in the air (after a jump) does it
@@ -456,7 +461,33 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
       // A streamlined glide meets far less drag, so a long unbroken glide keeps picking up speed
       // instead of levelling off in the twenties (only the physics limits it: drag against the
       // speed the wings win from the fall).
-      const gliding = !s.diving && !s.limp && !s.under;
+      // The change is eased, not switched: the wings fold over DIVE_EASE seconds, the glide's
+      // lift fading as the dive's pull takes over (and opening again a little quicker).
+      const free = !s.limp && !s.under;
+      const mixGoal = s.diving ? 1 : 0;
+      s.diveMix = s.diveMix ?? 0;
+      s.diveMix = mixGoal > s.diveMix
+        ? Math.min(mixGoal, s.diveMix + dt / DIVE_EASE)
+        : Math.max(mixGoal, s.diveMix - dt / DIVE_OPEN);
+      if (!free) s.diveMix = 0;
+      const dm = s.diveMix;
+      // Pulling out of a dive is a swoop: the bird sweeps round through the bottom of an arc and
+      // carries its speed up into a short climb, before settling back into a glide.
+      if (s.diving || !free) s.swoop = 0;
+      else if (dm > 0.3 && !(s.swoop > 0)) {
+        s.swoop = 1;
+        s.swoopAge = 0;
+      }
+      // Held through the bottom of the arc; fades once the bird is climbing out of it.
+      if (s.swoop > 0) {
+        s.swoopAge += dt;
+        if (vUp > 0 || s.swoopAge > 3) s.swoop = Math.max(0, s.swoop - dt / SWOOP_TIME);
+        if (s.swoop === 0) s.settle = 1.5; // then the wings ease it over the top, back into a glide
+      }
+      s.settle = s.diving || !free ? 0 : Math.max(0, (s.settle || 0) - dt);
+      const ease = dm * dm * (3 - 2 * dm); // smooth start and finish
+      const gliding = free;
+      const glideW = gliding ? 1 - ease : 0; // how much the wings still glide
       // Flight works in the true vertical, straight away from the pull. Local up eases round
       // smoothly (for the camera), so on a fast flight it lags behind: measured against it, speed
       // ahead looks like a fall, which the wings would turn into yet more speed.
@@ -465,40 +496,60 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
       const vel0 = tmp.vel.copy(vTan).addScaledVector(up, vUp);
       vUp = vel0.dot(vert);
       vTan.copy(vel0).addScaledVector(vert, -vUp);
-      vTan.multiplyScalar(Math.exp(-AIR_DRAG * (gliding ? GLIDE_DRAG : 1) * air * dt));
-      if (s.diving) {
+      vTan.multiplyScalar(Math.exp(-AIR_DRAG * (gliding ? GLIDE_DRAG + (1 - GLIDE_DRAG) * ease : 1) * air * dt));
+      if (gliding && ease > 0) {
         const hs = vTan.length();
-        const bent = hs * (1 - Math.exp(-DIVE_TURN * air * dt));
+        const bent = hs * (1 - Math.exp(-DIVE_TURN * ease * air * dt));
         if (hs > 1e-4) vTan.multiplyScalar((hs - bent) / hs);
         vUp -= bent;
-      } else if (!s.limp && !s.under && air > 1e-4) {
+      }
+      if (glideW > 0 && air > 1e-4) {
         // Gliding: the bird flies where it points. Its momentum swings round to its heading...
         const heading = tmp.heading.copy(s.face).projectOnPlane(vert);
         const hs = vTan.length();
         if (heading.lengthSq() > 1e-6 && hs > 1e-3) {
           heading.normalize();
-          vTan.divideScalar(hs).lerp(heading, 1 - Math.exp(-GLIDE_ALIGN * air * dt));
+          vTan.divideScalar(hs).lerp(heading, 1 - Math.exp(-GLIDE_ALIGN * glideW * air * dt));
           const n = vTan.length();
           vTan.multiplyScalar(n > 1e-4 ? hs / n : 0);
           if (n <= 1e-4) vTan.copy(heading).multiplyScalar(hs);
         }
         // ...and its spread wings turn a faster fall into forward speed, so it sinks slowly.
-        if (vUp < -GLIDE_SINK && heading.lengthSq() > 1e-6) {
-          const caught = (-vUp - GLIDE_SINK) * (1 - Math.exp(-GLIDE_LIFT * air * dt));
-          // Energy, not speed, carries over (most of it): a slow bird gains a lot from a drop, a fast
-          // one only a little, so gliding downhill can't speed it up for ever.
+        // The climb the wings steer for: a slow sink in a glide; during a swoop, a climb that
+        // fades back to the glide's sink.
+        const speed3 = Math.hypot(vTan.length(), vUp);
+        const sw = s.swoop || 0;
+        const aim = sw > 0 ? sw * Math.min(SWOOP_CLIMB, 0.45 * speed3) - (1 - sw) * GLIDE_SINK : -GLIDE_SINK;
+        if (vUp < aim && heading.lengthSq() > 1e-6) {
+          // The wings can only pull so hard (PULL_OUT): pulling out of a steep dive swings the bird
+          // round in an arc, not a sudden turn.
+          const caught = Math.min(
+            (aim - vUp) * (1 - Math.exp(-GLIDE_LIFT * glideW * air * dt)),
+            PULL_OUT * glideW * air * dt,
+          );
+          // Energy, not speed, carries over: a fall turns into forward speed (most of it), and a
+          // climb is paid for with forward speed. Gliding downhill can't speed it up for ever.
           const hs2 = vTan.length();
-          const gain = 0.8 * (vUp * vUp - (vUp + caught) * (vUp + caught));
+          const before = vUp * vUp;
+          const after = (vUp + caught) * (vUp + caught);
+          const gain = (before - after) * (before > after ? 0.8 : 1);
           vUp += caught;
-          const to = Math.sqrt(hs2 * hs2 + gain);
+          const to = Math.sqrt(Math.max(0, hs2 * hs2 + gain));
           if (hs2 > 1e-3) vTan.multiplyScalar(to / hs2);
           else vTan.copy(heading).multiplyScalar(to);
+        } else if ((sw > 0 || s.settle > 0) && vUp > aim && !space) {
+          // Over the top of a swoop: the climb rounds off and its speed goes back into the glide.
+          const hs2 = vTan.length();
+          const drop = (vUp - aim) * (1 - Math.exp(-2.5 * glideW * air * dt));
+          const gain = 0.9 * (vUp * vUp - (vUp - drop) * (vUp - drop));
+          vUp -= drop;
+          if (hs2 > 1e-3) vTan.multiplyScalar(Math.sqrt(hs2 * hs2 + gain) / hs2);
         }
         const gs = vTan.length();
         // The planet is small: by about 30 m/s, flying straight ahead the ground curves away
         // beneath you as fast as you fall (orbit), and faster carries you off into the sky. A glide
         // follows the curve of the planet instead, the wings pressing it round with the surface.
-        if (gliding) vUp -= ((gs * gs) / s.pos.length()) * dt;
+        vUp -= ((gs * gs) / s.pos.length()) * glideW * dt;
       }
       // Back to local up.
       vel0.copy(vTan).addScaledVector(vert, vUp);
@@ -550,8 +601,23 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
     if (liftOn) {
       // Flapping: strong enough to climb, easing off as the climb nears a bird's top climb rate.
       const lift = LIFT_THRUST * wing * THREE.MathUtils.clamp((MAX_CLIMB - vUp) / 4, 0, 1);
-      if (gMag > 1e-4) thrust.addScaledVector(g, -lift / gMag);
-      else thrust.addScaledVector(up, lift);
+      const liftDir = tmp.liftDir.copy(g).multiplyScalar(gMag > 1e-4 ? -1 / gMag : 0);
+      if (gMag <= 1e-4) liftDir.copy(up);
+      // Beating out of a fast, steep dive: the wings push partly across the flight path, not
+      // straight up, so the dive bends round into level flight along an arc instead of stopping
+      // dead. Only at dive speeds: a slow fall (after a jump, between beats) flaps straight up.
+      const fall = -s.vel.dot(liftDir);
+      const speedNow = s.vel.length();
+      const pullOut = THREE.MathUtils.smoothstep(fall, 8, 18) * THREE.MathUtils.smoothstep(speedNow, 14, 24) * 0.8;
+      if (pullOut > 0 && speedNow > 1e-3) {
+        const across = tmp.across.copy(liftDir).addScaledVector(s.vel, -liftDir.dot(s.vel) / (speedNow * speedNow));
+        if (across.lengthSq() < 1e-4) across.copy(s.face).projectOnPlane(liftDir); // straight down: pull toward the heading
+        if (across.lengthSq() > 1e-8) {
+          across.normalize();
+          liftDir.lerp(across, pullOut).normalize();
+        }
+      }
+      thrust.addScaledVector(liftDir, lift);
     }
 
     s.vel.copy(vTan).addScaledVector(up, vUp).addScaledVector(g, dt * gMult).addScaledVector(thrust, dt);
@@ -642,12 +708,6 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
       s.escaped = false;
       s.launchBody = null;
     }
-    // Red screen pulse while above escape velocity, outside the atmosphere, or limp.
-    // Falling toward the planet faster than 30 m/s: the pulse runs twice as fast.
-    const fallSpeed = s.ground ? 0 : -s.vel.dot(rel.copy(s.pos).normalize());
-    const falling = !s.broken && fallSpeed > FAST_FALL_SPEED;
-    flashRef.current?.classList.toggle('active', !s.broken && (s.escaped || noAir || s.limp > 0 || falling));
-    flashRef.current?.classList.toggle('fast', falling);
     if (warnRef.current) {
       const w = warnRef.current;
       let text = '';
@@ -657,7 +717,6 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
         : submerged
           ? `PASSED OUT UNDER WATER\nrespawn in ${Math.ceil(SPACE_RESPAWN_TIME - s.spaceTime)} s`
           : 'PASSED OUT\npress SPACE to wake up!';
-      else if (outside) text = `OUTSIDE THE ATMOSPHERE\nreturn in ${(SPACE_TIME_LIMIT - s.spaceTime).toFixed(1)} s`;
       else if (submerged) text = `UNDER WATER\nsurface in ${(SPACE_TIME_LIMIT - s.spaceTime).toFixed(1)} s`;
       if (w.textContent !== text) w.textContent = text;
       w.classList.toggle('urgent', !!s.limp || (noAir && SPACE_TIME_LIMIT - s.spaceTime < 5));
@@ -772,6 +831,7 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
         jetting: jetOn,
         lifting: liftOn,
         diving: !grounded && !!s.diving,
+        diveMix: grounded ? 0 : s.diveMix || 0,
         inSpace: !grounded && !!s.inSpace,
         limp: s.limp,
         rising: s.vel.dot(up) > 1,

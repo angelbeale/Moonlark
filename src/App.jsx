@@ -92,7 +92,6 @@ function FlightGuide({ started, paused }) {
 export default function App() {
   const hudRef = useRef();
   const chargeRef = useRef();
-  const flashRef = useRef();
   const warnRef = useRef();
   const [paused, setPausedState] = useState(true); // starts paused, behind "Click to play"
   const [started, setStarted] = useState(false); // play has begun (the first time it's unpaused)
@@ -108,10 +107,9 @@ export default function App() {
         <Sky />
         <Planet />
         <Effects />
-        <Player hudRef={hudRef} chargeRef={chargeRef} flashRef={flashRef} warnRef={warnRef} onPauseChange={onPauseChange} />
+        <Player hudRef={hudRef} chargeRef={chargeRef} warnRef={warnRef} onPauseChange={onPauseChange} />
       </Canvas>
 
-      <div className="escape-flash" ref={flashRef} />
       <div className="hud" ref={hudRef} />
       <div className="warning" ref={warnRef} />
       <div className="charge" ref={chargeRef}>

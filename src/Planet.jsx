@@ -59,7 +59,7 @@ function moonColor(out, h, slope, d) {
   return out.offsetHSL(0, 0, (colorNoise(d, 40) - 0.5) * 0.04);
 }
 // Grey rock like the satellites, its noise stretched to the moon's size; no haze washing it pale.
-const MOON_MATERIAL = makeSatelliteMaterial(0.12, 0.12);
+const MOON_MATERIAL = makeSatelliteMaterial(0.06, 0.12);
 
 /** Terrain material: vertex colours broken up with layered noise (patchy grass, grainy rock). */
 function makeTerrainMaterial() {
@@ -345,7 +345,7 @@ function Moon() {
   });
   return (
     <group ref={ref}>
-      <Terrain body={MOON} detail={90} colorFn={moonColor} material={MOON_MATERIAL} flat />
+      <Terrain body={MOON} detail={120} colorFn={moonColor} material={MOON_MATERIAL} flat />
       <Flora body={MOON} />
     </group>
   );

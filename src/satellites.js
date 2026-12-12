@@ -2,13 +2,13 @@
 // surface. They orbit with the moon (same axis, same period) and each tumbles slowly.
 import * as THREE from 'three';
 import { facetedRock } from './stone.js';
-import { rng, PLANET_RADIUS, MOON_RADIUS, MOON_DIR, MOON_DISTANCE, MOON_AXIS, orbitAngle } from './world.js';
+import { rng, PLANET_RADIUS, MOON_REACH, MOON_DIR, MOON_DISTANCE, MOON_AXIS, orbitAngle } from './world.js';
 
 const COUNT = 200;
 export const SATELLITE_SHAPES = 12; // distinct rock shapes, each drawn as one instanced mesh
 const MIN_ALT = 50;
 const MAX_ALT = 200;
-const MAX_RADIUS = MOON_RADIUS / 3; // no rock wider than a third of the moon
+const MAX_RADIUS = 10; // m: the largest rock's radius
 const ROCK_BULGE = 1.32; // the rock mesh reaches up to 1.32 × its scale
 
 function generate() {
@@ -32,7 +32,7 @@ function generate() {
     const home = new THREE.Vector3();
     for (;;) {
       home.copy(dir).multiplyScalar(PLANET_RADIUS + alt);
-      if (home.distanceTo(moon) > MOON_RADIUS + MAX_RADIUS * ROCK_BULGE + 15 || alt <= MIN_ALT) break;
+      if (home.distanceTo(moon) > MOON_REACH + MAX_RADIUS * ROCK_BULGE + 15 || alt <= MIN_ALT) break;
       alt = Math.max(MIN_ALT, alt - 5);
     }
     out.push({

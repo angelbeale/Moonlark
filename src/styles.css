@@ -61,18 +61,7 @@ body {
   font: 600 13px Consolas, monospace; color: #ffe2b0; text-shadow: 0 1px 3px #000;
 }
 
-/* Escape velocity: red screen flash and red charge bar */
-.escape-flash {
-  position: absolute; inset: 0; pointer-events: none; opacity: 0;
-  background: radial-gradient(ellipse at center, rgba(255, 40, 40, 0.1) 30%, rgba(255, 20, 20, 0.38) 100%);
-}
-.escape-flash { transition: opacity 0.4s; }
-.escape-flash.active { animation: escape-flash 0.9s ease-in-out infinite alternate; }
-.escape-flash.active.fast { animation-duration: 0.45s; } /* falling toward the planet faster than 30 m/s */
-@keyframes escape-flash {
-  from { opacity: 0.45; }
-  to { opacity: 1; }
-}
+/* Escape velocity: red charge bar */
 .charge.escape { border-color: rgba(255, 90, 90, 0.9); }
 .charge.escape .charge-fill {
   background: #ff3434;

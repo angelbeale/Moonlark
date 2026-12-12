@@ -7,10 +7,11 @@ import * as THREE from 'three';
 export const SEA = 0; // planet sea level, relative to its radius
 export const PLANET_RADIUS = 100;
 export const PLANET_GRAVITY = 9.8; // m/s² at the planet's surface (like Earth)
-export const MOON_RADIUS = 30;
+export const MOON_RADIUS = 60;
+export const MOON_REACH = MOON_RADIUS * 1.45; // the farthest the long shard reaches from its centre
 // Same density as the planet, so surface gravity scales with radius: 14 × 30/100 = 4.2 m/s².
 export const MOON_GRAVITY = PLANET_GRAVITY * (MOON_RADIUS / PLANET_RADIUS);
-export const MOON_DISTANCE = PLANET_RADIUS + 100 + MOON_RADIUS; // center to center: its near side 100 m up
+export const MOON_DISTANCE = PLANET_RADIUS + 100 + MOON_RADIUS * 1.3; // center to center: its near end about 100 m up
 export const MOON_DIR = new THREE.Vector3(0.35, 0.8, 0.45).normalize();
 // The sun circles the planet once every SUN_PERIOD seconds, on an orbit tilted like Earth's axis.
 export const SUN_PERIOD = 120; // seconds per revolution (one full day/night cycle)

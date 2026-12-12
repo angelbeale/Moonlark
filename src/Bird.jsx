@@ -77,18 +77,18 @@ function makeClip(take, name, { from, to, kind }) {
 }
 
 /* ---------- Glow-in-the-dark wing feathers ---------- */
-// The bird's own wing feathers glow a soft mint green: an unbroken band along the back edge of
-// each wing, breaking up into flecks that grow sparser toward the front. Faint by day, brighter at
+// The bird's own wing and tail feathers glow a soft mint green: an unbroken band along the back
+// edge of each wing and the tail, breaking up into flecks that grow sparser toward the front. Faint by day, brighter at
 // night. The glow is drawn on the wing's real feathers (cut out by its own texture), so it keeps
 // their shapes and moves with them.
 const WING_GLOW = new THREE.Color('#5dffd0');
 const glowStrength = { value: 0 };
 
-/** Per vertex of a wing mesh: 1 at the back edge of the wing … 0 at its front edge. */
+/** Per vertex of a wing (or the tail): 1 at its back edge … 0 at its front edge. */
 function backEdgeWeights(geometry) {
+  const BINS = 24;
   const pos = geometry.attributes.position;
   // The wings lie spread along x; the bird faces +z. Find the front and back edge (z) along the span.
-  const BINS = 24;
   let span = 1e-6;
   for (let i = 0; i < pos.count; i++) span = Math.max(span, Math.abs(pos.getX(i)));
   const lo = new Array(BINS).fill(Infinity);
@@ -107,14 +107,27 @@ function backEdgeWeights(geometry) {
   return w;
 }
 
+/** Per vertex of the tail: 1 at the tips of its fanned feathers … 0 at its root (where it meets the body). */
+function tailTipWeights(geometry) {
+  const pos = geometry.attributes.position;
+  let rootZ = -Infinity;
+  for (let i = 0; i < pos.count; i++) rootZ = Math.max(rootZ, pos.getZ(i));
+  const reach = (i) => Math.hypot(pos.getX(i), pos.getZ(i) - rootZ);
+  let max = 1e-6;
+  for (let i = 0; i < pos.count; i++) max = Math.max(max, reach(i));
+  // The outer feathers are shorter: scaled so their tips reach the solid band too.
+  return Float32Array.from({ length: pos.count }, (_, i) => Math.min(1, reach(i) / (0.78 * max)));
+}
+
 function setupWingGlow(scene) {
   let material = null;
   scene.traverse((o) => {
     if (!o.isMesh || !/Wings/.test(o.material.name)) return;
     material = o.material;
-    // The tail shares the wing material: it gets no glow.
+    // The tail shares the wing material and gets the same treatment: glowing along the tips of
+    // its feathers, flecks toward its root. It fans out, so it is measured out from its root.
     const isWing = /Wings_mesh/.test(o.name) || o.geometry.attributes.position.count > 500;
-    const w = isWing ? backEdgeWeights(o.geometry) : new Float32Array(o.geometry.attributes.position.count);
+    const w = isWing ? backEdgeWeights(o.geometry) : tailTipWeights(o.geometry);
     o.geometry.setAttribute('aGlow', new THREE.BufferAttribute(w, 1));
   });
   if (!material) return;
@@ -338,10 +351,14 @@ export function animateCharacter(refs, state, dt) {
   // In a dive the body follows the flight path all the way, nose down toward the ground.
   const pitchGoal = grounded || limp ? 0
     : state.inSpace ? 1.45 // out of the air: head down toward the planet, whichever way it's coasting
-    : state.diving ? clamp(-Math.atan2(state.vUp, Math.max(speed, 0.5)), -0.7, 1.45)
-    : clamp(-Math.atan2(state.vUp, Math.max(speed, 4)) * 0.8, -0.7, 0.7);
+    : THREE.MathUtils.lerp(
+      clamp(-Math.atan2(state.vUp, Math.max(speed, 4)) * 0.9, -0.7, 1.3), // gliding: nose along the flight path, steep descents too
+      clamp(-Math.atan2(state.vUp, Math.max(speed, 0.5)), -0.7, 1.45), // diving
+      (state.diveMix ?? (state.diving ? 1 : 0)) ** 2 * (3 - 2 * (state.diveMix ?? (state.diving ? 1 : 0))), // eased in with the dive
+    );
   mem.roll += (rollGoal - mem.roll) * k;
-  mem.pitch += (pitchGoal - mem.pitch) * k;
+  // In the air the nose swings round smoothly, so a pull-out reads as one sweeping arc.
+  mem.pitch += (pitchGoal - mem.pitch) * (grounded ? k : 1 - Math.exp(-4 * dt));
   const body = refs.body.current;
   body.rotation.set(mem.pitch, 0, mem.roll);
 }
