@@ -1,0 +1,319 @@
+// Feathers and dust kicked up when the bird hits things. Feathers are small textured cards that
+// burst outward, then tumble and flutter slowly down through the air (in space they just drift on)
+// and come to rest on the ground or float on the sea. Dust is soft puffs that billow out and fade.
+// Call emitImpact() / emitCrash() from the simulation; <Feathers /> draws and moves them.
+import { useMemo } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
+import * as THREE from 'three';
+import { BODIES, PLANET, SEA, SUN_DIR, ATMOSPHERE_RADIUS, gravityAt, groundRadius } from './world.js';
+
+const MAX_FEATHERS = 260;
+const MAX_DUST = 90;
+const FEATHER_LIFE = 9; // seconds before a feather shrinks away
+const DUST_LIFE = 2.6;
+
+/* ---------- Pools (plain objects, reused) ---------- */
+const feathers = [];
+const dust = [];
+let nextFeather = 0;
+let nextDust = 0;
+for (let i = 0; i < MAX_FEATHERS; i++) {
+  feathers.push({
+    alive: false, age: 0, life: 0, size: 1, resting: false,
+    pos: new THREE.Vector3(), vel: new THREE.Vector3(),
+    q: new THREE.Quaternion(), spin: new THREE.Vector3(),
+    phase: 0, flutter: 0, color: new THREE.Color(),
+  });
+}
+for (let i = 0; i < MAX_DUST; i++) {
+  dust.push({ seed: Math.random() * 100, alive: false, age: 0, life: 0, size: 1, grow: 1, pos: new THREE.Vector3(), vel: new THREE.Vector3() });
+}
+
+// Cormorant plumage: mostly near-black and dark bronze-brown, a few paler down feathers.
+const TINTS = ['#1c1a18', '#2a241d', '#3b3026', '#4a3b2c', '#15161a', '#7a6a58'].map((c) => new THREE.Color(c));
+const rand = (a, b) => a + Math.random() * (b - a);
+const tmpA = new THREE.Vector3();
+const tmpB = new THREE.Vector3();
+const tmpC = new THREE.Vector3();
+
+function randomUnit(out) {
+  return out.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).normalize();
+}
+
+function spawnFeather(at, normal, carry, power) {
+  const f = feathers[nextFeather];
+  nextFeather = (nextFeather + 1) % MAX_FEATHERS;
+  f.alive = true;
+  f.resting = false;
+  f.age = 0;
+  f.life = FEATHER_LIFE * rand(0.7, 1.15);
+  f.size = rand(0.6, 1.25);
+  f.pos.copy(at).add(randomUnit(tmpA).multiplyScalar(0.35));
+  // Out of the bird in every direction, biased away from what it hit, plus a little of its speed.
+  randomUnit(tmpA).addScaledVector(normal, 0.9).normalize();
+  f.vel.copy(tmpA).multiplyScalar(power * rand(0.35, 1)).addScaledVector(carry, rand(0.05, 0.25));
+  f.q.setFromAxisAngle(randomUnit(tmpB), rand(0, Math.PI * 2));
+  f.spin.copy(randomUnit(tmpB)).multiplyScalar(rand(3, 9));
+  f.phase = rand(0, Math.PI * 2);
+  f.flutter = rand(2.5, 5);
+  f.color.copy(TINTS[(Math.random() * TINTS.length) | 0]).multiplyScalar(rand(0.85, 1.15));
+}
+
+function spawnDust(at, normal, power) {
+  const p = dust[nextDust];
+  nextDust = (nextDust + 1) % MAX_DUST;
+  p.alive = true;
+  p.age = 0;
+  p.life = DUST_LIFE * rand(0.7, 1.2);
+  p.size = rand(0.45, 1.0);
+  p.grow = rand(0.8, 1.8) * (0.6 + power * 0.025);
+  // Billow out low along the ground, rising a little.
+  randomUnit(tmpA).projectOnPlane(normal).normalize();
+  p.pos.copy(at).addScaledVector(tmpA, rand(0, 0.6)).addScaledVector(normal, rand(0, 0.4));
+  p.vel.copy(tmpA).multiplyScalar(rand(1.5, 4.5) * (0.5 + power * 0.03)).addScaledVector(normal, rand(0.5, 2));
+}
+
+/**
+ * A hit that wasn't fatal: feathers fly out, more the harder the hit (none below a light knock).
+ * impact: closing speed in m/s; at: the bird's middle; normal: away from what it hit; vel: its velocity.
+ */
+export function emitImpact(impact, at, normal, vel, { light = 9, full = 20 } = {}) {
+  if (impact <= light) return;
+  const t = Math.min(1, (impact - light) / (full - light));
+  const n = Math.round(2 + t * t * 26);
+  for (let i = 0; i < n; i++) spawnFeather(at, normal, vel, 2 + t * 6);
+  if (t > 0.4) for (let i = 0, m = Math.round(t * 6); i < m; i++) spawnDust(at, normal, impact);
+}
+
+/** A fatal crash: the bird bursts into a cloud of dust and a big plume of feathers. */
+export function emitCrash(at, normal, vel) {
+  const impact = Math.min(vel.length(), 80);
+  for (let i = 0; i < 90; i++) spawnFeather(at, normal, vel, 4 + Math.min(impact, 40) * 0.25);
+  for (let i = 0; i < 60; i++) spawnDust(at, normal, impact);
+}
+
+/* ---------- Textures ---------- */
+function featherTexture() {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 128;
+  const g = c.getContext('2d');
+  // The vane: a long leaf shape, slightly asymmetric, with a few splits in its edge.
+  g.fillStyle = '#ffffff';
+  g.beginPath();
+  g.moveTo(32, 6);
+  g.bezierCurveTo(54, 30, 52, 88, 34, 118);
+  g.lineTo(30, 118);
+  g.bezierCurveTo(14, 90, 10, 34, 32, 6);
+  g.fill();
+  g.globalCompositeOperation = 'destination-out';
+  g.lineWidth = 1.6;
+  for (const [x, y, dx, dy] of [[47, 44, -9, 6], [16, 58, 8, 7], [48, 74, -8, 8], [14, 86, 7, 6]]) {
+    g.beginPath();
+    g.moveTo(x, y);
+    g.lineTo(x + dx, y + dy);
+    g.stroke();
+  }
+  // Barbs: faint diagonal streaks, darker toward the tip.
+  g.globalCompositeOperation = 'source-atop';
+  const shade = g.createLinearGradient(0, 0, 0, 128);
+  shade.addColorStop(0, 'rgba(0,0,0,0.25)');
+  shade.addColorStop(1, 'rgba(255,255,255,0.1)');
+  g.fillStyle = shade;
+  g.fillRect(0, 0, 64, 128);
+  g.strokeStyle = 'rgba(0,0,0,0.18)';
+  g.lineWidth = 1;
+  for (let y = 14; y < 116; y += 5) {
+    g.beginPath();
+    g.moveTo(32, y);
+    g.lineTo(52, y - 9);
+    g.moveTo(32, y);
+    g.lineTo(12, y - 9);
+    g.stroke();
+  }
+  // The shaft, pale, running past the vane as a quill.
+  g.globalCompositeOperation = 'source-over';
+  g.strokeStyle = '#d8d0c0';
+  g.lineWidth = 2;
+  g.beginPath();
+  g.moveTo(32, 8);
+  g.quadraticCurveTo(33, 70, 32, 126);
+  g.stroke();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeDustMaterial() {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: { uScale: { value: 400 }, uSun: { value: SUN_DIR } },
+    vertexShader: `
+      attribute float aSize; attribute float aAlpha; attribute float aSeed;
+      uniform float uScale; uniform vec3 uSun;
+      varying float vAlpha; varying float vLight; varying float vSeed;
+      void main() {
+        vSeed = aSeed;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = aSize * uScale / max(-mv.z, 0.1);
+        vAlpha = aAlpha;
+        // Dust is lit by the sun where it is: bright by day, dim and bluish at night.
+        vec3 w = (modelMatrix * vec4(position, 1.0)).xyz;
+        vLight = smoothstep(-0.25, 0.2, dot(normalize(w), uSun));
+      }`,
+    fragmentShader: `
+      varying float vAlpha; varying float vLight; varying float vSeed;
+      void main() {
+        vec2 p = gl_PointCoord * 2.0 - 1.0;
+        // A lumpy, billowing outline instead of a perfect disc.
+        float ang = atan(p.y, p.x);
+        float lump = 0.78 + 0.12 * sin(ang * 3.0 + vSeed) + 0.1 * sin(ang * 5.0 - vSeed * 1.7);
+        float r2 = dot(p, p) / (lump * lump);
+        if (r2 > 1.0) discard;
+        float a = vAlpha * (1.0 - r2) * (1.0 - r2);
+        // Lit from above: paler on top, shadowed underneath (gl_PointCoord.y runs downward).
+        float shade = 0.75 + 0.35 * (1.0 - gl_PointCoord.y) + 0.1 * sin(vSeed * 7.0);
+        vec3 col = mix(vec3(0.05, 0.06, 0.09), vec3(0.6, 0.54, 0.44) * shade, vLight);
+        gl_FragColor = vec4(pow(col, vec3(2.2)), a); // display → linear colour
+      }`,
+  });
+}
+
+/* ---------- Simulation and drawing ---------- */
+const dummy = new THREE.Object3D();
+const flutterQ = new THREE.Quaternion();
+const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
+
+function groundAt(p, out) {
+  // Highest ground under p over all bodies (the sea counts as ground for a feather: it floats).
+  let best = null;
+  for (const b of BODIES) {
+    out.copy(p).sub(b.center);
+    const r = out.length();
+    out.divideScalar(r);
+    let gr = groundRadius(b, out);
+    if (b === PLANET) gr = Math.max(gr, PLANET.radius + SEA);
+    if (r < gr + 0.03) best = { b, gr, n: out.clone() };
+  }
+  return best;
+}
+
+export default function Feathers() {
+  const { camera, size } = useThree();
+  const featherMat = useMemo(
+    () => new THREE.MeshLambertMaterial({ map: featherTexture(), alphaTest: 0.5, side: THREE.DoubleSide }),
+    [],
+  );
+  // Built here (not in JSX) so the per-feather colours exist before the first draw.
+  const im = useMemo(() => {
+    const m = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.2, 0.55), featherMat, MAX_FEATHERS);
+    for (let i = 0; i < MAX_FEATHERS; i++) {
+      m.setMatrixAt(i, ZERO);
+      m.setColorAt(i, TINTS[0]);
+    }
+    m.frustumCulled = false;
+    m.raycast = () => null;
+    return m;
+  }, [featherMat]);
+  const dustMat = useMemo(makeDustMaterial, []);
+  const dustGeo = useMemo(() => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_DUST * 3), 3));
+    g.setAttribute('aSize', new THREE.BufferAttribute(new Float32Array(MAX_DUST), 1));
+    g.setAttribute('aAlpha', new THREE.BufferAttribute(new Float32Array(MAX_DUST), 1));
+    g.setAttribute('aSeed', new THREE.BufferAttribute(Float32Array.from(dust, (p) => p.seed), 1));
+    return g;
+  }, []);
+
+  useFrame((_, delta) => {
+    const dt = Math.min(delta, 0.05);
+
+    for (let i = 0; i < MAX_FEATHERS; i++) {
+      const f = feathers[i];
+      if (!f.alive) {
+        im.setMatrixAt(i, ZERO);
+        continue;
+      }
+      f.age += dt;
+      if (f.age > f.life) {
+        f.alive = false;
+        im.setMatrixAt(i, ZERO);
+        continue;
+      }
+      if (!f.resting) {
+        const inAir = f.pos.length() < ATMOSPHERE_RADIUS;
+        gravityAt(f.pos, tmpA);
+        if (inAir) {
+          // Light and draggy: a feather falls slowly (about 1 m/s), rocking side to side as it goes.
+          f.vel.addScaledVector(tmpA, dt * 0.45);
+          f.vel.multiplyScalar(Math.exp(-3.2 * dt));
+          const down = tmpB.copy(tmpA).normalize();
+          tmpC.set(down.y, down.z, down.x).cross(down).normalize(); // a sideways direction
+          f.pos.addScaledVector(tmpC, Math.sin(f.age * f.flutter + f.phase) * 0.9 * dt);
+          f.spin.multiplyScalar(Math.exp(-0.6 * dt));
+        } else {
+          f.vel.addScaledVector(tmpA, dt); // no air in space: it just coasts and falls
+        }
+        f.pos.addScaledVector(f.vel, dt);
+        const w = f.spin.length();
+        if (w > 1e-3) f.q.premultiply(flutterQ.setFromAxisAngle(tmpB.copy(f.spin).divideScalar(w), w * dt));
+        const hit = groundAt(f.pos, tmpB);
+        if (hit) {
+          // Land and lie flat on the ground (or float on the sea).
+          f.pos.copy(hit.b.center).addScaledVector(hit.n, hit.gr + 0.02);
+          f.resting = true;
+          f.vel.set(0, 0, 0);
+          f.q.setFromUnitVectors(tmpA.set(0, 0, 1), hit.n).multiply(flutterQ.setFromAxisAngle(tmpA.set(0, 0, 1), f.phase));
+        }
+      }
+      // Shrink away at the end of its life.
+      const s = f.size * Math.min(1, (f.life - f.age) / 1.2, f.age * 12 + 0.2);
+      dummy.position.copy(f.pos);
+      dummy.quaternion.copy(f.q);
+      dummy.scale.setScalar(s);
+      dummy.updateMatrix();
+      im.setMatrixAt(i, dummy.matrix);
+      im.setColorAt(i, f.color);
+    }
+    im.instanceMatrix.needsUpdate = true;
+    if (im.instanceColor) im.instanceColor.needsUpdate = true;
+
+    const pos = dustGeo.attributes.position.array;
+    const sz = dustGeo.attributes.aSize.array;
+    const al = dustGeo.attributes.aAlpha.array;
+    for (let i = 0; i < MAX_DUST; i++) {
+      const p = dust[i];
+      if (p.alive) {
+        p.age += dt;
+        if (p.age > p.life) p.alive = false;
+      }
+      if (!p.alive) {
+        al[i] = 0;
+        sz[i] = 0;
+        continue;
+      }
+      p.vel.multiplyScalar(Math.exp(-2.4 * dt));
+      p.pos.addScaledVector(p.vel, dt);
+      const t = p.age / p.life;
+      pos[i * 3] = p.pos.x;
+      pos[i * 3 + 1] = p.pos.y;
+      pos[i * 3 + 2] = p.pos.z;
+      sz[i] = p.size * (1 + p.grow * Math.sqrt(t) * 1.6);
+      al[i] = 0.38 * Math.min(1, t * 10) * (1 - t) * (1 - t);
+    }
+    dustGeo.attributes.position.needsUpdate = true;
+    dustGeo.attributes.aSize.needsUpdate = true;
+    dustGeo.attributes.aAlpha.needsUpdate = true;
+    // Point size in pixels for a puff 1 m across at 1 m: half the screen height over tan(fov/2).
+    dustMat.uniforms.uScale.value = size.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+  });
+
+  return (
+    <>
+      <primitive object={im} />
+      <points geometry={dustGeo} material={dustMat} frustumCulled={false} raycast={() => null} renderOrder={3} />
+    </>
+  );
+}

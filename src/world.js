@@ -57,7 +57,7 @@ export const GRAVITY_BOOST_RATE = 2; // multiplier gained per second held: ×3 a
 // Thrust is always perpendicular to gravity (along the ground), never up:
 // in your WASD direction, or the way you're facing if no direction is held.
 export const JET_THRUST = 2.5; // m/s², WASD in the air: along the ground
-export const LIFT_THRUST = 10; // m/s², Space in the air: straight up against gravity (just above surface gravity)
+export const LIFT_THRUST = 19; // m/s², Space in the air (flapping): straight up against gravity, about twice surface gravity
 export const SPACE_TIME_LIMIT = 20; // seconds you can stay beyond the atmosphere before going limp
 export const SPACE_RESPAWN_TIME = 60; // seconds beyond the atmosphere before you're respawned
 export const CRASH_SPEED = 20; // m/s: hitting the planet's ground faster than this shatters you
@@ -78,11 +78,11 @@ export const WALK_SPEED = 7; // reference speed for the walk animation
 export const AIR_ACCEL = 3;
 export const AIR_DRAG = 0.15;
 export const ATMOSPHERE_HEIGHT = 600; // drag fades by ~1/3 every 600 m up (10× the original 60 m)
-export const ATMOSPHERE_THICKNESS = 220; // visible glow shell above the surface (10× the original 22 m)
+export const ATMOSPHERE_THICKNESS = 150; // edge of the air above the surface: glow shell, breathing, wings
 
 /* ---------- Space: beyond the atmosphere, gravity on the player is tripled ---------- */
 export const SPACE_GRAVITY_MULT = 3;
-export const ATMOSPHERE_RADIUS = PLANET_RADIUS + ATMOSPHERE_THICKNESS; // 320 m from the planet's center
+export const ATMOSPHERE_RADIUS = PLANET_RADIUS + ATMOSPHERE_THICKNESS; // 250 m from the planet's center
 const SPACE_BLEND = 20; // m: ramp from ×1 to ×3 over this distance so the change isn't a jolt
 
 /** Gravity multiplier at distance r from the planet's center (1 inside the atmosphere, 3 in space). */

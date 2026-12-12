@@ -2,7 +2,7 @@
 // (walk, takeoff, flapping, gliding, banking, landing, swimming, diving, idles), all baked into one
 // long take in the source file and cut into clips here. The clips play in place (the game's physics
 // moves the bird), crossfade into one another, and are chosen from what the bird is doing:
-// waddling or skimming low on flapping wings, taking off, flapping or gliding, banking into turns,
+// walking, taking off, flapping or gliding, banking into turns,
 // landing, floating and paddling, diving and surfacing.
 // Same interface as the old Character: <Character refs/>, useCharacterRefs(), animateCharacter().
 import { Suspense, useEffect, useRef } from 'react';
@@ -14,24 +14,26 @@ const SCALE = 3; // the model is life size (0.46 m tall); the player is a big bi
 const FPS = 30;
 
 /* ---------- Clips ---------- */
-// Frame ranges (first, last) in the source take, found by stepping through it.
+// Frame ranges in the take (1-based). Several takes begin with one leftover frame of the take
+// before (e.g. frame 903 is the end of the preening, not the walk): ranges start after it, or the
+// pose would flash to the other animation every time the loop came round.
 // kind: ground | air | water (looping, played in place at that height), or a one-shot.
 const CLIPS = {
   idle: { from: 1, to: 452, kind: 'ground', loop: true },
-  idle2: { from: 453, to: 902, kind: 'ground' }, // drying the wings, preening
-  walk: { from: 903, to: 938, kind: 'ground', loop: true },
+  idle2: { from: 454, to: 902, kind: 'ground' }, // drying the wings, preening
+  walk: { from: 904, to: 938, kind: 'ground', loop: true },
   takeoff: { from: 939, to: 1019, kind: 'rise' },
   flap: { from: 1020, to: 1030, kind: 'air', loop: true },
   glide: { from: 1031, to: 1113, kind: 'air', loop: true },
   landing: { from: 1216, to: 1243, kind: 'land' }, // the last moments: flare, feet down, wings folding
   swim: { from: 1245, to: 1276, kind: 'water', loop: true },
-  float: { from: 1277, to: 1532, kind: 'water', loop: true },
+  float: { from: 1278, to: 1532, kind: 'water', loop: true, pingPong: true }, // doesn't close: played back and forth
   dip: { from: 1533, to: 1736, kind: 'water' }, // head under to look about
   dive: { from: 1737, to: 1808, kind: 'dive' },
   emerge: { from: 1809, to: 1876, kind: 'dive' },
-  swimRight: { from: 1877, to: 1909, kind: 'water', loop: true },
-  swimLeft: { from: 1910, to: 1942, kind: 'water', loop: true },
-  flyRight: { from: 1943, to: 1961, kind: 'air', loop: true },
+  swimRight: { from: 1878, to: 1909, kind: 'water', loop: true },
+  swimLeft: { from: 1911, to: 1942, kind: 'water', loop: true },
+  flyRight: { from: 1944, to: 1960, kind: 'air', loop: true },
   flyLeft: { from: 1962, to: 1980, kind: 'air', loop: true },
   turnRight: { from: 1981, to: 2015, kind: 'ground', loop: true },
   turnLeft: { from: 2016, to: 2048, kind: 'ground', loop: true },
@@ -98,7 +100,7 @@ function Model({ refs }) {
     const actions = {};
     for (const [name, def] of Object.entries(CLIPS)) {
       const a = mixer.clipAction(makeClip(animations[0], name, def));
-      a.setLoop(def.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+      a.setLoop(def.pingPong ? THREE.LoopPingPong : def.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
       a.clampWhenFinished = true;
       actions[name] = a;
     }
@@ -134,7 +136,7 @@ useGLTF.preload(MODEL_URL);
 /* ---------- Animation ---------- */
 const mem = {
   wasGround: true, wasUnder: false, air: 0, still: 0,
-  shot: null, turn: 0, roll: 0, pitch: 0, lift: 0,
+  shot: null, turn: 0, roll: 0, pitch: 0, spin: false,
   fwd: new THREE.Vector3(), hasFwd: false,
 };
 const tmp = { v: new THREE.Vector3(), q: new THREE.Quaternion() };
@@ -209,14 +211,16 @@ export function animateCharacter(refs, state, dt) {
     }
   } else if (grounded) {
     if (speed < 0.3) {
-      want = Math.abs(mem.turn) > 1.2 ? `turn${side}` : 'idle';
+      // Turning on the spot shuffles round (with some slack so it doesn't flicker on and off).
+      mem.spin = Math.abs(mem.turn) > (mem.spin ? 0.8 : 1.2);
+      want = mem.spin ? `turn${side}` : 'idle';
       if (mem.still > 15 && !mem.shot) { mem.shot = 'idle2'; mem.still = 0; }
-    } else if (speed < 3.2) {
-      want = turning ? `turn${side}` : 'walk';
-      rate = clamp(speed / WALK_SPEED, 0.6, 3.4);
     } else {
-      want = 'flap'; // too fast to waddle: skimming along on its wings
-      rate = 0.9 + speed / 40;
+      // Moving on the ground it always walks, even round a bend (a slight lean shows the turn);
+      // the turn clips are on-the-spot shuffles and flicker in and out if used mid-stride.
+      mem.spin = false;
+      want = 'walk';
+      rate = clamp(speed / WALK_SPEED, 0.6, 3.6);
     }
   } else if (state.lifting) {
     // Space held: beating the wings (banking with them when turning).
@@ -253,9 +257,7 @@ export function animateCharacter(refs, state, dt) {
   play(b, want, rate, fade);
   b.mixer.update(dt);
 
-  // Skimming the ground on its wings: up off its feet so the downstroke clears the ground.
   const k = 1 - Math.exp(-6 * dt);
-  mem.lift += ((onLand && want === 'flap' ? 0.9 : 0) - mem.lift) * k;
   // Bank into turns (hard in the air, a little on the ground or water) and pitch with the climb.
   const g = 9;
   const bank = -Math.atan((speed * mem.turn) / g);
@@ -264,6 +266,5 @@ export function animateCharacter(refs, state, dt) {
   mem.roll += (rollGoal - mem.roll) * k;
   mem.pitch += (pitchGoal - mem.pitch) * k;
   const body = refs.body.current;
-  body.position.y = mem.lift;
   body.rotation.set(mem.pitch, 0, mem.roll);
 }

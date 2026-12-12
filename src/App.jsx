@@ -75,14 +75,13 @@ export default function App() {
           <p className="start">Click to explore</p>
           <p className="tip">The moon circles the planet every 4 minutes: wait until it's overhead, then jump and hold Space to beat your wings up to it.</p>
           <ul>
-            <li><b>W A S D</b> waddle (2.6 m/s); on deep water you float and paddle (5 m/s)</li>
-            <li><b>Shift</b> skim along low on your wings (speed builds up to 30 m/s)</li>
+            <li><b>W A S D</b> walk; on deep water you float and paddle (5 m/s)</li>
             <li><b>C</b> (hold) dive under water; let go to bob back up. Drop into deep water fast and you plunge in.</li>
-            <li><b>Space</b> hop into the air: 1 m from a waddle, 3 m from a skim</li>
-            <li><b>In the air</b>: <b>W A S D</b> glide and steer, hold <b>Space</b> to flap and climb (the altimeter along the top shows your height above the planet)</li>
+            <li><b>Space</b> jump into the air (3 m); land and you are back to walking</li>
+            <li><b>In the air</b>: you glide where you point, sinking slowly; <b>W A S D</b> turn your heading, hold <b>Space</b> to flap and climb. The air thins as you rise, so flapping weakens sharply near the edge of the atmosphere; beyond it your wings do nothing and you just coast (the altimeter along the top shows your height above the planet)</li>
             <li><b>Mouse</b> look around</li>
             <li><b>Wheel</b> camera distance</li>
-            <li>Beyond the atmosphere or with your head under water, you have 20 s to get back to air before you pass out. Once you're back in the air, press Space to wake up. Hit the planet or a satellite faster than 20 m/s and you shatter. You respawn automatically after shattering, or after 60 s without air.</li>
+            <li>Beyond the atmosphere or with your head under water, you have 20 s to get back to air before you pass out. Once you're back in the air, press Space to wake up. Hit the planet or a satellite faster than 20 m/s and you vanish in a burst of dust and feathers; harder knocks shed feathers. You respawn automatically after a crash, or after 60 s without air.</li>
             <li><b>Esc</b> release the mouse</li>
           </ul>
         </div>

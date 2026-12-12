@@ -5,9 +5,10 @@ import { COLLIDERS } from './flora.js';
 import { SATELLITES, updateSatellites, satelliteContact } from './satellites.js';
 import * as THREE from 'three';
 import { ALT_MAX } from './altimeter.js';
+import Feathers, { emitImpact, emitCrash } from './Feathers.jsx';
 import {
-  BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_WALK_HEIGHT, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
-  WATER_SPEED, START_SPEED, RUN_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
+  BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
+  START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
 
@@ -29,13 +30,27 @@ const BODY_RADIUS = 0.35; // keeps the torso out of satellite rock
 const BODY_HEIGHT = 0.95; // feet → middle of the body
 const SAT_ORBIT_RATE = (Math.PI * 2) / MOON_PERIOD; // rad/s: satellites orbit with the moon
 
-const NO_KEYS = {}; // limp or shattered: no controls
+const NO_KEYS = {}; // limp or crashed: no controls
 const HEAD_HEIGHT = 1.8; // feet to head: when this point is below sea level, you're under water
-const RESPAWN_DELAY = 6; // seconds after shattering
+const RESPAWN_DELAY = 6; // seconds after crashing
 const FAST_FALL_SPEED = 30; // m/s toward the planet: double-speed red pulse
 const LIMP_PULL = 4; // gravity multiplier while passed out beyond the atmosphere
 const LIMP_BRAKE = 0.6; // per second: outward speed lost while passed out
-const BIRD_WALK_SPEED = 2.6; // a waddle; faster than this (Shift) the bird skims along on its wings
+const GLIDE_ALIGN = 2.2; // per second: how fast a glide's momentum swings round to the heading
+const GLIDE_SINK = 2.5; // m/s: the slow sink of a steady glide
+const GLIDE_LIFT = 1.8; // per second: how fast the wings turn a faster fall into forward speed
+const WALK_SPEED_BIRD = 2.6; // m/s: on the ground the bird always walks (a waddle)
+const MAX_CLIMB = 12; // m/s: fastest climb on flapping wings
+// How much the air still holds up a wing, by height through the atmosphere: the windowed
+// falloff used for dying light, (1 - x⁴)². Barely changes low down, then plunges to zero at the
+// edge of the atmosphere (x = 1): ~88% halfway up, ~47% at three quarters, ~12% at 90%, none past it.
+function wingAir(r) {
+  const x = Math.max(0, r - PLANET.radius) / (ATMOSPHERE_RADIUS - PLANET.radius);
+  if (x >= 1) return 0;
+  const w = 1 - x * x * x * x;
+  return w * w;
+}
+const AIR_TURN = 2.2; // rad/s: how fast the heading turns toward WASD in the air
 const FLOAT_DEPTH = 0.5; // water deeper than this, you float on it
 const PLUNGE_SPEED = 9; // hit deep water faster than this from the air and you go under
 const SWIM_DOWN = 7; // m/s² of paddling down while diving (C)
@@ -53,7 +68,7 @@ function spawnState() {
   const d = startDirection(COLLIDERS);
   const fwd = tangentize(new THREE.Vector3(0, 0, 1), d);
   return {
-    pos: d.clone().multiplyScalar(groundRadius(PLANET, d)), // feet on the ground (a drop would shatter you)
+    pos: d.clone().multiplyScalar(groundRadius(PLANET, d)), // feet on the ground (a drop would crash you)
     vel: V(),
     up: d.clone(), // smoothed local "up" (away from whatever gravity dominates)
     fwd, // camera heading, tangent to the surface
@@ -69,7 +84,8 @@ function spawnState() {
     spaceTime: 0, // seconds spent beyond the atmosphere on this trip
     limp: 0, // seconds limp (0 = conscious)
     under: false, // below the surface of deep water (diving, or bobbing back up)
-    broken: 0, // seconds since shattering (0 = in one piece)
+    broken: 0, // seconds since crashing (0 = in one piece)
+    featherCool: 0, // seconds until the next knock can shed feathers
   };
 }
 
@@ -89,57 +105,17 @@ function nearestSurface(p, tmpDir) {
   return { body: best, alt };
 }
 
-/* ---------- Shattering: the character's parts fly apart and tumble to rest ---------- */
-const debrisV = new THREE.Vector3();
-const debrisG = new THREE.Vector3();
-const debrisQ = new THREE.Quaternion();
-function shatter(root, group, crashVel, up) {
-  root.updateMatrixWorld(true);
-  root.traverse((o) => {
-    if (!o.isMesh || o.material.blending === THREE.AdditiveBlending) return; // skip the jet flames
-    const piece = new THREE.Mesh(o.geometry, o.material);
-    o.matrixWorld.decompose(piece.position, piece.quaternion, piece.scale);
-    const out = new THREE.Vector3().subVectors(piece.position, root.position).normalize();
-    // Keep a little of the sliding speed, burst outward, and pop up more the harder the hit.
-    const impact = Math.min(-crashVel.dot(up), 80);
-    piece.userData.vel = crashVel.clone().projectOnPlane(up).multiplyScalar(0.3)
-      .addScaledVector(out, 2 + Math.random() * 4)
-      .addScaledVector(up, 2 + Math.random() * 3 + impact * 0.06)
-      .add(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(2));
-    piece.userData.spin = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(18);
-    group.add(piece);
-  });
-}
-function updateDebris(group, dt) {
-  for (const p of group.children) {
-    const { vel, spin } = p.userData;
-    gravityAt(p.position, debrisG);
-    vel.addScaledVector(debrisG, dt);
-    p.position.addScaledVector(vel, dt);
-    for (const b of BODIES) {
-      debrisV.copy(p.position).sub(b.center);
-      const r = debrisV.length();
-      debrisV.divideScalar(r);
-      const gr = groundRadius(b, debrisV) + 0.06;
-      if (r < gr) {
-        p.position.copy(b.center).addScaledVector(debrisV, gr);
-        const vn = vel.dot(debrisV);
-        if (vn < 0) vel.addScaledVector(debrisV, -1.35 * vn); // bounce, losing most of the energy
-        vel.multiplyScalar(0.8); // scrape along the ground
-        spin.multiplyScalar(0.8);
-      }
-    }
-    const w = spin.length();
-    if (w > 1e-3) p.quaternion.premultiply(debrisQ.setFromAxisAngle(debrisV.copy(spin).divideScalar(w), w * dt));
-  }
-}
-function clearDebris(group) {
-  while (group.children.length) group.remove(group.children[0]);
+/* ---------- Crashing: the bird vanishes in a puff of dust and feathers ---------- */
+const crashAt = new THREE.Vector3();
+function crash(s, root, normal, vel) {
+  s.broken = 1e-6;
+  s.limp = 0;
+  emitCrash(crashAt.copy(s.pos).addScaledVector(normal, BODY_HEIGHT), normal, vel);
+  root.visible = false;
 }
 
 export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, onLockChange }) {
   const { camera, gl } = useThree();
-  const debrisRef = useRef();
   const refs = useCharacterRefs();
   const keys = useRef({});
   const look = useRef({ yaw: 0, pitch: 0.3, dist: 9 });
@@ -195,22 +171,26 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
 
   /* ---------- Simulation ---------- */
   const tmp = useRef({
-    up: V(), right: V(), wish: V(), vTan: V(), d: V(), g: V(), rel: V(), thrust: V(), q: new THREE.Quaternion(), tumbleAxis: V(0.6, 0.3, 0.74).normalize(), target: V(), desired: V(), m: new THREE.Matrix4(),
+    up: V(), right: V(), wish: V(), vTan: V(), d: V(), g: V(), rel: V(), thrust: V(), heading: V(), q: new THREE.Quaternion(), tumbleAxis: V(0.6, 0.3, 0.74).normalize(), target: V(), desired: V(), knockAt: V(), knockN: V(), m: new THREE.Matrix4(),
   }).current;
+
+  // Bumping into something: feathers fly, more the harder the knock, none for a light one.
+  const knock = (s, impact, normal) => {
+    if (s.featherCool > 0 || impact <= 9) return;
+    emitImpact(impact, tmp.knockAt.copy(s.pos).addScaledVector(tmp.up, BODY_HEIGHT), normal, s.vel, { light: 9, full: CRASH_SPEED });
+    s.featherCool = 0.2;
+  };
 
   // One fixed-size simulation step. Called several times per rendered frame when needed.
   const tick = (dt) => {
     const s = st.current;
-    // Limp or shattered: the controls do nothing.
+    // Limp or crashed: the controls do nothing.
     const k = s.limp > 0 || s.broken > 0 ? NO_KEYS : keys.current;
-    if (!s.broken && debrisRef.current.children.length) {
-      clearDebris(debrisRef.current); // respawned
-      refs.root.current.visible = true;
-    }
+    if (!s.broken && !refs.root.current.visible) refs.root.current.visible = true; // respawned
+    s.featherCool = Math.max(0, s.featherCool - dt);
     if (s.broken) {
       s.broken += dt;
       s.vel.set(0, 0, 0);
-      updateDebris(debrisRef.current, dt);
       if (s.broken > RESPAWN_DELAY) {
         st.current = spawnState();
         return;
@@ -291,12 +271,13 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
     let vUp = s.vel.dot(up);
     vTan.copy(s.vel).addScaledVector(up, -vUp);
     let sp = vTan.length();
-    const running = !!(k.ShiftLeft || k.ShiftRight);
-    const maxSpeed = inWater ? (running ? RUN_SPEED * WATER_SPEED : WATER_WALK_SPEED) : running ? RUN_SPEED : BIRD_WALK_SPEED;
+    // On land the bird walks and on the water it paddles; only in the air (after a jump) does it
+    // glide. Touch down from a fast glide and it brakes straight back to a walk.
+    const maxSpeed = inWater ? WATER_WALK_SPEED : WALK_SPEED_BIRD;
 
     if (standing) {
       if (hasInput) {
-        const accel = GROUND_ACCEL * (running ? 2 : 1);
+        const accel = GROUND_ACCEL * 2;
         if (sp < 0.5) {
           vTan.copy(wish).multiplyScalar(Math.min(maxSpeed, Math.max(sp, START_SPEED)));
         } else {
@@ -307,7 +288,7 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
             dir.lerp(wish, 1 - Math.exp(-TURN_RATE * dt)).normalize(); // steer, keeping speed
             // Above top speed (e.g. landing from a fast flight), friction pulls you back down.
             sp = sp > maxSpeed
-              ? Math.max(maxSpeed, sp - GROUND_FRICTION * dt)
+              ? Math.max(maxSpeed, sp - BRAKE * dt)
               : Math.min(maxSpeed, sp + accel * dt);
           }
           vTan.copy(dir).multiplyScalar(sp);
@@ -316,17 +297,35 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
         vTan.multiplyScalar(Math.max(0, sp - GROUND_FRICTION * dt) / sp); // friction
       }
     } else {
-      // Airborne: keep momentum (WASD now fire the thrusters, below).
-      // Air resistance from the planet's atmosphere only (the moon has none), thinning with altitude.
+      // Airborne: keep momentum. Air resistance from the planet's atmosphere, thinning with altitude.
       const planetAlt = Math.max(0, s.pos.length() - groundRadius(PLANET, planetDir));
-      vTan.multiplyScalar(Math.exp(-AIR_DRAG * Math.exp(-planetAlt / ATMOSPHERE_HEIGHT) * dt));
+      const air = Math.exp(-planetAlt / ATMOSPHERE_HEIGHT) * wingAir(s.pos.length()); // 0 in space: pure inertia
+      vTan.multiplyScalar(Math.exp(-AIR_DRAG * air * dt));
+      if (!s.limp && !s.under && air > 1e-4) {
+        // Gliding: the bird flies where it points. Its momentum swings round to its heading...
+        const heading = tmp.heading.copy(s.face).projectOnPlane(up);
+        const hs = vTan.length();
+        if (heading.lengthSq() > 1e-6 && hs > 1e-3) {
+          heading.normalize();
+          vTan.divideScalar(hs).lerp(heading, 1 - Math.exp(-GLIDE_ALIGN * air * dt));
+          const n = vTan.length();
+          vTan.multiplyScalar(n > 1e-4 ? hs / n : 0);
+          if (n <= 1e-4) vTan.copy(heading).multiplyScalar(hs);
+        }
+        // ...and its spread wings turn a faster fall into forward speed, so it sinks slowly.
+        if (vUp < -GLIDE_SINK && heading.lengthSq() > 1e-6) {
+          const caught = (-vUp - GLIDE_SINK) * (1 - Math.exp(-GLIDE_LIFT * air * dt));
+          vUp += caught;
+          vTan.addScaledVector(heading, caught * 0.8);
+        }
+      }
     }
 
-    // Jump the moment Space is pressed: 5 m walking, 10 m running.
+    // Jump the moment Space is pressed.
     // Launch speed for that height under inverse-square gravity: v² = 2·g·h·r0/(r0 + h).
     let jumped = false;
     if (jumpPressed && standing) {
-      const h = running ? JUMP_RUN_HEIGHT : JUMP_WALK_HEIGHT;
+      const h = JUMP_RUN_HEIGHT;
       const from = s.ground || PLANET; // satellites are pulled by the planet
       const r0 = rel.copy(s.pos).sub(from.center).length();
       vUp = Math.sqrt((2 * gMag * gMult * h * r0) / (r0 + h));
@@ -340,17 +339,21 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
     const airborne = !standing && !jumped;
     // No flying with your head under water.
     const headUnder = rel.copy(s.pos).addScaledVector(up, HEAD_HEIGHT).length() < PLANET.radius + SEA;
-    const jetOn = airborne && hasInput && !headUnder;
-    const liftOn = airborne && !!k.Space && !s.jumpHold && !headUnder;
+    // Wings need air: both pushes fade with the dying-light curve and are gone beyond the atmosphere.
+    const wing = wingAir(s.pos.length());
+    const jetOn = airborne && hasInput && !headUnder && wing > 0.01;
+    const liftOn = airborne && !!k.Space && !s.jumpHold && !headUnder && wing > 0.01;
     const thrust = tmp.thrust.set(0, 0, 0);
     if (jetOn) {
-      thrust.copy(hasInput ? wish : s.face);
+      thrust.copy(s.face); // a push along the heading; WASD turn the heading (below)
       if (gMag > 1e-4) thrust.addScaledVector(g, -thrust.dot(g) / (gMag * gMag)); // remove any part along gravity
-      if (thrust.lengthSq() > 1e-8) thrust.normalize().multiplyScalar(JET_THRUST);
+      if (thrust.lengthSq() > 1e-8) thrust.normalize().multiplyScalar(JET_THRUST * wing);
     }
     if (liftOn) {
-      if (gMag > 1e-4) thrust.addScaledVector(g, -LIFT_THRUST / gMag);
-      else thrust.addScaledVector(up, LIFT_THRUST);
+      // Flapping: strong enough to climb, easing off as the climb nears a bird's top climb rate.
+      const lift = LIFT_THRUST * wing * THREE.MathUtils.clamp((MAX_CLIMB - vUp) / 4, 0, 1);
+      if (gMag > 1e-4) thrust.addScaledVector(g, -lift / gMag);
+      else thrust.addScaledVector(up, lift);
     }
 
     s.vel.copy(vTan).addScaledVector(up, vUp).addScaledVector(g, dt * gMult).addScaledVector(thrust, dt);
@@ -391,13 +394,14 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
       if (r <= gr || stick) {
         s.pos.copy(b.center).addScaledVector(rel, gr);
         const vn = s.vel.dot(rel);
-        // Hitting the planet's ground too hard shatters you, unless the water there is at least head-deep.
+        // Hitting the planet's ground too hard is fatal, unless the water there is at least head-deep.
         const underwater = SEA - PLANET.height(rel) >= HEAD_HEIGHT;
         if (b === PLANET && prevGround !== PLANET && -vn > CRASH_SPEED && !underwater && !s.broken) {
-          s.broken = dt;
-          s.limp = 0;
-          shatter(refs.root.current, debrisRef.current, s.vel, rel);
-          refs.root.current.visible = false;
+          crash(s, refs.root.current, rel, s.vel);
+        } else if (prevGround !== b && vn < 0 && !s.broken && !s.under) {
+          // A hard landing knocks feathers loose (not on water, and not a gentle touchdown).
+          const onWater = b === PLANET && SEA - PLANET.height(rel) > FLOAT_DEPTH;
+          if (!onWater) knock(s, -vn + 0.2 * Math.sqrt(Math.max(0, s.vel.lengthSq() - vn * vn)), rel);
         }
         if (vn < 0) s.vel.addScaledVector(rel, -vn);
         s.ground = b;
@@ -447,7 +451,7 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
     if (warnRef.current) {
       const w = warnRef.current;
       let text = '';
-      if (s.broken) text = `YOU SHATTERED\nrespawning in ${Math.ceil(RESPAWN_DELAY - s.broken)} s`;
+      if (s.broken) text = `YOU CRASHED\nrespawning in ${Math.ceil(RESPAWN_DELAY - s.broken)} s`;
       else if (s.limp) text = outside
         ? `PASSED OUT\nfalling back to the planet…  respawn in ${Math.ceil(SPACE_RESPAWN_TIME - s.spaceTime)} s`
         : submerged
@@ -483,16 +487,12 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
         touched = true;
       }
       if (!touched) continue;
-      // Slamming into a satellite faster than CRASH_SPEED (relative to the moving rock) shatters you.
+      // Slamming into a satellite faster than CRASH_SPEED (relative to the moving rock) is fatal.
       if (sat !== prevSat && !s.broken) {
         satVel.copy(MOON_AXIS).multiplyScalar(SAT_ORBIT_RATE).cross(sat.pos);
         const impact = -rel.copy(s.vel).sub(satVel).dot(d);
-        if (impact > CRASH_SPEED) {
-          s.broken = dt;
-          s.limp = 0;
-          shatter(refs.root.current, debrisRef.current, rel, d);
-          refs.root.current.visible = false;
-        }
+        if (impact > CRASH_SPEED) crash(s, refs.root.current, d, rel);
+        else knock(s, impact, d);
       }
       const into = s.vel.dot(d);
       if (into < 0) s.vel.addScaledVector(d, -into);
@@ -517,7 +517,10 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
       if (dist < min && dist > 1e-5) {
         s.pos.addScaledVector(d, (min - dist) / dist);
         const into = s.vel.dot(d) / dist;
-        if (into < 0) s.vel.addScaledVector(d, -into / dist);
+        if (into < 0) {
+          if (!s.broken) knock(s, -into, tmp.knockN.copy(d).divideScalar(dist));
+          s.vel.addScaledVector(d, -into / dist);
+        }
       }
     }
 
@@ -525,7 +528,14 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
     tangentize(s.fwd, up);
     tangentize(s.face, up);
     const hSpeed = vTan.length();
-    if (hasInput) tangentize(s.face.lerp(wish, 1 - Math.exp(-12 * dt)), up);
+    if (hasInput) {
+      if (standing) tangentize(s.face.lerp(wish, 1 - Math.exp(-12 * dt)), up);
+      else {
+        // In the air the heading banks round toward WASD at a bird's turn rate.
+        const ang = Math.atan2(tmp.heading.crossVectors(s.face, wish).dot(up), s.face.dot(wish));
+        tangentize(s.face.applyAxisAngle(up, Math.sign(ang) * Math.min(Math.abs(ang), AIR_TURN * dt)), up);
+      }
+    }
 
     const root = refs.root.current;
     tmp.m.makeBasis(right.crossVectors(up, s.face).normalize(), up, s.face);
@@ -653,7 +663,7 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
   return (
     <>
       <Character refs={refs} />
-      <group ref={debrisRef} />
+      <Feathers />
     </>
   );
 }

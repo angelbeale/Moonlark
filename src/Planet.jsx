@@ -221,6 +221,9 @@ function Water() {
   );
 }
 
+// The atmosphere's glow seen from space. Worked out from each view ray (how close it passes to
+// the planet's center), not from the shell's surface normals: it fades to nothing at the shell's
+// outline, so the shell's edge-on triangles there can't shimmer as the camera moves.
 function Atmosphere() {
   const material = useMemo(
     () =>
@@ -228,19 +231,29 @@ function Atmosphere() {
         transparent: true,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
+        uniforms: {
+          uPlanetR: { value: PLANET.radius },
+          uAtmoR: { value: PLANET.radius + ATMOSPHERE_THICKNESS },
+        },
         vertexShader: `
-          varying vec3 vNormal; varying vec3 vView;
+          varying vec3 vWorld;
           void main() {
-            vec4 mv = modelViewMatrix * vec4(position, 1.0);
-            vNormal = normalize(normalMatrix * normal);
-            vView = normalize(-mv.xyz);
-            gl_Position = projectionMatrix * mv;
+            vec4 w = modelMatrix * vec4(position, 1.0);
+            vWorld = w.xyz;
+            gl_Position = projectionMatrix * viewMatrix * w;
           }`,
         fragmentShader: `
-          varying vec3 vNormal; varying vec3 vView;
+          uniform float uPlanetR; uniform float uAtmoR;
+          varying vec3 vWorld;
           void main() {
-            float rim = pow(1.0 - abs(dot(vNormal, vView)), 3.0);
-            gl_FragColor = vec4(pow(vec3(0.45, 0.72, 1.0) * rim * 0.9, vec3(2.2)), rim * 0.9); // display → linear colour
+            vec3 dir = normalize(vWorld - cameraPosition);
+            float b = dot(-cameraPosition, dir);                        // along the ray to closest approach
+            float d = sqrt(max(dot(cameraPosition, cameraPosition) - b * b, 0.0)); // miss distance from the center
+            float glow = d > uPlanetR
+              ? pow(clamp(1.0 - (d - uPlanetR) / (uAtmoR - uPlanetR), 0.0, 1.0), 3.0) // halo: 0 at the outline
+              : pow(d / uPlanetR, 6.0);                                    // a thin rim over the planet's edge
+            glow *= 0.8 * smoothstep(uAtmoR, uAtmoR + 40.0, length(cameraPosition)); // fades in as you leave the air
+            gl_FragColor = vec4(pow(vec3(0.45, 0.72, 1.0) * glow, vec3(2.2)), glow); // display → linear colour
           }`,
       }),
     [],
