@@ -60,7 +60,7 @@ function makeItem(species, body, d, r, scale) {
     variant: Math.floor(r() * SPECIES[species].variants),
     body,
     dir: d,
-    base: d.clone().multiplyScalar(body.radius + h).add(body.center),
+    base: d.clone().multiplyScalar(body.radius + h), // relative to the body's center (the moon moves)
     scale: new THREE.Vector3(scale * sx, scale * sy, scale * sz),
     sink: SINK[species] * scale * (isRock ? sy : 1),
     twist: r() * Math.PI * 2,

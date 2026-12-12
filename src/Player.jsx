@@ -2,17 +2,28 @@ import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Character, useCharacterRefs, animateCharacter } from './Character.jsx';
 import { COLLIDERS } from './flora.js';
+import { SATELLITES, updateSatellites } from './satellites.js';
 import * as THREE from 'three';
 import {
-  BODIES, PLANET, SEA, jumpSpeed, jumpApex, escapeSpeed, spaceGravityFactor, GRAVITY_BOOST_RATE, JET_THRUST, JET_FUEL_TIME, JET_REFILL_TIME, gravityAt, groundRadius, startDirection,
-  WALK_SPEED, WATER_SPEED, START_SPEED, MAX_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
+  BODIES, PLANET, MOON, WORLD_TIME, moonCenterAt, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_WALK_HEIGHT, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, GRAVITY_BOOST_RATE, JET_THRUST, JET_FUEL_TIME, JET_REFILL_TIME, gravityAt, groundRadius, startDirection,
+  WALK_SPEED, WATER_SPEED, START_SPEED, MAX_SPEED, RUN_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_ACCEL, AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
 
 const V = () => new THREE.Vector3();
 
 
-const LOST_DISTANCE = 4000; // beyond this from the planet you're adrift: HUD suggests respawning
+// Close to the moon you move with it (its frame), so you can stand on it while it orbits.
+const MOON_FRAME_RADIUS = 75; // from the moon's center
+const moonPrev = new THREE.Vector3();
+const moonStep = new THREE.Vector3();
+const satPrev = new THREE.Vector3();
+
+const NO_KEYS = {}; // limp or shattered: no controls
+const RESPAWN_DELAY = 6; // seconds after shattering
+const FAST_FALL_SPEED = 30; // m/s toward the planet: double-speed red pulse
+const LIMP_PULL = 4; // gravity multiplier while passed out beyond the atmosphere
+const LIMP_BRAKE = 0.6; // per second: outward speed lost while passed out
 
 /** Project v onto the plane perpendicular to up and normalize, with a fallback if degenerate. */
 function tangentize(v, up) {
@@ -26,13 +37,13 @@ function spawnState() {
   const d = startDirection(COLLIDERS);
   const fwd = tangentize(new THREE.Vector3(0, 0, 1), d);
   return {
-    pos: d.clone().multiplyScalar(groundRadius(PLANET, d) + 2),
+    pos: d.clone().multiplyScalar(groundRadius(PLANET, d)), // feet on the ground (a drop would shatter you)
     vel: V(),
     up: d.clone(), // smoothed local "up" (away from whatever gravity dominates)
     fwd, // camera heading, tangent to the surface
     face: fwd.clone(), // direction the character faces
-    ground: null, // the body currently stood on, or null when airborne
-    charge: 0, // seconds Space has been held on the ground (no upper limit)
+    ground: PLANET, // the body currently stood on, or null when airborne
+    spaceHeld: false, // Space was down last step (jumps fire on the press, not while held)
     launchBody: null, // body the current jump left from
     escaped: false, // currently above that body's escape velocity
     fuel: 1, // jetpack fuel, 0..1
@@ -40,6 +51,9 @@ function spawnState() {
     boostTime: 0, // seconds the gravity boost has been held
     walk: 0,
     hudT: 0,
+    spaceTime: 0, // seconds spent beyond the atmosphere on this trip
+    limp: 0, // seconds limp (0 = conscious)
+    broken: 0, // seconds since shattering (0 = in one piece)
   };
 }
 
@@ -59,8 +73,57 @@ function nearestSurface(p, tmpDir) {
   return { body: best, alt };
 }
 
-export default function Player({ hudRef, chargeRef, flashRef, fuelRef, onLockChange }) {
+/* ---------- Shattering: the character's parts fly apart and tumble to rest ---------- */
+const debrisV = new THREE.Vector3();
+const debrisG = new THREE.Vector3();
+const debrisQ = new THREE.Quaternion();
+function shatter(root, group, crashVel, up) {
+  root.updateMatrixWorld(true);
+  root.traverse((o) => {
+    if (!o.isMesh || o.material.blending === THREE.AdditiveBlending) return; // skip the jet flames
+    const piece = new THREE.Mesh(o.geometry, o.material);
+    o.matrixWorld.decompose(piece.position, piece.quaternion, piece.scale);
+    const out = new THREE.Vector3().subVectors(piece.position, root.position).normalize();
+    // Keep a little of the sliding speed, burst outward, and pop up more the harder the hit.
+    const impact = Math.min(-crashVel.dot(up), 80);
+    piece.userData.vel = crashVel.clone().projectOnPlane(up).multiplyScalar(0.3)
+      .addScaledVector(out, 2 + Math.random() * 4)
+      .addScaledVector(up, 2 + Math.random() * 3 + impact * 0.06)
+      .add(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(2));
+    piece.userData.spin = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(18);
+    group.add(piece);
+  });
+}
+function updateDebris(group, dt) {
+  for (const p of group.children) {
+    const { vel, spin } = p.userData;
+    gravityAt(p.position, debrisG);
+    vel.addScaledVector(debrisG, dt);
+    p.position.addScaledVector(vel, dt);
+    for (const b of BODIES) {
+      debrisV.copy(p.position).sub(b.center);
+      const r = debrisV.length();
+      debrisV.divideScalar(r);
+      const gr = groundRadius(b, debrisV) + 0.06;
+      if (r < gr) {
+        p.position.copy(b.center).addScaledVector(debrisV, gr);
+        const vn = vel.dot(debrisV);
+        if (vn < 0) vel.addScaledVector(debrisV, -1.35 * vn); // bounce, losing most of the energy
+        vel.multiplyScalar(0.8); // scrape along the ground
+        spin.multiplyScalar(0.8);
+      }
+    }
+    const w = spin.length();
+    if (w > 1e-3) p.quaternion.premultiply(debrisQ.setFromAxisAngle(debrisV.copy(spin).divideScalar(w), w * dt));
+  }
+}
+function clearDebris(group) {
+  while (group.children.length) group.remove(group.children[0]);
+}
+
+export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, onLockChange }) {
   const { camera, gl } = useThree();
+  const debrisRef = useRef();
   const refs = useCharacterRefs();
   const keys = useRef({});
   const look = useRef({ yaw: 0, pitch: 0.3, dist: 9 });
@@ -73,7 +136,6 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, onLockCha
     const down = (e) => {
       keys.current[e.code] = true;
       if (e.code === 'Space') e.preventDefault();
-      if (e.code === 'KeyR' && !e.repeat) st.current = spawnState();
     };
     const up = (e) => (keys.current[e.code] = false);
     const move = (e) => {
@@ -117,15 +179,44 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, onLockCha
 
   /* ---------- Simulation ---------- */
   const tmp = useRef({
-    up: V(), right: V(), wish: V(), vTan: V(), d: V(), g: V(), rel: V(), thrust: V(), target: V(), desired: V(), m: new THREE.Matrix4(),
+    up: V(), right: V(), wish: V(), vTan: V(), d: V(), g: V(), rel: V(), thrust: V(), q: new THREE.Quaternion(), tumbleAxis: V(0.6, 0.3, 0.74).normalize(), target: V(), desired: V(), m: new THREE.Matrix4(),
   }).current;
 
   // One fixed-size simulation step. Called several times per rendered frame when needed.
   const tick = (dt) => {
     const s = st.current;
-    const k = keys.current;
+    // Limp or shattered: the controls do nothing.
+    const k = s.limp > 0 || s.broken > 0 ? NO_KEYS : keys.current;
+    if (!s.broken && debrisRef.current.children.length) {
+      clearDebris(debrisRef.current); // respawned
+      refs.root.current.visible = true;
+    }
+    if (s.broken) {
+      s.broken += dt;
+      s.vel.set(0, 0, 0);
+      updateDebris(debrisRef.current, dt);
+      if (s.broken > RESPAWN_DELAY) {
+        st.current = spawnState();
+        return;
+      }
+    }
     const L = look.current;
     const { up, right, wish, vTan, d, g, rel } = tmp;
+
+    // Advance the clock and move the moon along its orbit. Near the moon you ride along with it;
+    // crossing in or out of that zone swaps your velocity between frames so nothing jumps.
+    moonPrev.copy(MOON.center);
+    WORLD_TIME.t += dt;
+    moonCenterAt(WORLD_TIME.t, MOON.center);
+    // Ride along on a satellite you're resting against.
+    if (s.onSat) satPrev.copy(s.onSat.pos);
+    updateSatellites(WORLD_TIME.t);
+    if (s.onSat) s.pos.add(satPrev.sub(s.onSat.pos).negate());
+    moonStep.subVectors(MOON.center, moonPrev);
+    const nearMoon = s.ground === MOON || s.pos.distanceTo(MOON.center) < MOON_FRAME_RADIUS;
+    if (nearMoon !== !!s.inMoonFrame) s.vel.addScaledVector(moonStep, (nearMoon ? -1 : 1) / dt);
+    s.inMoonFrame = nearMoon;
+    if (nearMoon) s.pos.add(moonStep);
 
     // Gravity: every body pulls, weaker with distance (inverse square).
     gravityAt(s.pos, g);
@@ -152,13 +243,15 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, onLockCha
     const waterDepth = SEA - PLANET.height(planetDir); // > 0 where the ground is under water
     const inWater = s.ground === PLANET && waterDepth > 0.2;
     // Space is a gravity boost if pressed while above escape velocity; it stays one until released.
-    if (k.Space && !s.ground && s.escaped && !s.boosting && s.charge === 0) s.boosting = true;
+    const jumpPressed = !!k.Space && !s.spaceHeld;
+    s.spaceHeld = !!k.Space;
+    if (k.Space && !s.ground && s.escaped && !s.boosting) s.boosting = true;
     if (!k.Space) s.boosting = false;
     s.boostTime = s.boosting && !s.ground ? s.boostTime + dt : 0;
     const boostMult = 1 + GRAVITY_BOOST_RATE * s.boostTime; // back to ×1 the moment Space is released
     const spaceMult = spaceGravityFactor(s.pos.length()); // ×3 out in space beyond the atmosphere
-    const gMult = boostMult * spaceMult;
-    const charging = !!s.ground && !!k.Space && !s.boosting;
+    // Passed out in space: you always fall back. Extra pull while beyond the atmosphere.
+    const gMult = boostMult * spaceMult * (s.limp && spaceMult > 1.01 ? LIMP_PULL : 1);
     wish.set(0, 0, 0).addScaledVector(s.fwd, iz).addScaledVector(right, ix);
     const hasInput = wish.lengthSq() > 0;
     if (hasInput) wish.normalize();
@@ -167,12 +260,14 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, onLockCha
     let vUp = s.vel.dot(up);
     vTan.copy(s.vel).addScaledVector(up, -vUp);
     let sp = vTan.length();
-    const maxSpeed = MAX_SPEED * (inWater ? WATER_SPEED : 1);
+    const running = !!(k.ShiftLeft || k.ShiftRight);
+    const maxSpeed = inWater ? (running ? RUN_SPEED * WATER_SPEED : WATER_WALK_SPEED) : running ? RUN_SPEED : MAX_SPEED;
     const jetOn = !!(k.KeyF || k.MouseRight) && s.fuel > 0;
+    const liftOn = !!k.KeyE && s.fuel > 0;
 
     if (s.ground) {
       if (hasInput) {
-        const accel = GROUND_ACCEL * (k.ShiftLeft || k.ShiftRight ? 2 : 1);
+        const accel = GROUND_ACCEL * (running ? 2 : 1);
         if (sp < 0.5) {
           vTan.copy(wish).multiplyScalar(Math.min(maxSpeed, Math.max(sp, START_SPEED)));
         } else {
@@ -192,24 +287,22 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, onLockCha
         vTan.multiplyScalar(Math.max(0, sp - GROUND_FRICTION * dt) / sp); // friction
       }
     } else {
-      // Airborne: keep momentum. WASD gives a little thrust, but can't push you past MAX_SPEED.
-      if (hasInput && vTan.dot(wish) < MAX_SPEED) vTan.addScaledVector(wish, AIR_ACCEL * dt);
+      // Airborne: keep momentum. WASD gives a little thrust, but can't push you past RUN_SPEED.
+      if (hasInput && vTan.dot(wish) < RUN_SPEED) vTan.addScaledVector(wish, AIR_ACCEL * dt);
       // Air resistance from the planet's atmosphere only (the moon has none), thinning with altitude.
       const planetAlt = Math.max(0, s.pos.length() - groundRadius(PLANET, planetDir));
       vTan.multiplyScalar(Math.exp(-AIR_DRAG * Math.exp(-planetAlt / ATMOSPHERE_HEIGHT) * dt));
     }
 
-    // Charged jump: holding Space on the ground builds power; releasing it launches.
+    // Jump the moment Space is pressed: 5 m walking, 10 m running.
+    // Launch speed for that height under inverse-square gravity: v² = 2·g·h·r0/(r0 + h).
     let jumped = false;
-    if (charging) {
-      s.charge += dt;
-    } else if (s.charge > 0) {
-      if (s.ground) {
-        vUp = jumpSpeed(s.charge);
-        jumped = true;
-        s.launchBody = s.ground;
-      }
-      s.charge = 0;
+    if (jumpPressed && s.ground) {
+      const h = running ? JUMP_RUN_HEIGHT : JUMP_WALK_HEIGHT;
+      const r0 = rel.copy(s.pos).sub(s.ground.center).length();
+      vUp = Math.sqrt((2 * gMag * gMult * h * r0) / (r0 + h));
+      jumped = true;
+      s.launchBody = s.ground;
     }
 
     // Jetpack: thrust perpendicular to gravity only (along the ground, never up), toward WASD
@@ -220,11 +313,24 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, onLockCha
       thrust.copy(hasInput ? wish : s.face);
       if (gMag > 1e-4) thrust.addScaledVector(g, -thrust.dot(g) / (gMag * gMag)); // remove any part along gravity
       if (thrust.lengthSq() > 1e-8) thrust.normalize().multiplyScalar(JET_THRUST);
-    } else {
+    }
+    // Lift thruster: straight up, directly against gravity. Shares the jetpack's fuel.
+    if (liftOn) {
+      s.fuel = Math.max(0, s.fuel - dt / JET_FUEL_TIME);
+      if (gMag > 1e-4) thrust.addScaledVector(g, -LIFT_THRUST / gMag);
+      else thrust.addScaledVector(up, LIFT_THRUST);
+    }
+    if (!jetOn && !liftOn) {
       s.fuel = Math.min(1, s.fuel + dt / JET_REFILL_TIME); // recharges over time, anywhere
     }
 
     s.vel.copy(vTan).addScaledVector(up, vUp).addScaledVector(g, dt * gMult).addScaledVector(thrust, dt);
+    if (s.limp) {
+      // ...and any speed carrying you away from the planet bleeds off, so you can't drift away forever.
+      rel.copy(s.pos).normalize();
+      const away = s.vel.dot(rel);
+      if (away > 0) s.vel.addScaledVector(rel, -away * (1 - Math.exp(-LIMP_BRAKE * dt)));
+    }
     s.pos.addScaledVector(s.vel, dt);
 
     // Ground collision against every body, using the same height functions as their meshes.
@@ -240,6 +346,14 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, onLockCha
       if (r <= gr || stick) {
         s.pos.copy(b.center).addScaledVector(rel, gr);
         const vn = s.vel.dot(rel);
+        // Hitting the planet's ground too hard shatters you (deep water cushions the fall).
+        const underwater = SEA - PLANET.height(rel) > 1.5;
+        if (b === PLANET && prevGround !== PLANET && -vn > CRASH_SPEED && !underwater && !s.broken) {
+          s.broken = dt;
+          s.limp = 0;
+          shatter(refs.root.current, debrisRef.current, s.vel, rel);
+          refs.root.current.visible = false;
+        }
         if (vn < 0) s.vel.addScaledVector(rel, -vn);
         s.ground = b;
       }
@@ -253,12 +367,64 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, onLockCha
       const r = rel.copy(s.pos).sub(s.launchBody.center).length();
       s.escaped = s.vel.length() >= escapeSpeed(s.launchBody, r);
     }
-    // Red screen pulse for as long as you're above escape velocity.
-    flashRef.current?.classList.toggle('active', s.escaped);
+    // Beyond the atmosphere: SPACE_TIME_LIMIT seconds to get back, or you go limp until you land.
+    // Still out there after SPACE_RESPAWN_TIME seconds: you're respawned on the planet.
+    const outside = s.pos.length() > ATMOSPHERE_RADIUS;
+    if (outside && !s.broken) {
+      s.spaceTime += dt;
+      if (s.spaceTime >= SPACE_TIME_LIMIT && !s.limp) s.limp = dt;
+      if (s.spaceTime >= SPACE_RESPAWN_TIME) {
+        st.current = spawnState();
+        return;
+      }
+    } else if (!outside) {
+      s.spaceTime = 0;
+    }
+    if (s.limp) s.limp = s.ground ? 0 : s.limp + dt; // you come to once you hit the ground (if you survive)
+    // Back inside the atmosphere you can wake yourself up with the jump button.
+    if (s.limp && !outside && keys.current.Space) {
+      s.limp = 0;
+      s.spaceTime = 0;
+      s.spaceHeld = true; // this press only wakes you: no jump, no gravity boost
+      s.escaped = false;
+      s.launchBody = null;
+    }
+    // Red screen pulse while above escape velocity, outside the atmosphere, or limp.
+    // Falling toward the planet faster than 30 m/s: the pulse runs twice as fast.
+    const fallSpeed = s.ground ? 0 : -s.vel.dot(rel.copy(s.pos).normalize());
+    const falling = !s.broken && fallSpeed > FAST_FALL_SPEED;
+    flashRef.current?.classList.toggle('active', !s.broken && (s.escaped || outside || s.limp > 0 || falling));
+    flashRef.current?.classList.toggle('fast', falling);
+    if (warnRef.current) {
+      const w = warnRef.current;
+      let text = '';
+      if (s.broken) text = `YOU SHATTERED\nrespawning in ${Math.ceil(RESPAWN_DELAY - s.broken)} s`;
+      else if (s.limp) text = outside
+        ? `PASSED OUT\nfalling back to the planet…  respawn in ${Math.ceil(SPACE_RESPAWN_TIME - s.spaceTime)} s`
+        : 'PASSED OUT\npress SPACE to wake up!';
+      else if (outside) text = `OUTSIDE THE ATMOSPHERE\nreturn in ${(SPACE_TIME_LIMIT - s.spaceTime).toFixed(1)} s`;
+      if (w.textContent !== text) w.textContent = text;
+      w.classList.toggle('urgent', !!s.limp || (outside && SPACE_TIME_LIMIT - s.spaceTime < 5));
+    }
+
+    // Rock satellites are solid: you bounce off them, or rest on them and ride along.
+    s.onSat = null;
+    for (const sat of SATELLITES) {
+      d.copy(s.pos).sub(sat.pos);
+      const min = sat.radius + 0.4;
+      const dist2 = d.lengthSq();
+      if (dist2 >= min * min || dist2 < 1e-8) continue;
+      const dist = Math.sqrt(dist2);
+      d.divideScalar(dist);
+      s.pos.addScaledVector(d, min - dist);
+      const into = s.vel.dot(d);
+      if (into < 0) s.vel.addScaledVector(d, -into);
+      s.onSat = sat;
+    }
 
     // Bump into tree trunks and boulders (unless you're above them).
     for (const t of COLLIDERS) {
-      d.copy(s.pos).sub(t.base);
+      d.copy(s.pos).sub(t.body.center).sub(t.base);
       const reach = t.radius + 4;
       if (d.lengthSq() > reach * reach) continue;
       const above = d.dot(up);
@@ -283,39 +449,40 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, onLockCha
     tmp.m.makeBasis(right.crossVectors(up, s.face).normalize(), up, s.face);
     root.quaternion.setFromRotationMatrix(tmp.m);
     root.position.copy(s.pos);
+    if (s.limp) {
+      // Tumble slowly while unconscious.
+      root.quaternion.multiply(tmp.q.setFromAxisAngle(tmp.tumbleAxis, s.limp * 0.9));
+      // Pivot around the middle of the body, not the feet.
+      root.position.addScaledVector(up, 1).sub(tmp.target.set(0, 1, 0).applyQuaternion(root.quaternion));
+    }
 
     if (chargeRef.current) {
       const el = chargeRef.current;
-      const showGravity = !s.ground && (s.escaped || s.boosting);
-      el.style.opacity = (s.charge > 0 && s.ground) || showGravity ? '1' : '0';
+      const showGravity = !s.ground && !s.limp && !s.broken && (s.escaped || s.boosting);
+      el.style.opacity = showGravity ? '1' : '0';
       el.classList.toggle('gravity', showGravity);
       if (showGravity) {
         el.classList.remove('escape');
         el.firstChild.style.width = `${(1 - Math.exp(-(boostMult - 1) / 4)) * 100}%`;
         el.lastChild.textContent = s.boosting ? `GRAVITY ×${boostMult.toFixed(1)}` : 'HOLD SPACE: INCREASE GRAVITY';
-      } else if (s.charge > 0 && s.ground) {
-        const r0 = rel.copy(s.pos).sub(s.ground.center).length();
-        const vJump = jumpSpeed(s.charge);
-        // Launch speed includes your running speed, so a running jump escapes sooner.
-        const escapes = Math.hypot(vJump, hSpeed) >= escapeSpeed(s.ground, r0);
-        const h = jumpApex(s.ground, r0, vJump);
-        el.classList.toggle('escape', escapes);
-        el.firstChild.style.width = `${escapes || h === Infinity ? 100 : (1 - Math.exp(-h / 150)) * 100}%`;
-        el.lastChild.textContent = escapes
-          ? `ESCAPE ${s.ground.name.toUpperCase()}`
-          : h >= 1000 ? `${(h / 1000).toFixed(1)} km` : `${h.toFixed(0)} m`;
       }
     }
 
     // Jet flames flicker while firing; fuel gauge.
+    const firing = jetOn || liftOn;
+    // Jetpack (F) fires the rear nozzles; the lift thruster (E) fires the downward ones.
     for (const f of [refs.flameL.current, refs.flameR.current]) {
       f.visible = jetOn;
       if (jetOn) f.scale.set(1, 0.75 + Math.random() * 0.6, 1);
     }
+    for (const f of [refs.liftL.current, refs.liftR.current]) {
+      f.visible = liftOn;
+      if (liftOn) f.scale.set(1.2, 0.9 + Math.random() * 0.7, 1.2);
+    }
     if (fuelRef.current) {
       fuelRef.current.firstChild.style.width = `${s.fuel * 100}%`;
       fuelRef.current.classList.toggle('low', s.fuel < 0.2);
-      fuelRef.current.classList.toggle('firing', jetOn);
+      fuelRef.current.classList.toggle('firing', firing);
     }
 
     // Articulated animation: walk cycle, crouch while charging, leap / fall / jet poses.
@@ -326,10 +493,11 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, onLockCha
         grounded: !!s.ground,
         speed: hSpeed,
         walk: s.walk,
-        crouch: s.ground && s.charge > 0 ? 1 - Math.exp(-s.charge * 2) : 0,
+        crouch: 0,
         jetting: jetOn,
+        limp: s.limp,
         rising: s.vel.dot(up) > 1,
-        shake: s.charge > 2 ? Math.sin(s.charge * 60) * 0.02 * Math.min(s.charge - 2, 3) : 0,
+        shake: 0,
       },
       dt,
       WALK_SPEED,
@@ -384,15 +552,14 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, onLockCha
     s.hudT -= dt;
     if (s.hudT <= 0 && hudRef.current) {
       s.hudT = 0.15;
-      const lost = s.pos.length() > LOST_DISTANCE;
       hudRef.current.textContent =
         `${s.ground ? `on the ${s.ground.name}` : `near the ${near.body.name}`}  ·  ` +
         `altitude ${Math.max(0, near.alt).toFixed(1)} m  ·  speed ${s.vel.length().toFixed(1)} m/s  ·  ` +
-        `gravity ${(gMag * gMult).toFixed(2)} m/s²${gMult > 1.01 ? ` (×${gMult.toFixed(1)})` : ''}${spaceMult > 1.01 ? '  ·  in space' : ''}${inWater ? (waterDepth > 1.9 ? `  ·  underwater (${waterDepth.toFixed(1)} m deep)` : '  ·  wading') : ''}${lost ? '  ·  LOST IN SPACE: press R' : ''}`;
+        `gravity ${(gMag * gMult).toFixed(2)} m/s²${gMult > 1.01 ? ` (×${gMult.toFixed(1)})` : ''}${spaceMult > 1.01 ? '  ·  in space' : ''}${inWater ? (waterDepth > 1.9 ? `  ·  underwater (${waterDepth.toFixed(1)} m deep)` : '  ·  wading') : ''}`;
     }
   };
 
-  // Run the simulation in small fixed steps so speed and jump charge are the same at any frame rate.
+  // Run the simulation in small fixed steps so movement is the same at any frame rate.
   useFrame((_, rawDt) => {
     let remaining = Math.min(rawDt, 0.25);
     while (remaining > 1e-6) {
@@ -402,5 +569,10 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, onLockCha
     }
   });
 
-  return <Character refs={refs} />;
+  return (
+    <>
+      <Character refs={refs} />
+      <group ref={debrisRef} />
+    </>
+  );
 }

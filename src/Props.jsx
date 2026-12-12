@@ -317,7 +317,7 @@ function bush(r, flowers = false) {
 }
 
 /** Boulder or fractured rock: lumpy sphere, optionally sliced by planes; crevices darker, moss on top. */
-function rock(r, { angular, moss, base }) {
+export function rock(r, { angular, moss, base }) {
   const noise = makeNoise(r);
   const detail = makeNoise(r);
   let g = new THREE.IcosahedronGeometry(1, 3);
@@ -469,13 +469,13 @@ function SpeciesVariant({ geometry, material, items }) {
   return <instancedMesh ref={ref} args={[geometry, material, items.length]} />;
 }
 
-export default function Flora() {
+export default function Flora({ body }) {
   const groups = useMemo(() => {
     const out = [];
     let seed = 1000;
     for (const [species, info] of Object.entries(SPECIES)) {
       for (let v = 0; v < info.variants; v++) {
-        const items = FLORA.filter((it) => it.species === species && it.variant === v);
+        const items = FLORA.filter((it) => it.body === body && it.species === species && it.variant === v);
         seed += 17;
         if (!items.length) continue;
         const geometry = mergeGeometries(BUILDERS[species](rng(seed)));
@@ -484,7 +484,7 @@ export default function Flora() {
       }
     }
     return out;
-  }, []);
+  }, [body]);
 
   return groups.map((g) => <SpeciesVariant key={g.key} geometry={g.geometry} material={g.material} items={g.items} />);
 }

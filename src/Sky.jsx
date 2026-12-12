@@ -4,7 +4,7 @@
 import { useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { SUN_DIR, PLANET_RADIUS, SEA, PLANET } from './world.js';
+import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET } from './world.js';
 
 const DOME_RADIUS = 2000;
 const STAR_RADIUS = 2500;
@@ -105,12 +105,19 @@ export default function Sky() {
   const hemi = useRef();
   const dome = useRef();
   const stars = useRef();
+  const sun = useRef();
+  const sunLight = useRef();
   const skyMaterial = useMemo(makeSkyMaterial, []);
   const fog = useMemo(() => new THREE.FogExp2('#a9c8e8', 0.003), []);
   const tmp = useMemo(() => ({ up: new THREE.Vector3(), haze: new THREE.Color() }), []);
 
   useFrame(({ camera }) => {
     scene.fog = fog;
+    // Move the sun along its orbit; the sky, light and day/night all follow it.
+    sunDirectionAt(WORLD_TIME.t);
+    skyMaterial.uniforms.uSun.value.copy(SUN_DIR);
+    sun.current.position.copy(SUN_DIR).multiplyScalar(SUN_DISTANCE);
+    sunLight.current.position.copy(SUN_DIR).multiplyScalar(200);
     const { up, haze } = tmp;
     up.copy(camera.position).normalize();
     const altitude = Math.max(0, camera.position.length() - (PLANET_RADIUS + SEA));
@@ -157,12 +164,12 @@ export default function Sky() {
         <sphereGeometry args={[DOME_RADIUS, 48, 32]} />
       </mesh>
       {/* The sun itself, visible from space */}
-      <mesh position={SUN_DIR.clone().multiplyScalar(SUN_DISTANCE)}>
+      <mesh ref={sun}>
         <sphereGeometry args={[45, 24, 16]} />
         <meshBasicMaterial color="#fff6dc" fog={false} />
       </mesh>
       <hemisphereLight ref={hemi} args={['#bcd7ff', '#3a2f28', 0.5]} />
-      <directionalLight position={SUN_DIR.clone().multiplyScalar(200)} intensity={2.4} color="#fff2dd" />
+      <directionalLight ref={sunLight} intensity={2.4} color="#fff2dd" />
     </>
   );
 }

@@ -2,10 +2,10 @@ import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import Flora from './Props.jsx';
+import Flora, { rock } from './Props.jsx';
+import { SATELLITES, SATELLITE_SHAPES } from './satellites.js';
 import {
-  PLANET, MOON, SEA, MOON_DIR, ATMOSPHERE_THICKNESS, MOON_DISTANCE, MOON_RADIUS,
-  groundRadius, rng,
+  PLANET, MOON, SEA, ATMOSPHERE_THICKNESS, rng,
 } from './world.js';
 
 const C = {
@@ -88,7 +88,7 @@ function Terrain({ body, detail, colorFn }) {
   }, [body, detail, colorFn]);
 
   return (
-    <mesh geometry={geometry} position={body.center}>
+    <mesh geometry={geometry}>
       <meshStandardMaterial vertexColors roughness={0.92} />
     </mesh>
   );
@@ -182,35 +182,35 @@ function Atmosphere() {
   );
 }
 
-/** Glowing ring + faint beam on the spot directly beneath the moon: jump from here to reach it. */
-function MoonBeacon() {
-  const { position, quaternion, beam } = useMemo(() => {
-    const base = Math.max(groundRadius(PLANET, MOON_DIR), PLANET.radius + SEA);
-    return {
-      position: MOON_DIR.clone().multiplyScalar(base + 0.05),
-      quaternion: new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), MOON_DIR),
-      beam: MOON_DISTANCE - MOON_RADIUS - base,
-    };
-  }, []);
+/** The moon's terrain and rocks, carried along its orbit every frame. */
+function Moon() {
+  const ref = useRef();
+  useFrame(() => ref.current.position.copy(MOON.center));
   return (
-    <group position={position} quaternion={quaternion}>
-      <mesh rotation={[Math.PI / 2, 0, 0]}>
-        <torusGeometry args={[5, 0.25, 8, 48]} />
-        <meshBasicMaterial color="#9fd8ff" />
-      </mesh>
-      <mesh position={[0, beam / 2, 0]} raycast={() => null}>
-        <cylinderGeometry args={[4.5, 4.5, beam, 32, 1, true]} />
-        <meshBasicMaterial
-          color="#7cc4ff"
-          transparent
-          opacity={0.07}
-          side={THREE.DoubleSide}
-          depthWrite={false}
-          blending={THREE.AdditiveBlending}
-        />
-      </mesh>
+    <group ref={ref}>
+      <Terrain body={MOON} detail={56} colorFn={moonColor} />
+      <Flora body={MOON} />
     </group>
   );
+}
+
+/** Rock satellites: a dozen irregular rock shapes, each instanced, stretched per rock, moved and spun every frame. */
+const SATELLITE_MATERIAL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
+function SatelliteShape({ shape }) {
+  const ref = useRef();
+  const items = useMemo(() => SATELLITES.filter((s) => s.shape === shape), [shape]);
+  const geometry = useMemo(() => {
+    const seed = 2000 + shape * 31;
+    return rock(rng(seed), { angular: shape % 2 === 1, moss: false, base: new THREE.Color('#8f8a82') });
+  }, [shape]);
+  const m = useMemo(() => new THREE.Matrix4(), []);
+  useFrame(() => {
+    const mesh = ref.current;
+    items.forEach((s, i) => mesh.setMatrixAt(i, m.compose(s.pos, s.quat, s.scale)));
+    mesh.instanceMatrix.needsUpdate = true;
+  });
+  if (!items.length) return null;
+  return <instancedMesh ref={ref} args={[geometry, SATELLITE_MATERIAL, items.length]} frustumCulled={false} />;
 }
 
 export default function World() {
@@ -219,9 +219,9 @@ export default function World() {
       <Terrain body={PLANET} detail={110} colorFn={planetColor} />
       <Water />
       <Atmosphere />
-      <Terrain body={MOON} detail={56} colorFn={moonColor} />
-      <Flora />
-      <MoonBeacon />
+      <Flora body={PLANET} />
+      <Moon />
+      {Array.from({ length: SATELLITE_SHAPES }, (_, i) => <SatelliteShape key={i} shape={i} />)}
       <Clouds />
     </group>
   );

@@ -17,7 +17,7 @@ const Mat = ({ color }) => <meshStandardMaterial color={color} flatShading />;
 
 /** Create the refs object the Character and animateCharacter() share. */
 export function useCharacterRefs() {
-  const names = ['root', 'hips', 'torso', 'head', 'armL', 'armR', 'elbowL', 'elbowR', 'legL', 'legR', 'kneeL', 'kneeR', 'footL', 'footR', 'flameL', 'flameR'];
+  const names = ['root', 'hips', 'torso', 'head', 'armL', 'armR', 'elbowL', 'elbowR', 'legL', 'legR', 'kneeL', 'kneeR', 'footL', 'footR', 'flameL', 'flameR', 'liftL', 'liftR'];
   const refs = {};
   // eslint-disable-next-line react-hooks/rules-of-hooks -- fixed list, same order every render
   for (const n of names) refs[n] = useRef();
@@ -124,6 +124,16 @@ export function Character({ refs }) {
               <Flame flameRef={s < 0 ? refs.flameL : refs.flameR} />
             </group>
           ))}
+          {/* lift thrusters: under the pack, firing straight down */}
+          {[-1, 1].map((s) => (
+            <group key={`lift${s}`} position={[s * 0.15, 0.1, -0.3]}>
+              <mesh>
+                <cylinderGeometry args={[0.06, 0.09, 0.12, 8]} />
+                <meshStandardMaterial color="#555b63" metalness={0.7} roughness={0.35} />
+              </mesh>
+              <Flame flameRef={s < 0 ? refs.liftL : refs.liftR} />
+            </group>
+          ))}
 
           {/* neck + helmet */}
           <group ref={refs.head} position={[0, 0.72, 0]}>
@@ -179,7 +189,7 @@ function mix(into, from, w) {
 
 /**
  * Drive the skeleton toward a pose for this frame.
- * state: { grounded, speed, walk (phase, radians), crouch (0..1), jetting, rising, shake }
+ * state: { grounded, speed, walk (phase, radians), crouch (0..1), jetting, rising, shake, limp (seconds limp, or 0) }
  */
 export function animateCharacter(refs, state, dt, walkSpeed) {
   const t = Object.assign(target, pose());
@@ -187,7 +197,16 @@ export function animateCharacter(refs, state, dt, walkSpeed) {
   const sn = Math.sin(ph);
   const cs = Math.cos(ph);
 
-  if (state.grounded) {
+  if (state.limp > 0) {
+    // Limp: unconscious, every joint loose and drifting.
+    const l = state.limp;
+    Object.assign(t, {
+      torsoX: 0.25 + 0.15 * Math.sin(l * 0.9), torsoY: 0.2 * Math.sin(l * 0.6), headX: 0.6 + 0.2 * Math.sin(l * 1.3),
+      armLX: -0.6 + 0.5 * Math.sin(l * 0.8), armRX: -0.2 + 0.5 * Math.sin(l * 0.7 + 1), armLZ: -0.9 + 0.3 * Math.sin(l * 0.5), armRZ: 1.1 + 0.3 * Math.sin(l * 0.6 + 2),
+      elbowL: -0.9, elbowR: -0.5,
+      legLX: -0.4 + 0.3 * Math.sin(l * 0.7), legRX: 0.2 + 0.3 * Math.sin(l * 0.9 + 1), kneeL: 0.9, kneeR: 0.6, footL: 0.6, footR: 0.5,
+    });
+  } else if (state.grounded) {
     const a = Math.min(state.speed / walkSpeed, 1.4); // stride amount
     const lean = Math.min(state.speed / 28, 1) * 0.35;
     t.torsoX = lean;
@@ -261,7 +280,7 @@ export function animateCharacter(refs, state, dt, walkSpeed) {
   // Feet: flat on the ground while standing; pointed in the air.
   const legL = refs.legL.current.rotation.x + refs.kneeL.current.rotation.x;
   const legR = refs.legR.current.rotation.x + refs.kneeR.current.rotation.x;
-  if (state.grounded) {
+  if (state.grounded && !state.limp) {
     refs.footL.current.rotation.x = -legL;
     refs.footR.current.rotation.x = -legR;
   } else {

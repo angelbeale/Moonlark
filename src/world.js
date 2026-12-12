@@ -12,9 +12,39 @@ export const MOON_RADIUS = 30;
 export const MOON_GRAVITY = PLANET_GRAVITY * (MOON_RADIUS / PLANET_RADIUS);
 export const MOON_DISTANCE = 280; // center to center
 export const MOON_DIR = new THREE.Vector3(0.35, 0.8, 0.45).normalize();
-export const SUN_DIR = new THREE.Vector3(120, 80, 90).normalize(); // direction toward the sun
+// The sun circles the planet once every SUN_PERIOD seconds, on an orbit tilted like Earth's axis.
+export const SUN_PERIOD = 120; // seconds per revolution (one full day/night cycle)
+export const SUN_TILT = 0.4; // radians (~23°)
+const SUN_START = Math.atan2(120, 90); // starting longitude: the spawn area begins in daylight
+export const SUN_DIR = new THREE.Vector3(); // direction toward the sun, updated every frame
 
-/* ---------- Charged jump: hold Space to build up, release to launch (no cap) ---------- */
+/** Sun direction at time t (seconds since the game started). Writes into SUN_DIR by default. */
+export function sunDirectionAt(t, out = SUN_DIR) {
+  const a = SUN_START + (t / SUN_PERIOD) * Math.PI * 2;
+  const c = Math.cos(SUN_TILT);
+  return out.set(Math.sin(a) * c, Math.sin(SUN_TILT), Math.cos(a) * c);
+}
+sunDirectionAt(0);
+
+/** Shared game clock (seconds), advanced by the player's fixed-step simulation. Sun and moon both follow it. */
+export const WORLD_TIME = { t: 0 };
+
+// The moon circles the planet at half the sun's speed: one revolution every 2 × SUN_PERIOD seconds.
+export const MOON_PERIOD = SUN_PERIOD * 2;
+// Orbit plane: through the moon's starting position, heading "east", so it rises and sets like the sun.
+const MOON_EAST = new THREE.Vector3(0, 1, 0).cross(MOON_DIR).normalize();
+export const MOON_AXIS = MOON_DIR.clone().cross(MOON_EAST).normalize();
+/** Moon center at time t. Writes into out. */
+export const orbitAngle = (t) => (t / MOON_PERIOD) * Math.PI * 2;
+export function moonCenterAt(t, out) {
+  return out.copy(MOON_DIR).applyAxisAngle(MOON_AXIS, orbitAngle(t)).multiplyScalar(MOON_DISTANCE);
+}
+
+/* ---------- Jump: instant on pressing Space, to a fixed height ---------- */
+export const JUMP_WALK_HEIGHT = 5; // metres
+export const JUMP_RUN_HEIGHT = 10; // metres, while running (Shift)
+
+/* ---------- Old charged-jump curve (no longer used for jumping; kept for reference) ---------- */
 export const JUMP_MIN = 3;
 export const JUMP_LINEAR = 6;
 export const JUMP_ACCEL = 1.5;
@@ -27,17 +57,23 @@ export const GRAVITY_BOOST_RATE = 2; // multiplier gained per second held: ×3 a
 // Thrust is always perpendicular to gravity (along the ground), never up:
 // in your WASD direction, or the way you're facing if no direction is held.
 export const JET_THRUST = 5; // m/s² (gentle: about a third of what it was)
+export const LIFT_THRUST = 20; // m/s², straight up against gravity (E): enough to hover and land softly
+export const SPACE_TIME_LIMIT = 20; // seconds you can stay beyond the atmosphere before going limp
+export const SPACE_RESPAWN_TIME = 60; // seconds beyond the atmosphere before you're respawned
+export const CRASH_SPEED = 40; // m/s: hitting the planet's ground faster than this shatters you
 export const JET_FUEL_TIME = 10; // seconds of continuous burn on a full tank
 export const JET_REFILL_TIME = 6; // seconds to recharge an empty tank; recharges anytime the jet is off
 
 /* ---------- Ground movement: speed builds the longer you hold a direction ---------- */
 export const START_SPEED = 4;
-export const MAX_SPEED = 28;
-export const GROUND_ACCEL = 6; // Shift doubles it
+export const MAX_SPEED = 10; // walking top speed
+export const RUN_SPEED = 30; // running top speed (hold Shift)
+export const GROUND_ACCEL = 6; // Shift (running) doubles it
 export const GROUND_FRICTION = 16;
 export const BRAKE = 30;
 export const TURN_RATE = 6;
-export const WATER_SPEED = 0.75; // top speed multiplier while in the water (25% slower)
+export const WATER_SPEED = 0.75; // running top speed multiplier in the water (25% slower)
+export const WATER_WALK_SPEED = 5; // walking top speed in the water
 export const WALK_SPEED = 7; // reference speed for the walk animation
 
 /* ---------- Air: momentum carries over; drag from the planet's atmosphere only ---------- */
@@ -124,7 +160,7 @@ export const PLANET = {
 
 export const MOON = {
   name: 'Moon',
-  center: MOON_DIR.clone().multiplyScalar(MOON_DISTANCE),
+  center: MOON_DIR.clone().multiplyScalar(MOON_DISTANCE), // moves along its orbit (see moonCenterAt)
   radius: MOON_RADIUS,
   surfaceGravity: MOON_GRAVITY,
   height: moonHeight,
