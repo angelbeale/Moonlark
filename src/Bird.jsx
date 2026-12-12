@@ -96,9 +96,10 @@ function tipFeather(nub) {
   const dir = nub.position.clone();
   // Only the outer end of each feather glows, so together they make one row along the wing's edge.
   const full = dir.length();
-  const from = full * 0.72;
-  const len = full * 1.1 - from; // reaching a little past the wing's own feathers
-  const card = new THREE.PlaneGeometry(len * 0.32, len);
+  // It sits mostly past the end of the wing's own feather, or the dark wing hides it.
+  const from = full * 0.6;
+  const len = full * 1.3 - from;
+  const card = new THREE.PlaneGeometry(len * 0.3, len);
   card.rotateZ(-Math.PI / 2).translate(from + len / 2, 0, 0); // along +x, at the bone's far end
   const cross = card.clone().rotateX(Math.PI / 2);
   const g = new THREE.Group();
@@ -222,7 +223,7 @@ export function animateCharacter(refs, state, dt) {
   mem.turn += (clamp(turn, -6, 6) - mem.turn) * (1 - Math.exp(-8 * dt));
 
   // Wingtips: glow-in-the-dark, so they only really shine once the light goes.
-  tipMaterial.emissiveIntensity = 0.12 + 0.9 * GLOW.night;
+  tipMaterial.emissiveIntensity = 0.45 + 0.9 * GLOW.night;
 
   const b = refs.bird.current;
   if (!b) return; // still loading
