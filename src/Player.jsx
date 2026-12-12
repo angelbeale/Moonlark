@@ -116,18 +116,45 @@ function crash(s, root, normal, vel) {
   root.visible = false;
 }
 
-export default function Player({ hudRef, chargeRef, flashRef, warnRef, onLockChange }) {
+export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseChange }) {
   const { camera, gl } = useThree();
   const refs = useCharacterRefs();
   const keys = useRef({});
   const look = useRef({ yaw: 0, pitch: 0.3, dist: 9 });
   const st = useRef(null);
+  const paused = useRef(true); // the game starts paused, behind "Click to play"
   if (!st.current) st.current = spawnState();
 
   /* ---------- Input ---------- */
   useEffect(() => {
     const canvas = gl.domElement;
+    // Pause: only Esc pauses; Esc or a click resumes. The mouse is captured while playing.
+    let releasedAt = -1e9; // when the browser last let go of the mouse (its own Esc handling)
+    const setPaused = (v) => {
+      if (paused.current === v) return;
+      paused.current = v;
+      keys.current = {};
+      onPauseChange(v);
+    };
+    const capture = () => {
+      if (document.pointerLockElement === canvas) return;
+      try {
+        const p = canvas.requestPointerLock();
+        if (p && p.catch) p.catch(() => {}); // refused (e.g. too soon after a release): click to get the mouse
+      } catch {
+        /* no pointer lock: play on with the mouse free */
+      }
+    };
     const down = (e) => {
+      if (e.code === 'Escape') {
+        // The Esc that made the browser release the mouse has already paused the game.
+        if (performance.now() - releasedAt < 400) return;
+        if (paused.current) {
+          setPaused(false);
+          capture(); // browsers may insist on a click for this; until then the mouse is free
+        } else setPaused(true);
+        return;
+      }
       keys.current[e.code] = true;
       if (e.code === 'Space') e.preventDefault();
     };
@@ -140,8 +167,18 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onLockCha
     const wheel = (e) => {
       look.current.dist = THREE.MathUtils.clamp(look.current.dist + e.deltaY * 0.01, 3.5, 40);
     };
-    const click = () => canvas.requestPointerLock();
-    const lockChange = () => onLockChange(document.pointerLockElement === canvas);
+    const click = () => {
+      setPaused(false);
+      capture();
+    };
+    const lockChange = () => {
+      if (document.pointerLockElement === canvas) setPaused(false);
+      else {
+        // The mouse was let go: Esc (or leaving the window) pauses.
+        releasedAt = performance.now();
+        setPaused(true);
+      }
+    };
     const blur = () => (keys.current = {});
     const mouseDown = (e) => { if (e.button === 2) keys.current.MouseRight = true; };
     const mouseUp = (e) => { if (e.button === 2) keys.current.MouseRight = false; };
@@ -169,7 +206,7 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onLockCha
       canvas.removeEventListener('click', click);
       document.removeEventListener('pointerlockchange', lockChange);
     };
-  }, [gl, onLockChange]);
+  }, [gl, onPauseChange]);
 
   /* ---------- Simulation ---------- */
   const tmp = useRef({
@@ -647,6 +684,11 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onLockCha
 
   // Run the simulation in small fixed steps so movement is the same at any frame rate.
   useFrame((_, rawDt) => {
+    // Paused: everything holds still (a microsecond step keeps the view and the bird drawn).
+    if (paused.current) {
+      tick(1e-6);
+      return;
+    }
     let remaining = Math.min(rawDt, 0.25);
     while (remaining > 1e-6) {
       const h = Math.min(remaining, 1 / 60);

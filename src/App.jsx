@@ -6,13 +6,13 @@ import Player from './Player.jsx';
 import Effects from './Effects.jsx';
 import { PLANET_RADIUS, MOON_DISTANCE, MOON_RADIUS, ATMOSPHERE_THICKNESS } from './world.js';
 
-const HINT_TIME = 5000; // ms the controls stay up at the start, unless used sooner
+const HINT_TIME = 10000; // ms the controls stay up at the start, unless used sooner
 const HINTS = [
   { id: 'wasd', keys: ['KeyW', 'KeyA', 'KeyS', 'KeyD'], label: 'W A S D', text: 'walk; in the air, glide where you point' },
   { id: 'space', keys: ['Space'], label: 'Space', text: 'jump; hold in the air to flap' },
 ];
 
-/** The controls, shown when play begins: each one goes once it's used, all of them after 5 s. */
+/** The controls, shown when play begins: each one goes once it's used, all of them after 10 s. */
 function Hints({ started }) {
   const [used, setUsed] = useState({});
   const [expired, setExpired] = useState(false);
@@ -46,11 +46,11 @@ export default function App() {
   const chargeRef = useRef();
   const flashRef = useRef();
   const warnRef = useRef();
-  const [locked, setLocked] = useState(false);
-  const [started, setStarted] = useState(false); // play has begun (the first click into the game)
-  const onLockChange = useCallback((v) => {
-    setLocked(v);
-    if (v) setStarted(true);
+  const [paused, setPausedState] = useState(true); // starts paused, behind "Click to play"
+  const [started, setStarted] = useState(false); // play has begun (the first time it's unpaused)
+  const onPauseChange = useCallback((v) => {
+    setPausedState(v);
+    if (!v) setStarted(true);
   }, []);
 
   return (
@@ -60,7 +60,7 @@ export default function App() {
         <Sky />
         <Planet />
         <Effects />
-        <Player hudRef={hudRef} chargeRef={chargeRef} flashRef={flashRef} warnRef={warnRef} onLockChange={onLockChange} />
+        <Player hudRef={hudRef} chargeRef={chargeRef} flashRef={flashRef} warnRef={warnRef} onPauseChange={onPauseChange} />
       </Canvas>
 
       <div className="escape-flash" ref={flashRef} />
@@ -70,10 +70,9 @@ export default function App() {
         <div className="charge-fill" />
         <div className="charge-label" />
       </div>
-      {!locked && (
+      {paused && (
         <div className="overlay">
-          <h1>Tiny Planet</h1>
-          <p className="start">Click to explore</p>
+          <p className="start">Click to play</p>
         </div>
       )}
       <Hints started={started} />
