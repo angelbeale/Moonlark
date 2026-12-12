@@ -132,21 +132,29 @@ export const PLANET_WAVES = [...makeWaves(42, 18, 3, 1.1, 4.8), ...makeWaves(91,
 export const PLANET_BASE_HEIGHT = 2.9;
 const planetHeight = (d) => PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVES, d);
 
-const MOON_WAVES = makeWaves(77, 8, 2, 1.4, 0.7);
-const CRATERS = (() => {
-  const r = rng(5);
-  return Array.from({ length: 45 }, () => ({
-    dir: randomUnit(r),
-    size: 0.07 + r() ** 2 * 0.33, // angular radius
-    depth: 0.6 + r() * 1.8,
-  }));
+// The moon: a fractured block of basalt. Its surface is a polyhedron, the inside of many cutting
+// planes (big flat faces meeting at sharp ridges), scored by a few V-shaped fracture grooves.
+const MOON_PLANES = (() => {
+  const r = rng(77);
+  const out = [];
+  for (let i = 0; i < 64; i++) out.push({ n: randomUnit(r), c: MOON_RADIUS * (0.84 + r() * 0.14) });
+  for (let i = 0; i < 9; i++) out.push({ n: randomUnit(r), c: MOON_RADIUS * (0.74 + r() * 0.08) }); // a few deep cleavages
+  return out;
+})();
+const MOON_GROOVES = (() => {
+  const r = rng(78);
+  return Array.from({ length: 6 }, () => ({ g: randomUnit(r), width: 1.5 + r() * 2.5, depth: 0.8 + r() * 1.6 }));
 })();
 function moonHeight(d) {
-  let h = sumWaves(MOON_WAVES, d);
-  for (const c of CRATERS) {
-    const x = Math.acos(Math.min(1, Math.max(-1, d.dot(c.dir)))) / c.size; // 0 = center, 1 = rim
-    if (x < 1) h += c.depth * (x * x - 1); // bowl
-    if (x < 1.7) h += c.depth * 0.35 * Math.exp(-(((x - 1) / 0.2) ** 2)); // raised rim
+  let rad = MOON_RADIUS * 1.2;
+  for (const p of MOON_PLANES) {
+    const k = d.x * p.n.x + d.y * p.n.y + d.z * p.n.z;
+    if (k > 1e-3) rad = Math.min(rad, p.c / k);
+  }
+  let h = rad - MOON_RADIUS;
+  for (const g of MOON_GROOVES) {
+    const across = Math.abs(d.x * g.g.x + d.y * g.g.y + d.z * g.g.z) * MOON_RADIUS; // metres from the groove's line
+    if (across < g.width) h -= g.depth * (1 - across / g.width); // straight, flat-walled V
   }
   return h;
 }

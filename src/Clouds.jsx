@@ -1,4 +1,4 @@
-// Volumetric clouds: a shell of cloud 48–74 m above sea level, ray-marched through 3D noise.
+// Volumetric clouds: a shell of cloud 45–100 m above sea level, ray-marched through 3D noise.
 // A tileable noise volume (Worley cells for puffy shapes, value noise for wisps) is baked once
 // into a small 3D texture. Large-scale "weather" decides where cloud banks form; the shape and a
 // finer detail layer carve them into billows. Each sample is lit by marching a few steps toward
@@ -9,8 +9,8 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { PLANET, SUN_DIR, rng } from './world.js';
 
-const INNER = PLANET.radius + 48;
-const OUTER = PLANET.radius + 74;
+const INNER = PLANET.radius + 45;
+const OUTER = PLANET.radius + 100;
 const N = 64; // noise volume resolution (tileable)
 
 /** Bake tileable cloud noise: inverted Worley (puffs) blended with value-noise fbm (wisps). */
@@ -96,19 +96,25 @@ function makeMaterial(uniforms, side) {
 
       float density(vec3 p, bool detailed) {
         float r = length(p);
-        float hn = (r - INNER) / (OUTER - INNER); // 0 at the cloud base, 1 at the top
+        float hn = (r - INNER) / (OUTER - INNER); // 0 at the bottom of the layer, 1 at the top
         if (hn < 0.0 || hn > 1.0) return 0.0;
+        vec3 dir = p / r;
         vec3 wind = vec3(uTime * 0.0035, uTime * 0.0012, uTime * 0.0025);
-        // Weather: where cloud banks are, and how much of the sky they fill.
-        float cov = texture(uNoise, p / r * 0.85 + wind).r;
-        cov = smoothstep(0.42, 0.72, cov);
+        // Weather: where clouds form at all (a low threshold: plenty of sky has some cloud).
+        float cov = smoothstep(0.32, 0.64, texture(uNoise, dir * 0.85 + wind).r);
         if (cov < 0.01) return 0.0;
-        // Flat-ish bases, rounded tops that rise higher where cover is thick.
-        float prof = smoothstep(0.0, 0.1, hn) * (1.0 - smoothstep(0.25 + 0.65 * cov, 1.0, hn));
-        float shape = texture(uNoise, p * 0.013 + wind * 4.0).r;
-        float d = (shape * prof + cov - 1.0) * 2.6;
-        if (detailed && d > 0.0) d -= (texture(uNoise, p * 0.05 + wind * 7.0).r - 0.45) * 0.75 * (1.0 - d);
-        return clamp(d, 0.0, 1.0);
+        // Cloud type, varying across the sky: 0 = thin, wispy, small puffs; 1 = big, dense, towering.
+        float kind = smoothstep(0.22, 0.78, texture(uNoise, dir * 1.4 + vec3(0.37, 0.11, 0.73) + wind * 0.5).r);
+        // Where in the layer they sit: some low, some high.
+        float base = 0.45 * texture(uNoise, dir * 1.6 + vec3(0.61, 0.23, 0.42) - wind).r;
+        float top = base + mix(0.1, 0.5, kind * kind) * (0.4 + 0.6 * cov);
+        if (hn < base || hn > top) return 0.0;
+        float prof = smoothstep(base, base + 0.05, hn) * (1.0 - smoothstep(mix(base, top, 0.45), top, hn));
+        // Wisps: thin layers of small puffs; heaps: big round billows.
+        float shape = texture(uNoise, p * mix(0.026, 0.009, kind) + wind * 4.0).r;
+        float d = (shape * prof + cov - 1.0) * mix(1.6, 3.0, kind);
+        if (detailed && d > 0.0) d -= (texture(uNoise, p * 0.05 + wind * 7.0).r - 0.45) * mix(1.1, 0.6, kind) * (1.0 - d);
+        return clamp(d, 0.0, 1.0) * mix(0.3, 1.0, kind); // wisps are see-through
       }
 
       void main() {
@@ -122,11 +128,12 @@ function makeMaterial(uniforms, side) {
         if (camR < INNER) { t0 = i.y; t1 = o.y; }
         else { t0 = camR < OUTER ? 0.0 : o.x; t1 = i.x > 0.0 ? i.x : o.y; }
         if (g.x > 0.0) t1 = min(t1, g.x);
-        t1 = min(t1, t0 + 140.0);
+        t1 = min(t1, t0 + 120.0);
         if (t1 <= t0) discard;
 
-        const int STEPS = 36;
-        float stepLen = (t1 - t0) / float(STEPS);
+        // Short steps so thin wisps are not sliced into streaks; long grazing rays stop early (they fade into haze anyway).
+        const int STEPS = 24;
+        float stepLen = min((t1 - t0) / float(STEPS), 3.5);
         float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
         float cosSun = dot(rd, uSun);
         float phase = 0.55 + 0.9 * pow(max(cosSun, 0.0), 6.0) + 0.25 * pow(max(cosSun, 0.0), 40.0);
@@ -137,21 +144,21 @@ function makeMaterial(uniforms, side) {
           float d = density(p, true);
           if (d < 0.005) continue;
           // Light toward the sun: thick cloud above means a shadowed belly.
-          float ld = density(p + uSun * 2.5, false) + density(p + uSun * 7.0, false) + density(p + uSun * 14.0, false) * 0.7;
-          float sunT = exp(-ld * 2.2);
+          float ld = density(p + uSun * 3.0, false) + density(p + uSun * 10.0, false) * 1.2;
+          float sunT = exp(-ld * 3.0);
           float powder = 1.0 - exp(-d * 5.0);
           vec3 up = normalize(p);
           float sunH = dot(up, uSun);
           float day = smoothstep(-0.18, 0.2, sunH);
-          vec3 sunCol = mix(vec3(1.0, 0.5, 0.25), vec3(1.0, 0.96, 0.9), smoothstep(0.0, 0.45, sunH)) * 3.2;
+          vec3 sunCol = mix(vec3(1.0, 0.5, 0.25), vec3(1.0, 0.96, 0.9), smoothstep(0.0, 0.45, sunH)) * 2.3;
           float hn = (length(p) - INNER) / (OUTER - INNER);
           vec3 amb = mix(vec3(0.012, 0.016, 0.03), vec3(0.42, 0.5, 0.62), day) * (0.45 + 0.55 * hn);
           vec3 L = sunCol * sunT * powder * phase * day + amb;
           // Seen from the day side, night-side clouds fade into the sky instead of showing as black shapes.
-          float a = (1.0 - exp(-d * stepLen * 0.45)) * mix(1.0, mix(0.08, 1.0, day), uCamDay);
+          float a = (1.0 - exp(-d * stepLen * 0.3)) * mix(1.0, mix(0.08, 1.0, day), uCamDay);
           col += T * a * L;
           T *= 1.0 - a;
-          if (T < 0.02) break;
+          if (T < 0.04) break;
         }
         float alpha = 1.0 - T;
         // Far-off clouds melt into the haze near the horizon.

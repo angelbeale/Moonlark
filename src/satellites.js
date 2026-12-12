@@ -1,7 +1,7 @@
 // Rock satellites: 200 irregular rocks spread evenly around the planet, 50–200 m above the
 // surface. They orbit with the moon (same axis, same period) and each tumbles slowly.
 import * as THREE from 'three';
-import { rock } from './Props.jsx';
+import { facetedRock } from './stone.js';
 import { rng, PLANET_RADIUS, MOON_RADIUS, MOON_DIR, MOON_DISTANCE, MOON_AXIS, orbitAngle } from './world.js';
 
 const COUNT = 200;
@@ -63,9 +63,12 @@ export function updateSatellites(t) {
 updateSatellites(0);
 
 /* ---------- Shapes, shared by the renderer and the collision test ---------- */
-export const SATELLITE_GEOMETRIES = Array.from({ length: SATELLITE_SHAPES }, (_, shape) =>
-  rock(rng(2000 + shape * 31), { angular: shape % 2 === 1, moss: false, base: new THREE.Color('#8f8a82') }),
-);
+export const SATELLITE_GEOMETRIES = Array.from({ length: SATELLITE_SHAPES }, (_, shape) => {
+  // Fractured basalt: some long and pointed, some squat and blocky.
+  const r = rng(2000 + shape * 31);
+  const axes = new THREE.Vector3(0.65 + r() * 0.45, 1.0 + r() * 1.1, 0.55 + r() * 0.45);
+  return facetedRock(r, { axes, cleaves: 12 + Math.floor(r() * 8), chips: 18 + Math.floor(r() * 14), base: new THREE.Color('#67676c'), maxRadius: 1.3 });
+});
 
 const qInv = new THREE.Quaternion();
 const u = new THREE.Vector3();

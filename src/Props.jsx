@@ -8,6 +8,7 @@ import { rng } from './world.js';
 import { FLORA, SPECIES } from './flora.js';
 import { LEAF_LIFT } from './glow.js';
 import { growTree, varyPreset, TREE_PRESETS, leafTexture } from './ezTree.js';
+import { facetedRock, stoneMaterial } from './stone.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const Y = V(0, 1, 0);
@@ -396,7 +397,7 @@ const BUILDERS = {
   flowerBush: (r) => bush(r, true),
   boulder: (r) => [rock(r, { angular: false, moss: true, base: col('#8a857c'), detailLevel: 2 })],
   shard: (r) => [rock(r, { angular: true, moss: true, base: col('#7a7672'), detailLevel: 2 })],
-  moonRock: (r) => [rock(r, { angular: r() < 0.5, moss: false, base: col('#a29e97'), detailLevel: 2 })],
+  moonRock: (r) => [facetedRock(r, { axes: V(0.8 + r() * 0.4, 0.6 + r() * 0.7, 0.7 + r() * 0.4), cleaves: 12, chips: 16, base: col('#6a6a6f') })],
   giant: (r) => ezTree('giant', r, buttressRoots),
 };
 
@@ -419,6 +420,7 @@ const leafMaterials = {};
 const leafMaterial = (kind) =>
   (leafMaterials[kind] ??= softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, map: leafTexture(kind), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.8 })));
 
+const STONE = stoneMaterial(4);
 const MATERIALS = {
   default: softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 })),
   doubleSided: softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide })), // thin leaves: palms, kelp
@@ -471,7 +473,7 @@ export default function Flora({ body }) {
         const geometry = mergeGeometries(parts);
         geometry.computeBoundingSphere();
         if (parts.leaves) out.push({ key: `${species}-${v}-leaves`, geometry: parts.leaves, items, material: leafMaterial(parts.texture) });
-        out.push({ key: `${species}-${v}`, geometry, items, material: species === 'palm' || species === 'kelp' ? MATERIALS.doubleSided : MATERIALS.default });
+        out.push({ key: `${species}-${v}`, geometry, items, material: species === 'moonRock' ? STONE : species === 'palm' || species === 'kelp' ? MATERIALS.doubleSided : MATERIALS.default });
       }
     }
     return out;

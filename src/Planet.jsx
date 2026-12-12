@@ -7,6 +7,7 @@ import { SATELLITES, SATELLITE_SHAPES, SATELLITE_GEOMETRIES } from './satellites
 import Glow from './Glow.jsx';
 import Grass from './Grass.jsx';
 import Clouds from './Clouds.jsx';
+import { stoneMaterial } from './stone.js';
 import {
   PLANET, MOON, SEA, ATMOSPHERE_THICKNESS,
 } from './world.js';
@@ -20,9 +21,9 @@ const C = {
   forest: new THREE.Color('#3e6235'),
   rock: new THREE.Color('#77706a'),
   rockDark: new THREE.Color('#57524d'),
-  moonLow: new THREE.Color('#5f5c58'),
-  moonMid: new THREE.Color('#8f8b84'),
-  moonHigh: new THREE.Color('#bdb9b1'),
+  moonLow: new THREE.Color('#4a4a4f'),
+  moonMid: new THREE.Color('#626267'),
+  moonHigh: new THREE.Color('#7a7a7f'),
 };
 
 const sm = (a, b, x) => THREE.MathUtils.smoothstep(x, a, b);
@@ -51,11 +52,13 @@ function planetColor(out, h, slope, d) {
 }
 
 function moonColor(out, h, slope, d) {
-  const t = THREE.MathUtils.clamp((h + 2) / 3, 0, 1);
+  // Dark basalt: ridges and corners a little paler, fracture grooves darker.
+  const t = THREE.MathUtils.clamp((h + 2.5) / 4, 0, 1);
   out.copy(C.moonLow).lerp(C.moonMid, sm(0, 0.5, t)).lerp(C.moonHigh, sm(0.5, 1, t));
-  out.lerp(C.moonLow, sm(0.1, 0.35, slope) * 0.6); // crater walls darker
-  return out.offsetHSL(0, 0, (colorNoise(d, 40) - 0.5) * 0.05);
+  out.lerp(C.moonLow, sm(0.35, 0.7, slope) * 0.5);
+  return out.offsetHSL(0, 0, (colorNoise(d, 40) - 0.5) * 0.04);
 }
+const MOON_MATERIAL = stoneMaterial(0.55);
 
 /** Terrain material: vertex colours broken up with layered noise (patchy grass, grainy rock). */
 function makeTerrainMaterial() {
@@ -91,14 +94,14 @@ float tFbm( vec3 p ) { return 0.5 * tNoise( p ) + 0.25 * tNoise( p * 2.03 ) + 0.
 const TERRAIN_MATERIAL = makeTerrainMaterial();
 
 /** Smooth-shaded terrain for a body: a displaced, vertex-coloured icosphere. */
-function Terrain({ body, detail, colorFn }) {
+function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = false }) {
   const geometry = useMemo(() => {
     let geo = new THREE.IcosahedronGeometry(1, detail);
     geo.deleteAttribute('normal');
     geo.deleteAttribute('uv');
     geo = mergeVertices(geo); // shared vertices → smooth normals
-    const pos = geo.attributes.position;
-    const heights = new Float32Array(pos.count);
+    let pos = geo.attributes.position;
+    let heights = new Float32Array(pos.count);
     const v = new THREE.Vector3();
     for (let i = 0; i < pos.count; i++) {
       v.fromBufferAttribute(pos, i).normalize();
@@ -106,6 +109,13 @@ function Terrain({ body, detail, colorFn }) {
       heights[i] = h;
       v.multiplyScalar(body.radius + h);
       pos.setXYZ(i, v.x, v.y, v.z);
+    }
+    if (flat) {
+      // Faceted: each triangle keeps its own normal (and its own copy of each corner).
+      const index = geo.index.array;
+      geo = geo.toNonIndexed();
+      pos = geo.attributes.position;
+      heights = Float32Array.from(index, (k) => heights[k]);
     }
     geo.computeVertexNormals();
     const normals = geo.attributes.normal;
@@ -121,10 +131,10 @@ function Terrain({ body, detail, colorFn }) {
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeBoundingSphere();
     return geo;
-  }, [body, detail, colorFn]);
+  }, [body, detail, colorFn, flat]);
 
   return (
-    <mesh geometry={geometry} material={TERRAIN_MATERIAL} />
+    <mesh geometry={geometry} material={material} />
   );
 }
 
@@ -248,14 +258,14 @@ function Moon() {
   useFrame(() => ref.current.position.copy(MOON.center));
   return (
     <group ref={ref}>
-      <Terrain body={MOON} detail={56} colorFn={moonColor} />
+      <Terrain body={MOON} detail={90} colorFn={moonColor} material={MOON_MATERIAL} flat />
       <Flora body={MOON} />
     </group>
   );
 }
 
 /** Rock satellites: a dozen irregular rock shapes, each instanced, stretched per rock, moved and spun every frame. */
-const SATELLITE_MATERIAL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
+const SATELLITE_MATERIAL = stoneMaterial(5);
 function SatelliteShape({ shape }) {
   const ref = useRef();
   const items = useMemo(() => SATELLITES.filter((s) => s.shape === shape), [shape]);

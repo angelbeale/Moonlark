@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { Character, useCharacterRefs, animateCharacter } from './Character.jsx';
+import { Character, useCharacterRefs, animateCharacter, gaitRate } from './Character.jsx';
 import { COLLIDERS } from './flora.js';
 import { SATELLITES, updateSatellites, satelliteContact } from './satellites.js';
 import * as THREE from 'three';
@@ -540,7 +540,7 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
     }
 
     // Articulated animation: walk cycle, crouch while charging, leap / fall / jet poses.
-    s.walk += Math.min(hSpeed, 14) * dt * 2 + Math.max(0, hSpeed - 14) * dt * 0.5;
+    s.walk += gaitRate(hSpeed) * dt; // stride cycle, at a pace that keeps the feet from sliding
     animateCharacter(
       refs,
       {
