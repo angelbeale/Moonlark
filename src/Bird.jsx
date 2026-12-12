@@ -8,7 +8,6 @@
 import { Suspense, useEffect, useRef } from 'react';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
-import { featherTexture } from './Feathers.jsx';
 import { GLOW } from './glow.js';
 
 const MODEL_URL = `${import.meta.env.BASE_URL}models/cormorant.glb`;
@@ -83,8 +82,47 @@ function makeClip(take, name, { from, to, kind }) {
 // with the wing. Two crossed cards per feather, so it reads from any angle.
 const TIP_BONES = ['PF1', 'PF2', 'Pollex', 'Aula', 'SF3', 'SF2', 'SF1'];
 const TIP_GLOW = new THREE.Color('#5dffd0');
+/**
+ * The glow along one feather: a solid band at its tip (together, the tips make one unbroken
+ * glowing row along the back edge of the wing), breaking up into specks that thin out toward
+ * the feather's base. The canvas top is the tip.
+ */
+function glowTexture() {
+  const W = 64;
+  const H = 256;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff';
+  // The band: full width at the very tip, rounded, with a slightly ragged inner edge.
+  const band = H * 0.24;
+  g.beginPath();
+  g.moveTo(0, 6);
+  g.quadraticCurveTo(W / 2, -4, W, 6);
+  g.lineTo(W, band);
+  for (let x = W; x >= 0; x -= 8) g.lineTo(x, band + Math.sin(x * 0.9) * 6 + (x % 16 ? 5 : -3));
+  g.closePath();
+  g.fill();
+  // Specks: dense just below the band, fewer and fewer toward the base.
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 260; i++) {
+    const y = band + rnd() * (H - band);
+    const t = (y - band) / (H - band); // 0 by the band … 1 at the base
+    if (rnd() > (1 - t) * (1 - t)) continue;
+    const r = 1.8 + rnd() * 2.6 * (1 - t);
+    g.beginPath();
+    g.ellipse(4 + rnd() * (W - 8), y, r, r * 1.8, 0, 0, Math.PI * 2);
+    g.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+const glowMap = glowTexture();
 const tipMaterial = new THREE.MeshStandardMaterial({
-  map: featherTexture(),
+  map: glowMap,
   color: '#e6fff6',
   emissive: TIP_GLOW,
   emissiveMap: null,
@@ -94,12 +132,12 @@ const tipMaterial = new THREE.MeshStandardMaterial({
 });
 function tipFeather(nub) {
   const dir = nub.position.clone();
-  // Only the outer end of each feather glows, so together they make one row along the wing's edge.
+  // Most of the feather's length: the solid tip reaches just past the wing's own feather, and the
+  // specks run back along it toward the body.
   const full = dir.length();
-  // It sits mostly past the end of the wing's own feather, or the dark wing hides it.
-  const from = full * 0.6;
+  const from = full * 0.12;
   const len = full * 1.3 - from;
-  const card = new THREE.PlaneGeometry(len * 0.3, len);
+  const card = new THREE.PlaneGeometry(len * 0.34, len); // wide enough that neighbouring tips overlap
   card.rotateZ(-Math.PI / 2).translate(from + len / 2, 0, 0); // along +x, at the bone's far end
   const cross = card.clone().rotateX(Math.PI / 2);
   const g = new THREE.Group();
