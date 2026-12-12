@@ -8,6 +8,8 @@
 import { Suspense, useEffect, useRef } from 'react';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
+import { featherTexture } from './Feathers.jsx';
+import { GLOW } from './glow.js';
 
 const MODEL_URL = `${import.meta.env.BASE_URL}models/cormorant.glb`;
 const SCALE = 3; // the model is life size (0.46 m tall); the player is a big bird, about 1.4 m tall
@@ -75,6 +77,51 @@ function makeClip(take, name, { from, to, kind }) {
   return clip;
 }
 
+/* ---------- Glow-in-the-dark wingtips ---------- */
+// Feathers along each wing's trailing edge, from the long primaries at the tip in to the
+// secondaries by the body, glow a soft mint green: faint by day, gently lit at night. Each rides its feather bone, so it beats and folds
+// with the wing. Two crossed cards per feather, so it reads from any angle.
+const TIP_BONES = ['PF1', 'PF2', 'Pollex', 'Aula', 'SF3', 'SF2', 'SF1'];
+const TIP_GLOW = new THREE.Color('#5dffd0');
+const tipMaterial = new THREE.MeshStandardMaterial({
+  map: featherTexture(),
+  color: '#e6fff6',
+  emissive: TIP_GLOW,
+  emissiveMap: null,
+  alphaTest: 0.5,
+  side: THREE.DoubleSide,
+  roughness: 0.6,
+});
+function tipFeather(nub) {
+  const dir = nub.position.clone();
+  const len = dir.length() * 1.1; // reaching a little past the wing's own feathers
+  const card = new THREE.PlaneGeometry(len * 0.17, len);
+  card.rotateZ(-Math.PI / 2).translate(len / 2, 0, 0); // along +x, from the bone outward
+  const cross = card.clone().rotateX(Math.PI / 2);
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(card, tipMaterial), new THREE.Mesh(cross, tipMaterial));
+  g.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), dir.normalize());
+  g.traverse((o) => {
+    o.frustumCulled = false;
+    o.raycast = () => null;
+  });
+  return g;
+}
+function addWingtips(scene) {
+  const added = [];
+  for (const side of ['l', 'r']) {
+    for (const b of TIP_BONES) {
+      const bone = scene.getObjectByName(`cormorant_${side}_${b}_bone`);
+      const nub = scene.getObjectByName(`cormorant_${side}_${b}-nub_bone`);
+      if (!bone || !nub) continue;
+      const f = tipFeather(nub);
+      bone.add(f);
+      added.push(f);
+    }
+  }
+  return () => added.forEach((f) => f.removeFromParent());
+}
+
 /* ---------- Component ---------- */
 /** Create the refs object the Character and animateCharacter() share. */
 export function useCharacterRefs() {
@@ -105,9 +152,11 @@ function Model({ refs }) {
       actions[name] = a;
     }
     actions.idle.play();
+    const removeTips = addWingtips(scene);
     refs.bird.current = { mixer, actions, current: 'idle' };
     return () => {
       mixer.stopAllAction();
+      removeTips();
       refs.bird.current = null;
     };
   }, [scene, animations, refs.bird]);
@@ -168,6 +217,9 @@ export function animateCharacter(refs, state, dt) {
   mem.fwd.copy(fwd);
   mem.hasFwd = true;
   mem.turn += (clamp(turn, -6, 6) - mem.turn) * (1 - Math.exp(-8 * dt));
+
+  // Wingtips: glow-in-the-dark, so they only really shine once the light goes.
+  tipMaterial.emissiveIntensity = 0.12 + 0.9 * GLOW.night;
 
   const b = refs.bird.current;
   if (!b) return; // still loading
@@ -262,7 +314,10 @@ export function animateCharacter(refs, state, dt) {
   const g = 9;
   const bank = -Math.atan((speed * mem.turn) / g);
   const rollGoal = limp ? 0 : grounded ? clamp(bank * 0.25, -0.15, 0.15) : clamp(bank, -0.8, 0.8);
-  const pitchGoal = grounded || limp ? 0 : clamp(-Math.atan2(state.vUp, Math.max(speed, 4)) * 0.8, -0.7, 0.7);
+  // In a dive the body follows the flight path all the way, nose down toward the ground.
+  const pitchGoal = grounded || limp ? 0
+    : state.diving ? clamp(-Math.atan2(state.vUp, Math.max(speed, 0.5)), -0.7, 1.45)
+    : clamp(-Math.atan2(state.vUp, Math.max(speed, 4)) * 0.8, -0.7, 0.7);
   mem.roll += (rollGoal - mem.roll) * k;
   mem.pitch += (pitchGoal - mem.pitch) * k;
   const body = refs.body.current;

@@ -5,7 +5,7 @@ import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { PLANET, SEA, rng, randomUnit } from './world.js';
+import { PLANET, SEA, CRATERS, rng, randomUnit } from './world.js';
 import { slopeAt, forestNoise } from './flora.js';
 
 const TUFTS = 120000;
@@ -106,6 +106,28 @@ function makeMaterial() {
   return mat;
 }
 
+/* ---------- Craters: no grass grows in a fresh crater or on its dirt ---------- */
+const GRASS_PATCHES = [];
+const ZERO_SCALE = new THREE.Matrix4().makeScale(0, 0, 0).elements;
+function hideGrassIn(p) {
+  const arr = p.mesh.instanceMatrix.array;
+  let changed = false;
+  p.tufts.forEach((t, i) => {
+    let bare = false;
+    for (const c of CRATERS) {
+      if (t.d.distanceTo(c.dir) * PLANET.radius < c.bare) { bare = true; break; }
+    }
+    const src = bare ? ZERO_SCALE : p.base.subarray(i * 16, i * 16 + 16);
+    if (arr[i * 16] !== src[0] || arr[i * 16 + 5] !== src[5]) changed = true;
+    arr.set(src, i * 16);
+  });
+  if (changed) p.mesh.instanceMatrix.needsUpdate = true;
+}
+/** Hide (or bring back) the tufts on crater dirt, after a crater is added or removed. */
+export function updateGrassForCraters() {
+  for (const p of GRASS_PATCHES) hideGrassIn(p);
+}
+
 /** One patch of grass: its own instanced mesh, so it can be skipped when far from the camera. */
 function GrassPatch({ geometry, material, tufts, patchRef }) {
   const ref = useRef();
@@ -131,6 +153,10 @@ function GrassPatch({ geometry, material, tufts, patchRef }) {
     mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
     patchRef(mesh);
+    const entry = { mesh, tufts, base: mesh.instanceMatrix.array.slice() };
+    GRASS_PATCHES.push(entry);
+    hideGrassIn(entry);
+    return () => GRASS_PATCHES.splice(GRASS_PATCHES.indexOf(entry), 1);
   }, [tufts, patchRef]);
   return <instancedMesh ref={ref} args={[geometry, material, tufts.length]} raycast={() => null} />;
 }

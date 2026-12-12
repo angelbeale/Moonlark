@@ -6,6 +6,7 @@ import { SATELLITES, updateSatellites, satelliteContact } from './satellites.js'
 import * as THREE from 'three';
 import { ALT_MAX } from './altimeter.js';
 import Feathers, { emitImpact, emitCrash } from './Feathers.jsx';
+import Craters, { addCrater } from './Craters.jsx';
 import {
   BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
@@ -38,6 +39,7 @@ const LIMP_PULL = 4; // gravity multiplier while passed out beyond the atmospher
 const LIMP_BRAKE = 0.6; // per second: outward speed lost while passed out
 const GLIDE_ALIGN = 2.2; // per second: how fast a glide's momentum swings round to the heading
 const GLIDE_SINK = 2.5; // m/s: the slow sink of a steady glide
+const DIVE_TURN = 1.6; // per second: how fast a hands-off bird's flight bends down into a dive
 const GLIDE_LIFT = 1.8; // per second: how fast the wings turn a faster fall into forward speed
 const WALK_SPEED_BIRD = 2.6; // m/s: on the ground the bird always walks (a waddle)
 const MAX_CLIMB = 12; // m/s: fastest climb on flapping wings
@@ -84,6 +86,7 @@ function spawnState() {
     spaceTime: 0, // seconds spent beyond the atmosphere on this trip
     limp: 0, // seconds limp (0 = conscious)
     under: false, // below the surface of deep water (diving, or bobbing back up)
+    diving: false, // airborne with hands off: nosing down toward the ground
     broken: 0, // seconds since crashing (0 = in one piece)
     featherCool: 0, // seconds until the next knock can shed feathers
   };
@@ -301,7 +304,15 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
       const planetAlt = Math.max(0, s.pos.length() - groundRadius(PLANET, planetDir));
       const air = Math.exp(-planetAlt / ATMOSPHERE_HEIGHT) * wingAir(s.pos.length()); // 0 in space: pure inertia
       vTan.multiplyScalar(Math.exp(-AIR_DRAG * air * dt));
-      if (!s.limp && !s.under && air > 1e-4) {
+      // Hands off (no WASD, not flapping): the bird tucks its wings and noses over into a dive.
+      // Its forward speed bends round into speed straight down, and nothing slows the fall.
+      s.diving = !s.limp && !s.under && air > 1e-4 && !hasInput && !(k.Space && !s.jumpHold);
+      if (s.diving) {
+        const hs = vTan.length();
+        const bent = hs * (1 - Math.exp(-DIVE_TURN * air * dt));
+        if (hs > 1e-4) vTan.multiplyScalar((hs - bent) / hs);
+        vUp -= bent;
+      } else if (!s.limp && !s.under && air > 1e-4) {
         // Gliding: the bird flies where it points. Its momentum swings round to its heading...
         const heading = tmp.heading.copy(s.face).projectOnPlane(up);
         const hs = vTan.length();
@@ -398,6 +409,7 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
         const underwater = SEA - PLANET.height(rel) >= HEAD_HEIGHT;
         if (b === PLANET && prevGround !== PLANET && -vn > CRASH_SPEED && !underwater && !s.broken) {
           crash(s, refs.root.current, rel, s.vel);
+          addCrater(s.pos); // a small crater and a patch of dirt where it hit
         } else if (prevGround !== b && vn < 0 && !s.broken && !s.under) {
           // A hard landing knocks feathers loose (not on water, and not a gentle touchdown).
           const onWater = b === PLANET && SEA - PLANET.height(rel) > FLOAT_DEPTH;
@@ -588,6 +600,7 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
         vUp: s.vel.dot(up),
         jetting: jetOn,
         lifting: liftOn,
+        diving: !grounded && !!s.diving,
         limp: s.limp,
         rising: s.vel.dot(up) > 1,
       },
@@ -664,6 +677,7 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
     <>
       <Character refs={refs} />
       <Feathers />
+      <Craters />
     </>
   );
 }

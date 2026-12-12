@@ -94,6 +94,9 @@ float tFbm( vec3 p ) { return 0.5 * tNoise( p ) + 0.25 * tNoise( p * 2.03 ) + 0.
 const TERRAIN_MATERIAL = makeTerrainMaterial();
 
 /** Smooth-shaded terrain for a body: a displaced, vertex-coloured icosphere. */
+/** The planet's terrain geometry, for craters to dent. */
+export const PLANET_TERRAIN = { geometry: null, baseR: null };
+
 function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = false }) {
   const geometry = useMemo(() => {
     let geo = new THREE.IcosahedronGeometry(1, detail);
@@ -130,6 +133,11 @@ function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = fa
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeBoundingSphere();
+    if (body === PLANET && !flat) {
+      // Craters (Craters.jsx) push this mesh down locally: keep the untouched radii to restore from.
+      PLANET_TERRAIN.geometry = geo;
+      PLANET_TERRAIN.baseR = Float32Array.from(heights, (h) => body.radius + h);
+    }
     return geo;
   }, [body, detail, colorFn, flat]);
 

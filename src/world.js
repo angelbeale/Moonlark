@@ -128,7 +128,25 @@ const sumWaves = (waves, d) => {
 // Broad landforms, plus finer waves that ruffle the coastlines into coves, spits and islets.
 export const PLANET_WAVES = [...makeWaves(42, 18, 3, 1.1, 4.8), ...makeWaves(91, 14, 26, 3.2, 0.7)]; // also compiled into GLSL (canopy.js)
 export const PLANET_BASE_HEIGHT = 2.9;
-const planetHeight = (d) => PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVES, d);
+// Craters left where the bird crashed (added at run time by Craters.jsx): a bowl with a raised rim.
+export const CRATERS = []; // { dir (unit), radius, depth, rim } in metres
+export function craterProfile(rho, c) {
+  const x = rho / c.radius;
+  const w = (rho - c.radius) / (c.radius * 0.35);
+  let h = c.rim * Math.exp(-w * w);
+  if (x < 1) h -= c.depth * (1 - x * x);
+  return h;
+}
+export function craterHeight(d) {
+  let h = 0;
+  for (const c of CRATERS) {
+    const dx = d.x - c.dir.x, dy = d.y - c.dir.y, dz = d.z - c.dir.z;
+    const rho = Math.sqrt(dx * dx + dy * dy + dz * dz) * PLANET_RADIUS;
+    if (rho < c.radius * 2.5) h += craterProfile(rho, c);
+  }
+  return h;
+}
+const planetHeight = (d) => PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVES, d) + (CRATERS.length ? craterHeight(d) : 0);
 
 // The moon: a fractured block of basalt. Its surface is a polyhedron, the inside of many cutting
 // planes (big flat faces meeting at sharp ridges), scored by a few V-shaped fracture grooves.

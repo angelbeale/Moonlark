@@ -7,7 +7,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { BODIES, PLANET, SEA, SUN_DIR, ATMOSPHERE_RADIUS, gravityAt, groundRadius } from './world.js';
 
-const MAX_FEATHERS = 260;
+const MAX_FEATHERS = 700;
 const MAX_DUST = 90;
 const FEATHER_LIFE = 9; // seconds before a feather shrinks away
 const DUST_LIFE = 2.6;
@@ -40,13 +40,13 @@ function randomUnit(out) {
   return out.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).normalize();
 }
 
-function spawnFeather(at, normal, carry, power) {
+function spawnFeather(at, normal, carry, power, linger = 1) {
   const f = feathers[nextFeather];
   nextFeather = (nextFeather + 1) % MAX_FEATHERS;
   f.alive = true;
   f.resting = false;
   f.age = 0;
-  f.life = FEATHER_LIFE * rand(0.7, 1.15);
+  f.life = FEATHER_LIFE * linger * rand(0.7, 1.15);
   f.size = rand(0.6, 1.25);
   f.pos.copy(at).add(randomUnit(tmpA).multiplyScalar(0.35));
   // Out of the bird in every direction, biased away from what it hit, plus a little of its speed.
@@ -80,7 +80,7 @@ function spawnDust(at, normal, power) {
 export function emitImpact(impact, at, normal, vel, { light = 9, full = 20 } = {}) {
   if (impact <= light) return;
   const t = Math.min(1, (impact - light) / (full - light));
-  const n = Math.round(2 + t * t * 26);
+  const n = Math.round(4 + t * t * 40);
   for (let i = 0; i < n; i++) spawnFeather(at, normal, vel, 2 + t * 6);
   if (t > 0.4) for (let i = 0, m = Math.round(t * 6); i < m; i++) spawnDust(at, normal, impact);
 }
@@ -88,12 +88,13 @@ export function emitImpact(impact, at, normal, vel, { light = 9, full = 20 } = {
 /** A fatal crash: the bird bursts into a cloud of dust and a big plume of feathers. */
 export function emitCrash(at, normal, vel) {
   const impact = Math.min(vel.length(), 80);
-  for (let i = 0; i < 90; i++) spawnFeather(at, normal, vel, 4 + Math.min(impact, 40) * 0.25);
+  // Most burst out; a slower share drifts down round the crater and stays a while.
+  for (let i = 0; i < 240; i++) spawnFeather(at, normal, vel, (i % 3 ? 4 : 1.5) + Math.min(impact, 40) * (i % 3 ? 0.25 : 0.08), 3);
   for (let i = 0; i < 60; i++) spawnDust(at, normal, impact);
 }
 
 /* ---------- Textures ---------- */
-function featherTexture() {
+export function featherTexture() {
   const c = document.createElement('canvas');
   c.width = 64;
   c.height = 128;
