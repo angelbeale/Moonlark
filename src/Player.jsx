@@ -5,7 +5,7 @@ import { COLLIDERS } from './flora.js';
 import { SATELLITES, updateSatellites } from './satellites.js';
 import * as THREE from 'three';
 import {
-  BODIES, PLANET, MOON, WORLD_TIME, moonCenterAt, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_WALK_HEIGHT, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, JET_FUEL_TIME, JET_REFILL_TIME, gravityAt, groundRadius, startDirection,
+  BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_WALK_HEIGHT, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, JET_FUEL_TIME, JET_REFILL_TIME, gravityAt, groundRadius, startDirection,
   WALK_SPEED, WATER_SPEED, START_SPEED, MAX_SPEED, RUN_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
@@ -20,8 +20,11 @@ const moonStep = new THREE.Vector3();
 const satPrev = new THREE.Vector3();
 const satPrevQ = new THREE.Quaternion();
 const satSpin = new THREE.Quaternion();
+const satVel = new THREE.Vector3();
+const SAT_ORBIT_RATE = (Math.PI * 2) / MOON_PERIOD; // rad/s: satellites orbit with the moon
 
 const NO_KEYS = {}; // limp or shattered: no controls
+const HEAD_HEIGHT = 1.8; // feet to head: when this point is below sea level, you're under water
 const RESPAWN_DELAY = 6; // seconds after shattering
 const FAST_FALL_SPEED = 30; // m/s toward the planet: double-speed red pulse
 const LIMP_PULL = 4; // gravity multiplier while passed out beyond the atmosphere
@@ -52,6 +55,7 @@ function spawnState() {
     launchBody: null, // body the current jump left from
     escaped: false, // currently above that body's escape velocity
     fuel: 1, // jetpack fuel, 0..1
+    fuelLocked: false, // ran dry: thrusters stay off until the tank is full again
     walk: 0,
     hudT: 0,
     spaceTime: 0, // seconds spent beyond the atmosphere on this trip
@@ -317,8 +321,11 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
     // Space (a new press, not the one that jumped): straight up against gravity. Both burn fuel,
     // which recharges whenever neither is firing.
     const airborne = !standing && !jumped;
-    const jetOn = airborne && hasInput && s.fuel > 0;
-    const liftOn = airborne && !!k.Space && !s.jumpHold && s.fuel > 0;
+    // Run the tank dry and the thrusters are out until it has fully recharged.
+    if (s.fuel <= 0) s.fuelLocked = true;
+    else if (s.fuel >= 1) s.fuelLocked = false;
+    const jetOn = airborne && hasInput && !s.fuelLocked;
+    const liftOn = airborne && !!k.Space && !s.jumpHold && !s.fuelLocked;
     const thrust = tmp.thrust.set(0, 0, 0);
     if (jetOn) {
       s.fuel = Math.max(0, s.fuel - dt / JET_FUEL_TIME);
@@ -357,8 +364,8 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
       if (r <= gr || stick) {
         s.pos.copy(b.center).addScaledVector(rel, gr);
         const vn = s.vel.dot(rel);
-        // Hitting the planet's ground too hard shatters you (deep water cushions the fall).
-        const underwater = SEA - PLANET.height(rel) > 1.5;
+        // Hitting the planet's ground too hard shatters you, unless the water there is at least head-deep.
+        const underwater = SEA - PLANET.height(rel) >= HEAD_HEIGHT;
         if (b === PLANET && prevGround !== PLANET && -vn > CRASH_SPEED && !underwater && !s.broken) {
           s.broken = dt;
           s.limp = 0;
@@ -378,22 +385,25 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
       const r = rel.copy(s.pos).sub(s.launchBody.center).length();
       s.escaped = s.vel.length() >= escapeSpeed(s.launchBody, r);
     }
-    // Beyond the atmosphere: SPACE_TIME_LIMIT seconds to get back, or you go limp until you land.
-    // Still out there after SPACE_RESPAWN_TIME seconds: you're respawned on the planet.
+    // No air: beyond the atmosphere, or with your head under water. You have SPACE_TIME_LIMIT
+    // seconds to get back to air before you pass out, and after SPACE_RESPAWN_TIME you're respawned.
     const outside = s.pos.length() > ATMOSPHERE_RADIUS;
-    if (outside && !s.broken) {
+    const submerged = rel.copy(s.pos).addScaledVector(up, HEAD_HEIGHT).length() < PLANET.radius + SEA;
+    const noAir = outside || submerged;
+    if (noAir && !s.broken) {
       s.spaceTime += dt;
       if (s.spaceTime >= SPACE_TIME_LIMIT && !s.limp) s.limp = dt;
       if (s.spaceTime >= SPACE_RESPAWN_TIME) {
         st.current = spawnState();
         return;
       }
-    } else if (!outside) {
+    } else if (!noAir) {
       s.spaceTime = 0;
     }
-    if (s.limp) s.limp = s.ground ? 0 : s.limp + dt; // you come to once you hit the ground (if you survive)
-    // Back inside the atmosphere you can wake yourself up with the jump button.
-    if (s.limp && !outside && keys.current.Space) {
+    // You come to once you hit the ground (if you survive), unless you're lying under water.
+    if (s.limp) s.limp = s.ground && !submerged ? 0 : s.limp + dt;
+    // Back in the air you can wake yourself up with the jump button.
+    if (s.limp && !noAir && keys.current.Space) {
       s.limp = 0;
       s.spaceTime = 0;
       s.spaceHeld = true; // this press only wakes you: no jump, no thrust
@@ -405,7 +415,7 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
     // Falling toward the planet faster than 30 m/s: the pulse runs twice as fast.
     const fallSpeed = s.ground ? 0 : -s.vel.dot(rel.copy(s.pos).normalize());
     const falling = !s.broken && fallSpeed > FAST_FALL_SPEED;
-    flashRef.current?.classList.toggle('active', !s.broken && (s.escaped || outside || s.limp > 0 || falling));
+    flashRef.current?.classList.toggle('active', !s.broken && (s.escaped || noAir || s.limp > 0 || falling));
     flashRef.current?.classList.toggle('fast', falling);
     if (warnRef.current) {
       const w = warnRef.current;
@@ -413,13 +423,17 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
       if (s.broken) text = `YOU SHATTERED\nrespawning in ${Math.ceil(RESPAWN_DELAY - s.broken)} s`;
       else if (s.limp) text = outside
         ? `PASSED OUT\nfalling back to the planet…  respawn in ${Math.ceil(SPACE_RESPAWN_TIME - s.spaceTime)} s`
-        : 'PASSED OUT\npress SPACE to wake up!';
+        : submerged
+          ? `PASSED OUT UNDER WATER\nrespawn in ${Math.ceil(SPACE_RESPAWN_TIME - s.spaceTime)} s`
+          : 'PASSED OUT\npress SPACE to wake up!';
       else if (outside) text = `OUTSIDE THE ATMOSPHERE\nreturn in ${(SPACE_TIME_LIMIT - s.spaceTime).toFixed(1)} s`;
+      else if (submerged) text = `UNDER WATER\nsurface in ${(SPACE_TIME_LIMIT - s.spaceTime).toFixed(1)} s`;
       if (w.textContent !== text) w.textContent = text;
-      w.classList.toggle('urgent', !!s.limp || (outside && SPACE_TIME_LIMIT - s.spaceTime < 5));
+      w.classList.toggle('urgent', !!s.limp || (noAir && SPACE_TIME_LIMIT - s.spaceTime < 5));
     }
 
     // Rock satellites are solid: you bounce off them, or rest on them and ride along.
+    const prevSat = s.onSat;
     s.onSat = null;
     s.onSatStand = null;
     for (const sat of SATELLITES) {
@@ -430,6 +444,17 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
       const dist = Math.sqrt(dist2);
       d.divideScalar(dist);
       s.pos.addScaledVector(d, min - dist);
+      // Slamming into a satellite faster than CRASH_SPEED (relative to the moving rock) shatters you.
+      if (sat !== prevSat && !s.broken) {
+        satVel.copy(MOON_AXIS).multiplyScalar(SAT_ORBIT_RATE).cross(sat.pos);
+        const impact = -rel.copy(s.vel).sub(satVel).dot(d);
+        if (impact > CRASH_SPEED) {
+          s.broken = dt;
+          s.limp = 0;
+          shatter(refs.root.current, debrisRef.current, rel, d);
+          refs.root.current.visible = false;
+        }
+      }
       const into = s.vel.dot(d);
       if (into < 0) s.vel.addScaledVector(d, -into);
       s.onSat = sat;
@@ -488,7 +513,10 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
     }
     if (fuelRef.current) {
       fuelRef.current.firstChild.style.width = `${s.fuel * 100}%`;
-      fuelRef.current.classList.toggle('low', s.fuel < 0.2);
+      fuelRef.current.classList.toggle('low', s.fuel < 0.2 && !s.fuelLocked);
+      fuelRef.current.classList.toggle('locked', s.fuelLocked);
+      const label = s.fuelLocked ? 'RECHARGING' : 'THRUSTERS';
+      if (fuelRef.current.lastChild.textContent !== label) fuelRef.current.lastChild.textContent = label;
       fuelRef.current.classList.toggle('firing', firing);
     }
 
@@ -562,7 +590,7 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
       hudRef.current.textContent =
         `${s.ground ? `on the ${s.ground.name}` : s.onSatStand ? 'on a satellite' : `near the ${near.body.name}`}  ·  ` +
         `altitude ${Math.max(0, near.alt).toFixed(1)} m  ·  speed ${s.vel.length().toFixed(1)} m/s  ·  ` +
-        `gravity ${(gMag * gMult).toFixed(2)} m/s²${gMult > 1.01 ? ` (×${gMult.toFixed(1)})` : ''}${spaceMult > 1.01 ? '  ·  in space' : ''}${inWater ? (waterDepth > 1.9 ? `  ·  underwater (${waterDepth.toFixed(1)} m deep)` : '  ·  wading') : ''}`;
+        `gravity ${(gMag * gMult).toFixed(2)} m/s²${gMult > 1.01 ? ` (×${gMult.toFixed(1)})` : ''}${spaceMult > 1.01 ? '  ·  in space' : ''}${inWater ? (waterDepth > HEAD_HEIGHT ? `  ·  underwater (${waterDepth.toFixed(1)} m deep)` : '  ·  wading') : ''}`;
     }
   };
 

@@ -83,6 +83,8 @@ body {
 .fuel.firing { box-shadow: 0 0 10px rgba(255, 150, 60, 0.7); }
 .fuel.low .fuel-fill { background: #ff3b3b; }
 .fuel.low span { color: #fff; }
+.fuel.locked .fuel-fill { background: #6b7280; } /* empty: grey until fully recharged */
+.fuel.locked span { color: #fff; }
 
 .warning {
   position: absolute; top: 18%; left: 50%; transform: translateX(-50%);

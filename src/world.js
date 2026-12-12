@@ -41,8 +41,8 @@ export function moonCenterAt(t, out) {
 }
 
 /* ---------- Jump: instant on pressing Space, to a fixed height ---------- */
-export const JUMP_WALK_HEIGHT = 2; // metres
-export const JUMP_RUN_HEIGHT = 6; // metres, while running (Shift)
+export const JUMP_WALK_HEIGHT = 1; // metres
+export const JUMP_RUN_HEIGHT = 3; // metres, while running (Shift)
 
 /* ---------- Old charged-jump curve (no longer used for jumping; kept for reference) ---------- */
 export const JUMP_MIN = 3;
