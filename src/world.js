@@ -6,7 +6,7 @@ import * as THREE from 'three';
 /* ---------- Bodies ---------- */
 export const SEA = 0; // planet sea level, relative to its radius
 export const PLANET_RADIUS = 100;
-export const PLANET_GRAVITY = 14; // m/s² at the planet's surface
+export const PLANET_GRAVITY = 9.8; // m/s² at the planet's surface (like Earth)
 export const MOON_RADIUS = 30;
 // Same density as the planet, so surface gravity scales with radius: 14 × 30/100 = 4.2 m/s².
 export const MOON_GRAVITY = PLANET_GRAVITY * (MOON_RADIUS / PLANET_RADIUS);
@@ -41,8 +41,8 @@ export function moonCenterAt(t, out) {
 }
 
 /* ---------- Jump: instant on pressing Space, to a fixed height ---------- */
-export const JUMP_WALK_HEIGHT = 5; // metres
-export const JUMP_RUN_HEIGHT = 10; // metres, while running (Shift)
+export const JUMP_WALK_HEIGHT = 2; // metres
+export const JUMP_RUN_HEIGHT = 6; // metres, while running (Shift)
 
 /* ---------- Old charged-jump curve (no longer used for jumping; kept for reference) ---------- */
 export const JUMP_MIN = 3;
@@ -56,11 +56,11 @@ export const GRAVITY_BOOST_RATE = 2; // multiplier gained per second held: ×3 a
 /* ---------- Jetpack: hold F (or right mouse) to thrust ---------- */
 // Thrust is always perpendicular to gravity (along the ground), never up:
 // in your WASD direction, or the way you're facing if no direction is held.
-export const JET_THRUST = 5; // m/s² (gentle: about a third of what it was)
-export const LIFT_THRUST = 20; // m/s², straight up against gravity (E): enough to hover and land softly
+export const JET_THRUST = 2.5; // m/s², WASD in the air: along the ground
+export const LIFT_THRUST = 10; // m/s², Space in the air: straight up against gravity (just above surface gravity)
 export const SPACE_TIME_LIMIT = 20; // seconds you can stay beyond the atmosphere before going limp
 export const SPACE_RESPAWN_TIME = 60; // seconds beyond the atmosphere before you're respawned
-export const CRASH_SPEED = 40; // m/s: hitting the planet's ground faster than this shatters you
+export const CRASH_SPEED = 20; // m/s: hitting the planet's ground faster than this shatters you
 export const JET_FUEL_TIME = 10; // seconds of continuous burn on a full tank
 export const JET_REFILL_TIME = 6; // seconds to recharge an empty tank; recharges anytime the jet is off
 
