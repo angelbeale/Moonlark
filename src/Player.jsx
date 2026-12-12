@@ -4,7 +4,6 @@ import { Character, useCharacterRefs, animateCharacter } from './Bird.jsx';
 import { COLLIDERS } from './flora.js';
 import { SATELLITES, updateSatellites, satelliteContact } from './satellites.js';
 import * as THREE from 'three';
-import { ALT_MAX } from './altimeter.js';
 import Feathers, { emitImpact, emitCrash } from './Feathers.jsx';
 import Craters, { addCrater } from './Craters.jsx';
 import {
@@ -117,7 +116,7 @@ function crash(s, root, normal, vel) {
   root.visible = false;
 }
 
-export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, onLockChange }) {
+export default function Player({ hudRef, chargeRef, flashRef, warnRef, onLockChange }) {
   const { camera, gl } = useThree();
   const refs = useCharacterRefs();
   const keys = useRef({});
@@ -562,7 +561,6 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
 
     if (chargeRef.current) chargeRef.current.style.opacity = '0';
 
-    const firing = jetOn || liftOn;
     // Jetpack (F) fires the rear nozzles; the lift thruster (E) fires the downward ones.
     for (const f of [refs.flameL.current, refs.flameR.current]) {
       f.visible = jetOn;
@@ -572,22 +570,6 @@ export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, o
       f.visible = liftOn;
       if (liftOn) f.scale.set(1.2, 0.9 + Math.random() * 0.7, 1.2);
     }
-    // Altimeter: height above the planet's ground (or its sea), as a needle along the scale.
-    const el = altRef.current;
-    if (el) {
-      const pr = rel.copy(s.pos).sub(PLANET.center).length();
-      const alt = Math.max(0, pr - Math.max(groundRadius(PLANET, rel.divideScalar(pr)), PLANET.radius + SEA));
-      const shown = Math.round(alt);
-      if (el.dataset.alt !== String(shown)) {
-        el.dataset.alt = String(shown);
-        el.style.setProperty('--alt', Math.min(100, (alt / ALT_MAX) * 100).toFixed(2));
-        el.lastChild.firstChild.textContent = shown > ALT_MAX ? `${shown} m ▶` : `${shown} m`;
-        el.classList.toggle('beyond', shown > ALT_MAX);
-        el.classList.toggle('space', s.pos.length() > ATMOSPHERE_RADIUS);
-      }
-      el.classList.toggle('flapping', firing);
-    }
-
     // Animation: walk, skim, take off, flap, glide, land, swim, dive.
     const grounded = !!s.ground || !!s.onSatStand;
     animateCharacter(

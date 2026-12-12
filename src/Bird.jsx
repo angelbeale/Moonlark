@@ -78,8 +78,8 @@ function makeClip(take, name, { from, to, kind }) {
 }
 
 /* ---------- Glow-in-the-dark wingtips ---------- */
-// Feathers along each wing's trailing edge, from the long primaries at the tip in to the
-// secondaries by the body, glow a soft mint green: faint by day, gently lit at night. Each rides its feather bone, so it beats and folds
+// The last row of each wing, the feather ends along its edge from the tip in to the body, glows a
+// soft mint green: faint by day, gently lit at night. Each rides its feather bone, so it beats and folds
 // with the wing. Two crossed cards per feather, so it reads from any angle.
 const TIP_BONES = ['PF1', 'PF2', 'Pollex', 'Aula', 'SF3', 'SF2', 'SF1'];
 const TIP_GLOW = new THREE.Color('#5dffd0');
@@ -94,9 +94,12 @@ const tipMaterial = new THREE.MeshStandardMaterial({
 });
 function tipFeather(nub) {
   const dir = nub.position.clone();
-  const len = dir.length() * 1.1; // reaching a little past the wing's own feathers
-  const card = new THREE.PlaneGeometry(len * 0.17, len);
-  card.rotateZ(-Math.PI / 2).translate(len / 2, 0, 0); // along +x, from the bone outward
+  // Only the outer end of each feather glows, so together they make one row along the wing's edge.
+  const full = dir.length();
+  const from = full * 0.72;
+  const len = full * 1.1 - from; // reaching a little past the wing's own feathers
+  const card = new THREE.PlaneGeometry(len * 0.32, len);
+  card.rotateZ(-Math.PI / 2).translate(from + len / 2, 0, 0); // along +x, at the bone's far end
   const cross = card.clone().rotateX(Math.PI / 2);
   const g = new THREE.Group();
   g.add(new THREE.Mesh(card, tipMaterial), new THREE.Mesh(cross, tipMaterial));
