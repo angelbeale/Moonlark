@@ -70,21 +70,54 @@ body {
 .charge.gravity .charge-fill { background: linear-gradient(90deg, #8f6bff, #d36bff); box-shadow: 0 0 10px #a06bff; }
 .charge.gravity .charge-label { color: #d9c2ff; }
 
-/* Jetpack fuel gauge */
-.fuel {
-  position: absolute; right: 14px; bottom: 34px; width: 150px; height: 16px; pointer-events: none;
-  background: rgba(10, 18, 34, 0.7); border: 1px solid rgba(160, 200, 255, 0.35); border-radius: 5px; overflow: hidden;
+/* Altimeter: a scale across the top of the screen, ground (left) to high orbit (right) */
+.altimeter {
+  position: absolute; left: 4%; right: 4%; top: 14px; height: 46px; pointer-events: none;
+  font: 600 10px Consolas, monospace; letter-spacing: 0.5px; color: #cfe0ff; text-shadow: 0 1px 2px #000;
+  --alt: 0;
+  z-index: 1;
 }
-.fuel-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #ff9a3d, #ffd36b); transition: background 0.2s; }
-.fuel span {
-  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-  font: 600 10px Consolas, monospace; letter-spacing: 1px; color: #1a1d22;
+.altimeter::before { /* dark backdrop so the scale reads over bright sky */
+  content: ''; position: absolute; inset: -6px -16px -6px -16px; z-index: -1; border-radius: 8px;
+  background: linear-gradient(rgba(6, 12, 24, 0.6), rgba(6, 12, 24, 0.35));
 }
-.fuel.firing { box-shadow: 0 0 10px rgba(255, 150, 60, 0.7); }
-.fuel.low .fuel-fill { background: #ff3b3b; }
-.fuel.low span { color: #fff; }
-.fuel.locked .fuel-fill { background: #6b7280; } /* empty: grey until fully recharged */
-.fuel.locked span { color: #fff; }
+.alt-track {
+  position: absolute; left: 0; right: 0; top: 16px; height: 2px;
+  background: linear-gradient(90deg, rgba(150, 220, 140, 0.7), rgba(207, 224, 255, 0.55) 40%, rgba(120, 140, 255, 0.5));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+.alt-band {
+  position: absolute; top: 8px; height: 18px;
+  background: rgba(160, 200, 255, 0.1); border-left: 1px dashed rgba(160, 200, 255, 0.45); border-right: 1px dashed rgba(160, 200, 255, 0.45);
+}
+.alt-band span { position: absolute; left: 6px; top: -9px; font-size: 9px; color: rgba(190, 210, 240, 0.8); }
+.alt-tick { position: absolute; top: 13px; width: 1px; height: 8px; background: rgba(207, 224, 255, 0.55); }
+.alt-tick.major { top: 10px; height: 14px; background: rgba(230, 240, 255, 0.9); }
+.alt-tick span { position: absolute; top: 15px; left: 0; transform: translateX(-50%); }
+.alt-mark { position: absolute; top: 2px; width: 2px; height: 22px; transform: translateX(-1px); }
+.alt-mark span { position: absolute; top: -2px; left: 5px; font-size: 9px; white-space: nowrap; }
+.alt-mark.moon { background: rgba(220, 220, 230, 0.85); }
+.alt-mark.moon span { color: #e6e6ee; }
+.alt-mark.edge { background: rgba(255, 110, 90, 0.9); }
+.alt-mark.edge span { color: #ff9a85; }
+.alt-needle {
+  position: absolute; top: 4px; width: 3px; height: 26px; left: calc(var(--alt) * 1%); transform: translateX(-1.5px);
+  background: #ffd36b; border-radius: 2px; box-shadow: 0 0 6px rgba(255, 200, 90, 0.8);
+  transition: left 0.12s linear;
+}
+.alt-needle::before { /* pointer under the needle */
+  content: ''; position: absolute; left: 50%; top: 26px; transform: translateX(-50%);
+  border: 5px solid transparent; border-top: 6px solid #ffd36b; border-bottom: 0;
+}
+.alt-readout {
+  position: absolute; top: 32px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+  padding: 1px 6px; border-radius: 4px; font-size: 11px; color: #ffd36b;
+  background: rgba(10, 18, 34, 0.85); border: 1px solid rgba(255, 211, 107, 0.6);
+}
+.altimeter.flapping .alt-needle { box-shadow: 0 0 12px rgba(255, 200, 90, 1); }
+.altimeter.space .alt-needle { background: #ff6b5a; box-shadow: 0 0 10px rgba(255, 90, 70, 0.9); }
+.altimeter.space .alt-needle::before { border-top-color: #ff6b5a; }
+.altimeter.space .alt-readout { color: #ff8a7a; border-color: rgba(255, 110, 90, 0.7); }
 
 .warning {
   position: absolute; top: 18%; left: 50%; transform: translateX(-50%);

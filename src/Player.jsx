@@ -1,12 +1,13 @@
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { Character, useCharacterRefs, animateCharacter, gaitRate } from './Character.jsx';
+import { Character, useCharacterRefs, animateCharacter } from './Bird.jsx';
 import { COLLIDERS } from './flora.js';
 import { SATELLITES, updateSatellites, satelliteContact } from './satellites.js';
 import * as THREE from 'three';
+import { ALT_MAX } from './altimeter.js';
 import {
-  BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_WALK_HEIGHT, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, JET_FUEL_TIME, JET_REFILL_TIME, gravityAt, groundRadius, startDirection,
-  WALK_SPEED, WATER_SPEED, START_SPEED, MAX_SPEED, RUN_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
+  BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_WALK_HEIGHT, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
+  WATER_SPEED, START_SPEED, RUN_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
 
@@ -34,6 +35,11 @@ const RESPAWN_DELAY = 6; // seconds after shattering
 const FAST_FALL_SPEED = 30; // m/s toward the planet: double-speed red pulse
 const LIMP_PULL = 4; // gravity multiplier while passed out beyond the atmosphere
 const LIMP_BRAKE = 0.6; // per second: outward speed lost while passed out
+const BIRD_WALK_SPEED = 2.6; // a waddle; faster than this (Shift) the bird skims along on its wings
+const FLOAT_DEPTH = 0.5; // water deeper than this, you float on it
+const PLUNGE_SPEED = 9; // hit deep water faster than this from the air and you go under
+const SWIM_DOWN = 7; // m/s² of paddling down while diving (C)
+const BUOYANCY = 2.2; // upward push under water, in multiples of gravity (when not diving)
 
 /** Project v onto the plane perpendicular to up and normalize, with a fallback if degenerate. */
 function tangentize(v, up) {
@@ -59,12 +65,10 @@ function spawnState() {
     onSatStand: null, // satellite you're standing on (touching it from above)
     launchBody: null, // body the current jump left from
     escaped: false, // currently above that body's escape velocity
-    fuel: 1, // jetpack fuel, 0..1
-    fuelLocked: false, // ran dry: thrusters stay off until the tank is full again
-    walk: 0,
     hudT: 0,
     spaceTime: 0, // seconds spent beyond the atmosphere on this trip
     limp: 0, // seconds limp (0 = conscious)
+    under: false, // below the surface of deep water (diving, or bobbing back up)
     broken: 0, // seconds since shattering (0 = in one piece)
   };
 }
@@ -133,7 +137,7 @@ function clearDebris(group) {
   while (group.children.length) group.remove(group.children[0]);
 }
 
-export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, onLockChange }) {
+export default function Player({ hudRef, chargeRef, flashRef, altRef, warnRef, onLockChange }) {
   const { camera, gl } = useThree();
   const debrisRef = useRef();
   const refs = useCharacterRefs();
@@ -261,6 +265,15 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
     const planetDir = rel.copy(s.pos).normalize();
     const waterDepth = SEA - PLANET.height(planetDir); // > 0 where the ground is under water
     const inWater = s.ground === PLANET && waterDepth > 0.2;
+    // Deep water: you float on the surface. Hold C to dive; let go and you bob back up.
+    const seaR = PLANET.radius + SEA;
+    const diveKey = !!(k.KeyC || k.ControlLeft || k.ControlRight);
+    if (s.under && waterDepth <= FLOAT_DEPTH) s.under = false; // paddled into the shallows
+    if (!s.under && diveKey && s.ground === PLANET && waterDepth > FLOAT_DEPTH) {
+      s.under = true;
+      s.ground = null;
+      s.vel.addScaledVector(up, -3);
+    }
     // On a surface (ground or the top of a satellite): walk, run, jump.
     // In the air: WASD fire the thrusters along the ground, Space fires the lift thrusters.
     const standing = !!s.ground || !!s.onSatStand;
@@ -279,7 +292,7 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
     vTan.copy(s.vel).addScaledVector(up, -vUp);
     let sp = vTan.length();
     const running = !!(k.ShiftLeft || k.ShiftRight);
-    const maxSpeed = inWater ? (running ? RUN_SPEED * WATER_SPEED : WATER_WALK_SPEED) : running ? RUN_SPEED : MAX_SPEED;
+    const maxSpeed = inWater ? (running ? RUN_SPEED * WATER_SPEED : WATER_WALK_SPEED) : running ? RUN_SPEED : BIRD_WALK_SPEED;
 
     if (standing) {
       if (hasInput) {
@@ -322,31 +335,22 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
       s.launchBody = from;
     }
 
-    // Thrusters, only in the air. WASD: along the ground (perpendicular to gravity), in that direction.
-    // Space (a new press, not the one that jumped): straight up against gravity. Both burn fuel,
-    // which recharges whenever neither is firing.
+    // Flapping, only in the air, as long as you like. WASD: along the ground (perpendicular to
+    // gravity), in that direction. Space (a new press, not the one that jumped): straight up.
     const airborne = !standing && !jumped;
-    // Run the tank dry and the thrusters are out until it has fully recharged.
-    if (s.fuel <= 0) s.fuelLocked = true;
-    else if (s.fuel >= 1) s.fuelLocked = false;
-    // Thrusters don't fire with your head under water.
+    // No flying with your head under water.
     const headUnder = rel.copy(s.pos).addScaledVector(up, HEAD_HEIGHT).length() < PLANET.radius + SEA;
-    const jetOn = airborne && hasInput && !s.fuelLocked && !headUnder;
-    const liftOn = airborne && !!k.Space && !s.jumpHold && !s.fuelLocked && !headUnder;
+    const jetOn = airborne && hasInput && !headUnder;
+    const liftOn = airborne && !!k.Space && !s.jumpHold && !headUnder;
     const thrust = tmp.thrust.set(0, 0, 0);
     if (jetOn) {
-      s.fuel = Math.max(0, s.fuel - dt / JET_FUEL_TIME);
       thrust.copy(hasInput ? wish : s.face);
       if (gMag > 1e-4) thrust.addScaledVector(g, -thrust.dot(g) / (gMag * gMag)); // remove any part along gravity
       if (thrust.lengthSq() > 1e-8) thrust.normalize().multiplyScalar(JET_THRUST);
     }
     if (liftOn) {
-      s.fuel = Math.max(0, s.fuel - dt / JET_FUEL_TIME); // both sets firing: fuel drains twice as fast
       if (gMag > 1e-4) thrust.addScaledVector(g, -LIFT_THRUST / gMag);
       else thrust.addScaledVector(up, LIFT_THRUST);
-    }
-    if (!jetOn && !liftOn) {
-      s.fuel = Math.min(1, s.fuel + dt / JET_REFILL_TIME); // recharges over time, anywhere
     }
 
     s.vel.copy(vTan).addScaledVector(up, vUp).addScaledVector(g, dt * gMult).addScaledVector(thrust, dt);
@@ -356,7 +360,15 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
       const away = s.vel.dot(rel);
       if (away > 0) s.vel.addScaledVector(rel, -away * (1 - Math.exp(-LIMP_BRAKE * dt)));
     }
+    if (s.under) {
+      // Under water: paddle along with WASD, hold C to go deeper, otherwise float back up.
+      s.vel.addScaledVector(up, (diveKey ? -SWIM_DOWN : gMag * gMult * BUOYANCY) * dt);
+      s.vel.multiplyScalar(Math.exp(-1.6 * dt)); // water drag
+      if (hasInput && !standing) s.vel.addScaledVector(wish, 6 * dt);
+    }
     s.pos.addScaledVector(s.vel, dt);
+    // Back at the surface: afloat again.
+    if (s.under && !diveKey && rel.copy(s.pos).sub(PLANET.center).length() >= seaR - 0.05) s.under = false;
 
     // Ground collision against every body, using the same height functions as their meshes.
     const prevGround = s.ground;
@@ -365,7 +377,15 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
       rel.copy(s.pos).sub(b.center);
       const r = rel.length();
       rel.divideScalar(r);
-      const gr = groundRadius(b, rel);
+      let gr = groundRadius(b, rel);
+      if (b === PLANET && !s.under) {
+        const depth = SEA - PLANET.height(rel);
+        if (depth > FLOAT_DEPTH) {
+          // Into deep water from a height, fast: you plunge under. Otherwise you land on it and float.
+          if (prevGround !== PLANET && r < seaR && -s.vel.dot(rel) > PLUNGE_SPEED && depth > 2) s.under = true;
+          else gr = Math.max(gr, seaR);
+        }
+      }
       // While walking, follow the ground down slopes instead of skipping off every bump.
       const stick = !jumped && prevGround === b && s.vel.dot(rel) <= 0 && r - gr < 0.6;
       if (r <= gr || stick) {
@@ -530,31 +550,38 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
       f.visible = liftOn;
       if (liftOn) f.scale.set(1.2, 0.9 + Math.random() * 0.7, 1.2);
     }
-    if (fuelRef.current) {
-      fuelRef.current.firstChild.style.width = `${s.fuel * 100}%`;
-      fuelRef.current.classList.toggle('low', s.fuel < 0.2 && !s.fuelLocked);
-      fuelRef.current.classList.toggle('locked', s.fuelLocked);
-      const label = s.fuelLocked ? 'RECHARGING' : 'THRUSTERS';
-      if (fuelRef.current.lastChild.textContent !== label) fuelRef.current.lastChild.textContent = label;
-      fuelRef.current.classList.toggle('firing', firing);
+    // Altimeter: height above the planet's ground (or its sea), as a needle along the scale.
+    const el = altRef.current;
+    if (el) {
+      const pr = rel.copy(s.pos).sub(PLANET.center).length();
+      const alt = Math.max(0, pr - Math.max(groundRadius(PLANET, rel.divideScalar(pr)), PLANET.radius + SEA));
+      const shown = Math.round(alt);
+      if (el.dataset.alt !== String(shown)) {
+        el.dataset.alt = String(shown);
+        el.style.setProperty('--alt', Math.min(100, (alt / ALT_MAX) * 100).toFixed(2));
+        el.lastChild.firstChild.textContent = shown > ALT_MAX ? `${shown} m ▶` : `${shown} m`;
+        el.classList.toggle('beyond', shown > ALT_MAX);
+        el.classList.toggle('space', s.pos.length() > ATMOSPHERE_RADIUS);
+      }
+      el.classList.toggle('flapping', firing);
     }
 
-    // Articulated animation: walk cycle, crouch while charging, leap / fall / jet poses.
-    s.walk += gaitRate(hSpeed) * dt; // stride cycle, at a pace that keeps the feet from sliding
+    // Animation: walk, skim, take off, flap, glide, land, swim, dive.
+    const grounded = !!s.ground || !!s.onSatStand;
     animateCharacter(
       refs,
       {
-        grounded: standing,
+        grounded,
+        floating: s.ground === PLANET && !s.under && SEA - PLANET.height(rel.copy(s.pos).sub(PLANET.center).normalize()) > FLOAT_DEPTH,
+        under: s.under,
         speed: hSpeed,
-        walk: s.walk,
-        crouch: 0,
+        vUp: s.vel.dot(up),
         jetting: jetOn,
+        lifting: liftOn,
         limp: s.limp,
         rising: s.vel.dot(up) > 1,
-        shake: 0,
       },
       dt,
-      WALK_SPEED,
     );
 
     // Third-person camera: pulls back with altitude so the world stays in view.
@@ -609,7 +636,7 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
       hudRef.current.textContent =
         `${s.ground ? `on the ${s.ground.name}` : s.onSatStand ? 'on a satellite' : `near the ${near.body.name}`}  ·  ` +
         `altitude ${Math.max(0, near.alt).toFixed(1)} m  ·  speed ${s.vel.length().toFixed(1)} m/s  ·  ` +
-        `gravity ${(gMag * gMult).toFixed(2)} m/s²${gMult > 1.01 ? ` (×${gMult.toFixed(1)})` : ''}${spaceMult > 1.01 ? '  ·  in space' : ''}${inWater ? (waterDepth > HEAD_HEIGHT ? `  ·  underwater (${waterDepth.toFixed(1)} m deep)` : '  ·  wading') : ''}`;
+        `gravity ${(gMag * gMult).toFixed(2)} m/s²${gMult > 1.01 ? ` (×${gMult.toFixed(1)})` : ''}${spaceMult > 1.01 ? '  ·  in space' : ''}${s.under ? `  ·  diving (${waterDepth.toFixed(1)} m deep)` : inWater ? (waterDepth > FLOAT_DEPTH ? `  ·  swimming (${waterDepth.toFixed(1)} m deep)` : '  ·  wading') : ''}`;
     }
   };
 

@@ -27,6 +27,7 @@ const NIGHT_SKY_LIGHT = new THREE.Color('#2a3d6b'); // moonlit blue
 const SUN_NOON = new THREE.Color('#fff4e2');
 const SUN_GOLDEN = new THREE.Color('#ff9548');
 const WHITE = new THREE.Color('#ffffff');
+const MOON_SKY_LIGHT = new THREE.Color('#8ea4d6'); // ambient under a bright moon
 const GROUND_BOUNCE = new THREE.Color('#8a9478');
 const UNDERWATER = new THREE.Color('#0f4a6b');
 
@@ -240,7 +241,7 @@ export default function Sky() {
   const moonLight = useRef();
   const skyMaterial = useMemo(makeSkyMaterial, []);
   const fog = useMemo(() => new THREE.FogExp2('#a9c8e8', 0.003), []);
-  const tmp = useMemo(() => ({ up: new THREE.Vector3(), haze: new THREE.Color() }), []);
+  const tmp = useMemo(() => ({ up: new THREE.Vector3(), haze: new THREE.Color(), moonDir: new THREE.Vector3() }), []);
 
   useFrame(({ camera }) => {
     scene.fog = fog;
@@ -284,13 +285,22 @@ export default function Sky() {
     const sunUp = smoothstep(-0.12, 0.25, sunH);
     sunLight.current.color.copy(SUN_NOON).lerp(SUN_GOLDEN, sunset * 0.85);
     sunLight.current.intensity = THREE.MathUtils.lerp(2.6, 2.6 * (0.35 + 0.65 * sunUp), density);
-    // Faint cool moonlight from wherever the moon is.
-    moonLight.current.position.copy(MOON.center).normalize().multiplyScalar(200);
-    moonLight.current.intensity = 0.16 * (1 - day) * density;
+    // Moonlight at night: cool light from wherever the moon is, stronger the fuller it is (lit
+    // side toward the planet when it's opposite the sun) and the higher it stands in the sky.
+    const { moonDir } = tmp;
+    moonDir.copy(MOON.center).sub(camera.position).normalize();
+    const phase = 0.5 * (1 - MOON.center.clone().normalize().dot(SUN_DIR)); // 0 new … 1 full
+    const moonUp = smoothstep(-0.15, 0.3, up.dot(moonDir));
+    const moonGlow = (1 - day) * (0.3 + 0.7 * phase) * moonUp; // 0 … 1
+    moonLight.current.position.copy(moonDir).multiplyScalar(200);
+    // Always on (the planet's shadow keeps it off whatever the moon can't see); the sun drowns it by day.
+    moonLight.current.intensity = 0.6 * (0.3 + 0.7 * phase);
 
-    // Ambient light from the sky: bright by day, very dark at night (unlit ground stays dark).
-    hemi.current.intensity = THREE.MathUtils.lerp(0.06, 0.03 + 0.55 * day, density);
-    hemi.current.color.copy(NIGHT_SKY_LIGHT).lerp(haze, day).lerp(WHITE, 0.3 * day);
+    // Ambient light from the sky: bright by day; at night a dim blue starlight, lifted to a soft
+    // moonlit glow when the moon is up, so the night side is dark but readable.
+    const night = 1 - day;
+    hemi.current.intensity = THREE.MathUtils.lerp(0.06, 0.03 + 0.55 * day, density) + night * (0.03 + 0.1 * moonGlow); // (the night side's own moonlit glow is in planetShadow.js)
+    hemi.current.color.copy(NIGHT_SKY_LIGHT).lerp(MOON_SKY_LIGHT, moonGlow).lerp(haze, day).lerp(WHITE, 0.3 * day);
     // Point the sky light along the local up where the camera is (the planet is round),
     // with light bouncing up from the ground below.
     hemi.current.position.copy(up);

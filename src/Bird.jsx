@@ -1,0 +1,269 @@
+// The player as a cormorant: a rigged, skinned model with motion-captured style animations
+// (walk, takeoff, flapping, gliding, banking, landing, swimming, diving, idles), all baked into one
+// long take in the source file and cut into clips here. The clips play in place (the game's physics
+// moves the bird), crossfade into one another, and are chosen from what the bird is doing:
+// waddling or skimming low on flapping wings, taking off, flapping or gliding, banking into turns,
+// landing, floating and paddling, diving and surfacing.
+// Same interface as the old Character: <Character refs/>, useCharacterRefs(), animateCharacter().
+import { Suspense, useEffect, useRef } from 'react';
+import { useGLTF } from '@react-three/drei';
+import * as THREE from 'three';
+
+const MODEL_URL = `${import.meta.env.BASE_URL}models/cormorant.glb`;
+const SCALE = 3; // the model is life size (0.46 m tall); the player is a big bird, about 1.4 m tall
+const FPS = 30;
+
+/* ---------- Clips ---------- */
+// Frame ranges (first, last) in the source take, found by stepping through it.
+// kind: ground | air | water (looping, played in place at that height), or a one-shot.
+const CLIPS = {
+  idle: { from: 1, to: 452, kind: 'ground', loop: true },
+  idle2: { from: 453, to: 902, kind: 'ground' }, // drying the wings, preening
+  walk: { from: 903, to: 938, kind: 'ground', loop: true },
+  takeoff: { from: 939, to: 1019, kind: 'rise' },
+  flap: { from: 1020, to: 1030, kind: 'air', loop: true },
+  glide: { from: 1031, to: 1113, kind: 'air', loop: true },
+  landing: { from: 1216, to: 1243, kind: 'land' }, // the last moments: flare, feet down, wings folding
+  swim: { from: 1245, to: 1276, kind: 'water', loop: true },
+  float: { from: 1277, to: 1532, kind: 'water', loop: true },
+  dip: { from: 1533, to: 1736, kind: 'water' }, // head under to look about
+  dive: { from: 1737, to: 1808, kind: 'dive' },
+  emerge: { from: 1809, to: 1876, kind: 'dive' },
+  swimRight: { from: 1877, to: 1909, kind: 'water', loop: true },
+  swimLeft: { from: 1910, to: 1942, kind: 'water', loop: true },
+  flyRight: { from: 1943, to: 1961, kind: 'air', loop: true },
+  flyLeft: { from: 1962, to: 1980, kind: 'air', loop: true },
+  turnRight: { from: 1981, to: 2015, kind: 'ground', loop: true },
+  turnLeft: { from: 2016, to: 2048, kind: 'ground', loop: true },
+};
+// The root bone carries the travel. In its frame +y is forward, x sideways and −z up (cm).
+const ROOT = 'cormorant_Pelvis_bone.position';
+const REST_X = 0;
+const REST_Y = 1.105;
+const STAND_Z = -15.88; // standing on the ground
+const FLOAT_Z = 2.78; // afloat, the waterline at the model's origin
+const WALK_SPEED = 0.26 * SCALE; // m/s the walk cycle covers at normal rate
+const SWIM_SPEED = 0.66 * SCALE;
+
+/** Cut one clip out of the take and pin it in place, at the height its kind is played at. */
+function makeClip(take, name, { from, to, kind }) {
+  const clip = THREE.AnimationUtils.subclip(take, name, from - 1, to, FPS);
+  const track = clip.tracks.find((t) => t.name === ROOT);
+  if (track) {
+    const v = track.values;
+    const n = track.times.length;
+    const zs = Array.from({ length: n }, (_, i) => v[i * 3 + 2]);
+    const z0 = zs[0];
+    const z1 = zs[n - 1];
+    const median = [...zs].sort((a, b) => a - b)[n >> 1];
+    for (let i = 0; i < n; i++) {
+      let z = zs[i];
+      if (kind === 'air') z += STAND_Z - median;
+      else if (kind === 'water') z += FLOAT_Z - median;
+      else if (kind !== 'ground') {
+        // One-shots: take out the climb or drop (the physics does that), keep the rest of the motion.
+        const base = kind === 'dive' ? FLOAT_Z : STAND_Z;
+        z += base - (z0 + ((z1 - z0) * i) / Math.max(1, n - 1));
+      }
+      v[i * 3] = REST_X;
+      v[i * 3 + 1] = REST_Y;
+      v[i * 3 + 2] = z;
+    }
+  }
+  return clip;
+}
+
+/* ---------- Component ---------- */
+/** Create the refs object the Character and animateCharacter() share. */
+export function useCharacterRefs() {
+  const names = ['root', 'body', 'bird', 'flameL', 'flameR', 'liftL', 'liftR'];
+  const refs = {};
+  // eslint-disable-next-line react-hooks/rules-of-hooks -- fixed list, same order every render
+  for (const n of names) refs[n] = useRef();
+  return refs;
+}
+
+function Model({ refs }) {
+  const { scene, animations } = useGLTF(MODEL_URL);
+  useEffect(() => {
+    scene.traverse((o) => {
+      if (!o.isMesh) return;
+      o.frustumCulled = false; // the skinned pose reaches well outside the rest pose's bounds
+      if (/Wings/.test(o.material.name)) {
+        o.material.alphaTest = 0.5; // feather tips are cut out of the texture
+        o.material.side = THREE.DoubleSide;
+      }
+    });
+    const mixer = new THREE.AnimationMixer(scene);
+    const actions = {};
+    for (const [name, def] of Object.entries(CLIPS)) {
+      const a = mixer.clipAction(makeClip(animations[0], name, def));
+      a.setLoop(def.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+      a.clampWhenFinished = true;
+      actions[name] = a;
+    }
+    actions.idle.play();
+    refs.bird.current = { mixer, actions, current: 'idle' };
+    return () => {
+      mixer.stopAllAction();
+      refs.bird.current = null;
+    };
+  }, [scene, animations, refs.bird]);
+  return <primitive object={scene} />;
+}
+
+export function Character({ refs }) {
+  return (
+    <group ref={refs.root}>
+      <group ref={refs.body} scale={SCALE}>
+        <Suspense fallback={null}>
+          <Model refs={refs} />
+        </Suspense>
+      </group>
+      {/* A bird has no thrusters: the player still toggles these, so they exist, empty. */}
+      <group ref={refs.flameL} visible={false} />
+      <group ref={refs.flameR} visible={false} />
+      <group ref={refs.liftL} visible={false} />
+      <group ref={refs.liftR} visible={false} />
+    </group>
+  );
+}
+
+useGLTF.preload(MODEL_URL);
+
+/* ---------- Animation ---------- */
+const mem = {
+  wasGround: true, wasUnder: false, air: 0, still: 0,
+  shot: null, turn: 0, roll: 0, pitch: 0, lift: 0,
+  fwd: new THREE.Vector3(), hasFwd: false,
+};
+const tmp = { v: new THREE.Vector3(), q: new THREE.Quaternion() };
+const clamp = THREE.MathUtils.clamp;
+const SHOT_RATE = { takeoff: 1.5, landing: 1, dive: 1.3, emerge: 1.1, idle2: 1, dip: 1 };
+
+function play(b, name, rate, fade) {
+  const a = b.actions[name];
+  a.setEffectiveTimeScale(rate);
+  if (b.current === name) return;
+  const prev = b.actions[b.current];
+  a.reset().play();
+  prev.crossFadeTo(a, fade, false);
+  b.current = name;
+}
+
+/**
+ * Pick and blend the bird's animation for this frame.
+ * state: { grounded, floating (on the water), under (below the surface), speed (along the ground),
+ *          vUp (up the local vertical), lifting (Space held in the air: flapping), rising, limp }
+ */
+export function animateCharacter(refs, state, dt) {
+  if (!(dt > 0)) return;
+  // How fast the facing turns (rad/s, + toward the model's +x), from the frame-to-frame change.
+  const root = refs.root.current;
+  const fwd = tmp.v.set(0, 0, 1).applyQuaternion(root.quaternion);
+  let turn = 0;
+  if (mem.hasFwd) turn = -mem.fwd.clone().applyQuaternion(tmp.q.copy(root.quaternion).invert()).x / dt;
+  mem.fwd.copy(fwd);
+  mem.hasFwd = true;
+  mem.turn += (clamp(turn, -6, 6) - mem.turn) * (1 - Math.exp(-8 * dt));
+
+  const b = refs.bird.current;
+  if (!b) return; // still loading
+
+  const { grounded, floating, under, speed } = state;
+  const limp = state.limp > 0;
+  const onLand = grounded && !floating && !under;
+
+  // One-shots, started by what just happened.
+  if (!limp) {
+    if (grounded && !mem.wasGround && mem.air > 0.6 && onLand && speed < 4) mem.shot = 'landing';
+    if (!grounded && mem.wasGround && state.rising && !under) mem.shot = 'takeoff';
+    if (under && !mem.wasUnder) mem.shot = 'dive';
+    if (!under && mem.wasUnder && floating) mem.shot = 'emerge';
+  }
+  mem.air = grounded ? 0 : mem.air + dt;
+  mem.wasGround = grounded;
+  mem.wasUnder = under;
+  const turning = Math.abs(mem.turn) > 0.7;
+  const side = mem.turn > 0 ? 'Right' : 'Left'; // the "right" clips lean and travel toward +x
+
+  // What the bird would be doing on its own.
+  let want;
+  let rate = 1;
+  let fade = 0.25;
+  const restless = speed < 0.3 && (onLand || floating) && !limp;
+  mem.still = restless ? mem.still + dt : 0;
+  if (limp) {
+    want = 'glide';
+    rate = 0.12;
+  } else if (under) {
+    want = speed > 0.5 ? 'swim' : 'float';
+    rate = clamp(speed / SWIM_SPEED, 0.7, 2.2);
+  } else if (floating) {
+    if (speed > 0.4) {
+      want = turning ? `swim${side}` : 'swim';
+      rate = clamp(speed / SWIM_SPEED, 0.6, 2.6);
+    } else {
+      want = 'float';
+      if (mem.still > 12 && !mem.shot) { mem.shot = 'dip'; mem.still = 0; }
+    }
+  } else if (grounded) {
+    if (speed < 0.3) {
+      want = Math.abs(mem.turn) > 1.2 ? `turn${side}` : 'idle';
+      if (mem.still > 15 && !mem.shot) { mem.shot = 'idle2'; mem.still = 0; }
+    } else if (speed < 3.2) {
+      want = turning ? `turn${side}` : 'walk';
+      rate = clamp(speed / WALK_SPEED, 0.6, 3.4);
+    } else {
+      want = 'flap'; // too fast to waddle: skimming along on its wings
+      rate = 0.9 + speed / 40;
+    }
+  } else if (state.lifting) {
+    // Space held: beating the wings (banking with them when turning).
+    want = turning ? `fly${side}` : 'flap';
+    rate = 1.1;
+    fade = 0.3;
+  } else {
+    // Otherwise gliding, WASD or not: the turns show as a bank.
+    want = 'glide';
+    fade = 0.45;
+  }
+
+  // A one-shot runs to its end unless the situation it belongs to is over.
+  if (mem.shot) {
+    const a = b.actions[mem.shot];
+    const still = {
+      takeoff: !grounded && state.vUp > -2,
+      landing: onLand && speed < 3.2,
+      dive: under,
+      emerge: floating,
+      idle2: onLand && speed < 0.3,
+      dip: floating && speed < 0.4,
+    }[mem.shot];
+    const finished = b.current === mem.shot && a.time >= a.getClip().duration - 0.04;
+    if (still && !finished) {
+      want = mem.shot;
+      rate = SHOT_RATE[mem.shot];
+      fade = 0.2;
+    } else {
+      mem.shot = null;
+    }
+  }
+
+  play(b, want, rate, fade);
+  b.mixer.update(dt);
+
+  // Skimming the ground on its wings: up off its feet so the downstroke clears the ground.
+  const k = 1 - Math.exp(-6 * dt);
+  mem.lift += ((onLand && want === 'flap' ? 0.9 : 0) - mem.lift) * k;
+  // Bank into turns (hard in the air, a little on the ground or water) and pitch with the climb.
+  const g = 9;
+  const bank = -Math.atan((speed * mem.turn) / g);
+  const rollGoal = limp ? 0 : grounded ? clamp(bank * 0.25, -0.15, 0.15) : clamp(bank, -0.8, 0.8);
+  const pitchGoal = grounded || limp ? 0 : clamp(-Math.atan2(state.vUp, Math.max(speed, 4)) * 0.8, -0.7, 0.7);
+  mem.roll += (rollGoal - mem.roll) * k;
+  mem.pitch += (pitchGoal - mem.pitch) * k;
+  const body = refs.body.current;
+  body.position.y = mem.lift;
+  body.rotation.set(mem.pitch, 0, mem.roll);
+}

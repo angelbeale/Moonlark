@@ -43,8 +43,20 @@ float cnpSun = mix( 1.0, 0.08 + 0.92 * canopyFlecks( vPlanetWorld ), cnpCover );
     'getDirectionalLightInfo( directionalLight, directLight );',
     'getDirectionalLightInfo( directionalLight, directLight );\n\t\tdirectLight.color *= planetShadow( directionalLight.direction ) * cnpSun;',
   );
+// Moonlit night: wherever the sun has set, a soft cool ambient glow, brighter the fuller the moon,
+// so the night side is dark but readable from anywhere (on it, beside it, or out in space).
+// Directional light 0 is the sun and 1 the moon (see Sky.jsx).
 THREE.ShaderChunk.lights_fragment_end =
-  `#if defined( RE_IndirectDiffuse )
+  `#if defined( RE_IndirectDiffuse ) && NUM_DIR_LIGHTS > 1
+{
+  vec3 sunW = normalize( ( vec4( directionalLights[ 0 ].direction, 0.0 ) * viewMatrix ).xyz );
+  vec3 moonW = normalize( ( vec4( directionalLights[ 1 ].direction, 0.0 ) * viewMatrix ).xyz );
+  float dark = 1.0 - smoothstep( -0.25, 0.15, dot( normalize( vPlanetWorld ), sunW ) );
+  float phase = 0.5 * ( 1.0 - dot( moonW, sunW ) ); // 0 new moon … 1 full
+  irradiance += vec3( 0.42, 0.52, 0.8 ) * ( 0.55 + 0.6 * phase ) * dark;
+}
+#endif
+#if defined( RE_IndirectDiffuse )
   irradiance *= mix( 1.0, 0.42, cnpCover );
 #endif
 ` + THREE.ShaderChunk.lights_fragment_end;
