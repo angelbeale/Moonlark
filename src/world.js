@@ -1,0 +1,195 @@
+// Shared world data: celestial bodies, terrain height functions, gravity and movement constants.
+// Each body's terrain mesh, the player's ground collision and prop placement all use the
+// same height function, so what you see is exactly what you walk on.
+import * as THREE from 'three';
+
+/* ---------- Bodies ---------- */
+export const SEA = 0; // planet sea level, relative to its radius
+export const PLANET_RADIUS = 100;
+export const PLANET_GRAVITY = 14; // m/s² at the planet's surface
+export const MOON_RADIUS = 30;
+// Same density as the planet, so surface gravity scales with radius: 14 × 30/100 = 4.2 m/s².
+export const MOON_GRAVITY = PLANET_GRAVITY * (MOON_RADIUS / PLANET_RADIUS);
+export const MOON_DISTANCE = 280; // center to center
+export const MOON_DIR = new THREE.Vector3(0.35, 0.8, 0.45).normalize();
+export const SUN_DIR = new THREE.Vector3(120, 80, 90).normalize(); // direction toward the sun
+
+/* ---------- Charged jump: hold Space to build up, release to launch (no cap) ---------- */
+export const JUMP_MIN = 3;
+export const JUMP_LINEAR = 6;
+export const JUMP_ACCEL = 1.5;
+export const jumpSpeed = (t) => JUMP_MIN + JUMP_LINEAR * t + JUMP_ACCEL * t * t;
+
+/* ---------- Gravity boost: once past escape velocity, Space increases gravity while held ---------- */
+export const GRAVITY_BOOST_RATE = 2; // multiplier gained per second held: ×3 after 1 s, ×5 after 2 s
+
+/* ---------- Jetpack: hold F (or right mouse) to thrust ---------- */
+// Thrust is always perpendicular to gravity (along the ground), never up:
+// in your WASD direction, or the way you're facing if no direction is held.
+export const JET_THRUST = 5; // m/s² (gentle: about a third of what it was)
+export const JET_FUEL_TIME = 10; // seconds of continuous burn on a full tank
+export const JET_REFILL_TIME = 6; // seconds to recharge an empty tank; recharges anytime the jet is off
+
+/* ---------- Ground movement: speed builds the longer you hold a direction ---------- */
+export const START_SPEED = 4;
+export const MAX_SPEED = 28;
+export const GROUND_ACCEL = 6; // Shift doubles it
+export const GROUND_FRICTION = 16;
+export const BRAKE = 30;
+export const TURN_RATE = 6;
+export const WATER_SPEED = 0.75; // top speed multiplier while in the water (25% slower)
+export const WALK_SPEED = 7; // reference speed for the walk animation
+
+/* ---------- Air: momentum carries over; drag from the planet's atmosphere only ---------- */
+export const AIR_ACCEL = 3;
+export const AIR_DRAG = 0.15;
+export const ATMOSPHERE_HEIGHT = 600; // drag fades by ~1/3 every 600 m up (10× the original 60 m)
+export const ATMOSPHERE_THICKNESS = 220; // visible glow shell above the surface (10× the original 22 m)
+
+/* ---------- Space: beyond the atmosphere, gravity on the player is tripled ---------- */
+export const SPACE_GRAVITY_MULT = 3;
+export const ATMOSPHERE_RADIUS = PLANET_RADIUS + ATMOSPHERE_THICKNESS; // 320 m from the planet's center
+const SPACE_BLEND = 20; // m: ramp from ×1 to ×3 over this distance so the change isn't a jolt
+
+/** Gravity multiplier at distance r from the planet's center (1 inside the atmosphere, 3 in space). */
+export function spaceGravityFactor(r) {
+  const t = Math.min(1, Math.max(0, (r - ATMOSPHERE_RADIUS) / SPACE_BLEND));
+  return 1 + (SPACE_GRAVITY_MULT - 1) * t;
+}
+
+/* ---------- Helpers ---------- */
+export function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export const randomUnit = (r) => {
+  const z = r() * 2 - 1;
+  const t = r() * Math.PI * 2;
+  const s = Math.sqrt(1 - z * z);
+  return new THREE.Vector3(s * Math.cos(t), s * Math.sin(t), z);
+};
+
+function makeWaves(seed, count, f0, df, a0) {
+  const r = rng(seed);
+  return Array.from({ length: count }, (_, i) => {
+    const k = randomUnit(r).multiplyScalar(f0 + i * df);
+    return { kx: k.x, ky: k.y, kz: k.z, a: a0 / (1 + i * 0.55), p: r() * Math.PI * 2 };
+  });
+}
+
+const sumWaves = (waves, d) => {
+  let h = 0;
+  for (const w of waves) h += w.a * Math.sin(d.x * w.kx + d.y * w.ky + d.z * w.kz + w.p);
+  return h;
+};
+
+/* ---------- Terrain height functions (input: unit direction from the body's center) ---------- */
+const PLANET_WAVES = makeWaves(42, 18, 3, 1.1, 4.8);
+const planetHeight = (d) => 2.9 + sumWaves(PLANET_WAVES, d);
+
+const MOON_WAVES = makeWaves(77, 8, 2, 1.4, 0.7);
+const CRATERS = (() => {
+  const r = rng(5);
+  return Array.from({ length: 45 }, () => ({
+    dir: randomUnit(r),
+    size: 0.07 + r() ** 2 * 0.33, // angular radius
+    depth: 0.6 + r() * 1.8,
+  }));
+})();
+function moonHeight(d) {
+  let h = sumWaves(MOON_WAVES, d);
+  for (const c of CRATERS) {
+    const x = Math.acos(Math.min(1, Math.max(-1, d.dot(c.dir)))) / c.size; // 0 = center, 1 = rim
+    if (x < 1) h += c.depth * (x * x - 1); // bowl
+    if (x < 1.7) h += c.depth * 0.35 * Math.exp(-(((x - 1) / 0.2) ** 2)); // raised rim
+  }
+  return h;
+}
+
+export const PLANET = {
+  name: 'Planet',
+  center: new THREE.Vector3(0, 0, 0),
+  radius: PLANET_RADIUS,
+  surfaceGravity: PLANET_GRAVITY,
+  height: planetHeight,
+  floor: -Infinity, // you walk along the seabed, under the water
+};
+
+export const MOON = {
+  name: 'Moon',
+  center: MOON_DIR.clone().multiplyScalar(MOON_DISTANCE),
+  radius: MOON_RADIUS,
+  surfaceGravity: MOON_GRAVITY,
+  height: moonHeight,
+  floor: -Infinity,
+};
+
+export const BODIES = [PLANET, MOON];
+
+/** Distance from a body's center to its walkable surface in unit direction d. */
+export const groundRadius = (body, d) => body.radius + Math.max(body.height(d), body.floor);
+
+/** Sum of every body's inverse-square pull at point p. Writes into `out`. */
+export function gravityAt(p, out) {
+  out.set(0, 0, 0);
+  for (const b of BODIES) {
+    const dx = p.x - b.center.x;
+    const dy = p.y - b.center.y;
+    const dz = p.z - b.center.z;
+    const r2 = Math.max(dx * dx + dy * dy + dz * dz, b.radius * b.radius);
+    const r = Math.sqrt(r2);
+    const mag = (b.surfaceGravity * b.radius * b.radius) / r2;
+    out.x -= (dx / r) * mag;
+    out.y -= (dy / r) * mag;
+    out.z -= (dz / r) * mag;
+  }
+  return out;
+}
+
+/** Peak height above the launch point for a straight-up jump of speed v (Infinity = escapes). */
+export function jumpApex(body, r0, v) {
+  const mu = body.surfaceGravity * body.radius * body.radius;
+  const inv = 1 / r0 - (v * v) / (2 * mu);
+  const apex = inv <= 0 ? Infinity : 1 / inv - r0;
+  // From the planet, a jump that leaves the atmosphere meets tripled gravity beyond it.
+  if (body !== PLANET || r0 + apex <= ATMOSPHERE_RADIUS) return apex;
+  const vEdge2 = v * v - 2 * mu * (1 / r0 - 1 / ATMOSPHERE_RADIUS); // speed² at the atmosphere's edge
+  const invSpace = 1 / ATMOSPHERE_RADIUS - vEdge2 / (2 * SPACE_GRAVITY_MULT * mu);
+  return invSpace <= 0 ? Infinity : 1 / invSpace - r0;
+}
+
+/** Speed needed at distance r from a body's center to escape its gravity for good. */
+export function escapeSpeed(body, r) {
+  const mu = body.surfaceGravity * body.radius * body.radius;
+  if (body !== PLANET) return Math.sqrt((2 * mu) / r);
+  // Climb to the atmosphere's edge at normal gravity, then out to infinity at triple gravity.
+  if (r >= ATMOSPHERE_RADIUS) return Math.sqrt((2 * SPACE_GRAVITY_MULT * mu) / r);
+  return Math.sqrt(2 * mu * (1 / r - 1 / ATMOSPHERE_RADIUS) + (2 * SPACE_GRAVITY_MULT * mu) / ATMOSPHERE_RADIUS);
+}
+
+/** Place an object on a body's surface with its local +Y pointing away from the body's center. */
+export function surfaceMatrix(body, d, sink, scale, twist) {
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d);
+  q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), twist));
+  const pos = d.clone().multiplyScalar(body.radius + body.height(d) - sink).add(body.center);
+  return new THREE.Matrix4().compose(pos, q, new THREE.Vector3(scale, scale, scale));
+}
+
+/** A dry, grassy spot near the point under the moon, so the moon is in view from the start. */
+export function startDirection(avoid = []) {
+  const r = rng(3);
+  for (let i = 0; i < 20000; i++) {
+    const d = randomUnit(r);
+    const h = planetHeight(d);
+    const angle = d.angleTo(MOON_DIR);
+    if (angle > 0.2 && angle < 0.5 && h > 1.5 && h < 4 && avoid.every((t) => t.body !== PLANET || t.dir.distanceTo(d) > 0.08)) return d;
+  }
+  return MOON_DIR.clone();
+}

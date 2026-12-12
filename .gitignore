@@ -1,0 +1,12 @@
+# Dependencies (reinstalled with `npm install`)
+node_modules/
+
+# Build output (recreated with `npm run build`)
+dist/
+
+# Editor / OS clutter
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.claude/
