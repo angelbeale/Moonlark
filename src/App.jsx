@@ -4,13 +4,19 @@ import Sky from './Sky.jsx';
 import Planet from './Planet.jsx';
 import Player from './Player.jsx';
 import Effects from './Effects.jsx';
-import { PLANET_RADIUS, MOON_DISTANCE, MOON_RADIUS, ATMOSPHERE_THICKNESS } from './world.js';
+import { TOUCH } from './touch.js';
 
 const HINT_TIME = 10000; // ms the controls stay up at the start, unless used sooner
-const HINTS = [
-  { id: 'wasd', keys: ['KeyW', 'KeyA', 'KeyS', 'KeyD'], label: 'W A S D', text: 'walk; in the air, glide where you point' },
-  { id: 'space', keys: ['Space'], label: 'Space', text: 'jump; hold in the air to flap' },
-];
+const HINTS = TOUCH.device
+  ? [
+      { id: 'wasd', keys: [], label: 'Tilt', text: 'walk and steer; in the air, glide where you point' },
+      { id: 'space', keys: [], label: 'Swipe up', text: 'jump; in the air, each swipe is a wing beat' },
+    ]
+  : [
+      { id: 'wasd', keys: ['KeyW', 'KeyA', 'KeyS', 'KeyD'], label: 'W A S D', text: 'move and glide' },
+      { id: 'mouse', keys: [], label: 'Mouse', text: 'steer' },
+      { id: 'space', keys: ['Space'], label: 'Spacebar', text: 'jump and fly' },
+    ];
 
 /** The controls, shown when play begins: each one goes once it's used, all of them after 10 s. */
 function Hints({ started }) {
@@ -19,14 +25,23 @@ function Hints({ started }) {
   useEffect(() => {
     if (!started) return undefined;
     const timer = setTimeout(() => setExpired(true), HINT_TIME);
+    const use = (id) => setUsed((u) => (u[id] ? u : { ...u, [id]: true }));
     const down = (e) => {
       const h = HINTS.find((x) => x.keys.includes(e.code));
-      if (h) setUsed((u) => (u[h.id] ? u : { ...u, [h.id]: true }));
+      if (h) use(h.id);
+    };
+    const touched = (e) => use(e.detail); // tilt or swipe, from the player
+    const moved = (e) => {
+      if (document.pointerLockElement && (Math.abs(e.movementX) > 2 || Math.abs(e.movementY) > 2)) use('mouse');
     };
     window.addEventListener('keydown', down);
+    window.addEventListener('mousemove', moved);
+    window.addEventListener('game-input', touched);
     return () => {
       clearTimeout(timer);
       window.removeEventListener('keydown', down);
+      window.removeEventListener('mousemove', moved);
+      window.removeEventListener('game-input', touched);
     };
   }, [started]);
   if (!started) return null;
@@ -72,10 +87,16 @@ export default function App() {
       </div>
       {paused && (
         <div className="overlay">
-          <p className="start">Click to play</p>
+          <p className="start">{TOUCH.device ? 'Tap to play' : 'Click to play'}</p>
         </div>
       )}
       <Hints started={started} />
+      {TOUCH.device && !paused && (
+        <button className="pause-button" aria-label="Pause" onClick={() => window.dispatchEvent(new Event('game-pause'))}>
+          <span />
+          <span />
+        </button>
+      )}
     </div>
   );
 }

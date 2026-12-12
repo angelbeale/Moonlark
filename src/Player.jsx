@@ -6,6 +6,7 @@ import { SATELLITES, updateSatellites, satelliteContact } from './satellites.js'
 import * as THREE from 'three';
 import Feathers, { emitImpact, emitCrash } from './Feathers.jsx';
 import Craters, { addCrater } from './Craters.jsx';
+import { TOUCH, startTilt, recenterTilt } from './touch.js';
 import {
   BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
@@ -38,6 +39,7 @@ const LIMP_PULL = 4; // gravity multiplier while passed out beyond the atmospher
 const LIMP_BRAKE = 0.6; // per second: outward speed lost while passed out
 const GLIDE_ALIGN = 2.2; // per second: how fast a glide's momentum swings round to the heading
 const GLIDE_SINK = 2.5; // m/s: the slow sink of a steady glide
+const SWIPE_BEAT = 0.4; // s: one swipe up is Space held this long (a jump, or one wing beat)
 const DIVE_TURN = 1.6; // per second: how fast a hands-off bird's flight bends down into a dive
 const GLIDE_LIFT = 1.8; // per second: how fast the wings turn a faster fall into forward speed
 const WALK_SPEED_BIRD = 2.6; // m/s: on the ground the bird always walks (a waddle)
@@ -85,6 +87,8 @@ function spawnState() {
     spaceTime: 0, // seconds spent beyond the atmosphere on this trip
     limp: 0, // seconds limp (0 = conscious)
     under: false, // below the surface of deep water (diving, or bobbing back up)
+    beatsSeen: TOUCH.beats, // swipes already turned into wing beats
+    beatLeft: 0, // s of the current swipe's wing beat still to go
     diving: false, // airborne with hands off: nosing down toward the ground
     broken: 0, // seconds since crashing (0 = in one piece)
     featherCool: 0, // seconds until the next knock can shed feathers
@@ -134,6 +138,7 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
       if (paused.current === v) return;
       paused.current = v;
       keys.current = {};
+      if (!v) recenterTilt(); // tilt is measured from how the device is held on resuming
       onPauseChange(v);
     };
     const capture = () => {
@@ -168,9 +173,40 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
       look.current.dist = THREE.MathUtils.clamp(look.current.dist + e.deltaY * 0.01, 3.5, 40);
     };
     const click = () => {
+      const byFinger = performance.now() - TOUCH.lastTouch < 1000;
+      if (byFinger) startTilt(); // tap to play: start reading tilt (iPadOS asks permission once)
       setPaused(false);
-      capture();
+      if (!byFinger) capture();
     };
+    // Swipe up anywhere: Space for a moment, so a jump on the ground and one wing beat in the air.
+    const swipes = new Map();
+    const beat = () => {
+      if (paused.current) return;
+      TOUCH.beats++; // the simulation turns each one into a short press (see SWIPE_BEAT)
+      window.dispatchEvent(new CustomEvent('game-input', { detail: 'space' }));
+    };
+    const touchStart = (e) => {
+      TOUCH.lastTouch = performance.now();
+      for (const t of e.changedTouches) swipes.set(t.identifier, { x: t.clientX, y: t.clientY, done: false });
+    };
+    const touchMove = (e) => {
+      e.preventDefault(); // no page scrolling or zooming
+      for (const t of e.changedTouches) {
+        const sw = swipes.get(t.identifier);
+        if (!sw || sw.done) continue;
+        const dx = t.clientX - sw.x;
+        const dy = t.clientY - sw.y;
+        if (dy < -35 && -dy > Math.abs(dx)) {
+          sw.done = true;
+          beat();
+        }
+      }
+    };
+    const touchEnd = (e) => {
+      TOUCH.lastTouch = performance.now();
+      for (const t of e.changedTouches) swipes.delete(t.identifier);
+    };
+    const pauseButton = () => setPaused(true);
     const lockChange = () => {
       if (document.pointerLockElement === canvas) setPaused(false);
       else {
@@ -194,7 +230,17 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
     canvas.addEventListener('wheel', wheel, { passive: true });
     canvas.addEventListener('click', click);
     document.addEventListener('pointerlockchange', lockChange);
+    canvas.addEventListener('touchstart', touchStart, { passive: true });
+    canvas.addEventListener('touchmove', touchMove, { passive: false });
+    canvas.addEventListener('touchend', touchEnd);
+    canvas.addEventListener('touchcancel', touchEnd);
+    window.addEventListener('game-pause', pauseButton);
     return () => {
+      canvas.removeEventListener('touchstart', touchStart);
+      canvas.removeEventListener('touchmove', touchMove);
+      canvas.removeEventListener('touchend', touchEnd);
+      canvas.removeEventListener('touchcancel', touchEnd);
+      window.removeEventListener('game-pause', pauseButton);
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
       window.removeEventListener('mousemove', move);
@@ -274,13 +320,25 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
     up.copy(s.up);
 
     // Camera heading: apply mouse yaw around local up, keep it tangent.
+    if (TOUCH.tilting && k !== NO_KEYS) {
+      // Tilt play has no mouse: the camera swings round behind the bird, so tilting steers it.
+      const behind = Math.atan2(tmp.heading.crossVectors(s.fwd, s.face).dot(up), s.fwd.dot(s.face));
+      L.yaw += behind * (1 - Math.exp(-2.2 * dt));
+    }
     tangentize(s.fwd.applyAxisAngle(up, L.yaw), up);
     L.yaw = 0;
     right.crossVectors(s.fwd, up).normalize();
 
     // Input direction from WASD, relative to the camera (unit length, or zero).
-    const ix = (k.KeyD || k.ArrowRight ? 1 : 0) - (k.KeyA || k.ArrowLeft ? 1 : 0);
-    const iz = (k.KeyW || k.ArrowUp ? 1 : 0) - (k.KeyS || k.ArrowDown ? 1 : 0);
+    // On a touch device, tilting adds in (analog, -1 … 1).
+    const tiltX = k === NO_KEYS ? 0 : TOUCH.x;
+    const tiltY = k === NO_KEYS ? 0 : TOUCH.y;
+    if ((tiltX || tiltY) && !s.toldTilt) {
+      s.toldTilt = true;
+      window.dispatchEvent(new CustomEvent('game-input', { detail: 'wasd' }));
+    }
+    const ix = THREE.MathUtils.clamp((k.KeyD || k.ArrowRight ? 1 : 0) - (k.KeyA || k.ArrowLeft ? 1 : 0) + tiltX, -1, 1);
+    const iz = THREE.MathUtils.clamp((k.KeyW || k.ArrowUp ? 1 : 0) - (k.KeyS || k.ArrowDown ? 1 : 0) + tiltY, -1, 1);
     const planetDir = rel.copy(s.pos).normalize();
     const waterDepth = SEA - PLANET.height(planetDir); // > 0 where the ground is under water
     const inWater = s.ground === PLANET && waterDepth > 0.2;
@@ -296,9 +354,19 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
     // On a surface (ground or the top of a satellite): walk, run, jump.
     // In the air: WASD fire the thrusters along the ground, Space fires the lift thrusters.
     const standing = !!s.ground || !!s.onSatStand;
-    const jumpPressed = !!k.Space && !s.spaceHeld;
-    s.spaceHeld = !!k.Space;
-    if (!k.Space) s.jumpHold = false;
+    // A swipe up (touch) is Space held for a moment: a fresh press each time, counted in game time
+    // so a slow frame can't swallow it.
+    if (k !== NO_KEYS && TOUCH.beats !== s.beatsSeen) {
+      s.beatsSeen = TOUCH.beats;
+      s.beatLeft = SWIPE_BEAT;
+      s.spaceHeld = false;
+      s.jumpHold = false;
+    }
+    const space = !!k.Space || s.beatLeft > 0;
+    s.beatLeft = Math.max(0, s.beatLeft - dt);
+    const jumpPressed = space && !s.spaceHeld;
+    s.spaceHeld = space;
+    if (!space) s.jumpHold = false;
     const spaceMult = spaceGravityFactor(s.pos.length()); // ×3 out in space beyond the atmosphere
     // Passed out in space: you always fall back. Extra pull while beyond the atmosphere.
     const gMult = spaceMult * (s.limp && spaceMult > 1.01 ? LIMP_PULL : 1);
@@ -342,7 +410,7 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
       vTan.multiplyScalar(Math.exp(-AIR_DRAG * air * dt));
       // Hands off (no WASD, not flapping): the bird tucks its wings and noses over into a dive.
       // Its forward speed bends round into speed straight down, and nothing slows the fall.
-      s.diving = !s.limp && !s.under && air > 1e-4 && !hasInput && !(k.Space && !s.jumpHold);
+      s.diving = !s.limp && !s.under && air > 1e-4 && !hasInput && !(space && !s.jumpHold);
       if (s.diving) {
         const hs = vTan.length();
         const bent = hs * (1 - Math.exp(-DIVE_TURN * air * dt));
@@ -389,7 +457,7 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
     // Wings need air: both pushes fade with the dying-light curve and are gone beyond the atmosphere.
     const wing = wingAir(s.pos.length());
     const jetOn = airborne && hasInput && !headUnder && wing > 0.01;
-    const liftOn = airborne && !!k.Space && !s.jumpHold && !headUnder && wing > 0.01;
+    const liftOn = airborne && space && !s.jumpHold && !headUnder && wing > 0.01;
     const thrust = tmp.thrust.set(0, 0, 0);
     if (jetOn) {
       thrust.copy(s.face); // a push along the heading; WASD turn the heading (below)
@@ -482,8 +550,9 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
     // You come to once you hit the ground (if you survive), unless you're lying under water.
     if (s.limp) s.limp = s.ground && !submerged ? 0 : s.limp + dt;
     // Back in the air you can wake yourself up with the jump button.
-    if (s.limp && !noAir && keys.current.Space) {
+    if (s.limp && !noAir && (keys.current.Space || TOUCH.beats !== s.beatsSeen)) {
       s.limp = 0;
+      s.beatsSeen = TOUCH.beats; // a swipe that wakes you is used up by it
       s.spaceTime = 0;
       s.spaceHeld = true; // this press only wakes you: no jump, no thrust
       s.jumpHold = true;
