@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import Sky from './Sky.jsx';
 import Planet from './Planet.jsx';
@@ -42,6 +42,41 @@ function Altimeter({ altRef }) {
   );
 }
 
+const HINT_TIME = 5000; // ms the controls stay up at the start, unless used sooner
+const HINTS = [
+  { id: 'wasd', keys: ['KeyW', 'KeyA', 'KeyS', 'KeyD'], label: 'W A S D', text: 'walk; in the air, glide where you point' },
+  { id: 'space', keys: ['Space'], label: 'Space', text: 'jump; hold in the air to flap' },
+];
+
+/** The controls, shown when play begins: each one goes once it's used, all of them after 5 s. */
+function Hints({ started }) {
+  const [used, setUsed] = useState({});
+  const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    if (!started) return undefined;
+    const timer = setTimeout(() => setExpired(true), HINT_TIME);
+    const down = (e) => {
+      const h = HINTS.find((x) => x.keys.includes(e.code));
+      if (h) setUsed((u) => (u[h.id] ? u : { ...u, [h.id]: true }));
+    };
+    window.addEventListener('keydown', down);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('keydown', down);
+    };
+  }, [started]);
+  if (!started) return null;
+  return (
+    <div className="hints">
+      {HINTS.map((h) => (
+        <div key={h.id} className={`hint${used[h.id] || expired ? ' gone' : ''}`}>
+          <b>{h.label}</b> {h.text}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function App() {
   const hudRef = useRef();
   const chargeRef = useRef();
@@ -49,7 +84,11 @@ export default function App() {
   const altRef = useRef();
   const warnRef = useRef();
   const [locked, setLocked] = useState(false);
-  const onLockChange = useCallback((v) => setLocked(v), []);
+  const [started, setStarted] = useState(false); // play has begun (the first click into the game)
+  const onLockChange = useCallback((v) => {
+    setLocked(v);
+    if (v) setStarted(true);
+  }, []);
 
   return (
     <div className="app">
@@ -73,20 +112,9 @@ export default function App() {
         <div className="overlay">
           <h1>Tiny Planet</h1>
           <p className="start">Click to explore</p>
-          <p className="tip">The moon circles the planet every 4 minutes: wait until it's overhead, then jump and hold Space to beat your wings up to it.</p>
-          <ul>
-            <li><b>W A S D</b> walk; on deep water you float and paddle (5 m/s)</li>
-            <li><b>C</b> (hold) dive under water; let go to bob back up. Drop into deep water fast and you plunge in.</li>
-            <li><b>Space</b> jump into the air (3 m); land and you are back to walking</li>
-            <li><b>In the air</b>: hold <b>W A S D</b> to glide where you point, sinking slowly (they turn your heading); let go of everything and you tuck your wings and nose-dive; hold <b>Space</b> to flap and climb. The air thins as you rise, so flapping weakens sharply near the edge of the atmosphere; beyond it your wings do nothing and you just coast (the altimeter along the top shows your height above the planet)</li>
-            <li><b>Mouse</b> look around</li>
-            <li><b>Wheel</b> camera distance</li>
-            <li>Beyond the atmosphere or with your head under water, you have 20 s to get back to air before you pass out. Once you're back in the air, press Space to wake up. Hit the planet or a satellite faster than 20 m/s and you vanish in a burst of dust and feathers; harder knocks shed feathers. You respawn automatically after a crash, or after 60 s without air.</li>
-            <li><b>Esc</b> release the mouse</li>
-          </ul>
         </div>
       )}
-      {locked && <div className="crosshint">Esc to release mouse</div>}
+      <Hints started={started} />
     </div>
   );
 }
