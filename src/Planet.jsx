@@ -4,6 +4,8 @@ import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import Flora, { rock } from './Props.jsx';
 import { SATELLITES, SATELLITE_SHAPES } from './satellites.js';
+import Glow from './Glow.jsx';
+import { GLOW } from './glow.js';
 import {
   PLANET, MOON, SEA, ATMOSPHERE_THICKNESS, rng,
 } from './world.js';
@@ -137,15 +139,17 @@ function Clouds() {
     mesh.current.computeBoundingSphere();
   }, [puffs]);
 
+  const cloudMat = useRef();
   useFrame((_, dt) => {
     group.current.rotation.y += dt * 0.004; // slow drift around the planet
+    cloudMat.current.emissiveIntensity = 0.18 * (1 - 0.92 * GLOW.night); // no glowing clouds at night
   });
 
   return (
     <group ref={group}>
       <instancedMesh ref={mesh} args={[null, null, puffs.length]} raycast={() => null}>
         <icosahedronGeometry args={[1, 2]} />
-        <meshStandardMaterial color="#ffffff" emissive="#dfe6ef" emissiveIntensity={0.18} roughness={1} transparent opacity={0.9} />
+        <meshStandardMaterial ref={cloudMat} color="#ffffff" emissive="#dfe6ef" emissiveIntensity={0.18} roughness={1} transparent opacity={0.9} />
       </instancedMesh>
     </group>
   );
@@ -220,6 +224,7 @@ export default function World() {
       <Water />
       <Atmosphere />
       <Flora body={PLANET} />
+      <Glow />
       <Moon />
       {Array.from({ length: SATELLITE_SHAPES }, (_, i) => <SatelliteShape key={i} shape={i} />)}
       <Clouds />

@@ -19,6 +19,8 @@ export const SPECIES = {
   boulder: { variants: 4, collide: 0.8 },
   shard: { variants: 4, collide: 0.7 },
   moonRock: { variants: 4, collide: 0.8 },
+  glowshroom: { variants: 4, collide: 0 }, // little clusters of glowing mushrooms
+  glowcap: { variants: 4, collide: 0.22 }, // tall glowing mushrooms in deep forest
 };
 
 const Y = new THREE.Vector3(0, 1, 0);
@@ -46,7 +48,7 @@ const forestNoise = (d) => {
   return THREE.MathUtils.clamp(0.5 + n * 0.45, 0, 1);
 };
 
-const SINK = { conifer: 0.15, broadleaf: 0.15, birch: 0.12, pine: 0.15, palm: 0.1, kelp: 0.1, coral: 0.12, dead: 0.15, bush: 0.15, flowerBush: 0.15, boulder: 0.32, shard: 0.3, moonRock: 0.35 };
+const SINK = { conifer: 0.15, broadleaf: 0.15, birch: 0.12, pine: 0.15, palm: 0.1, kelp: 0.1, coral: 0.12, dead: 0.15, bush: 0.15, flowerBush: 0.15, boulder: 0.32, shard: 0.3, moonRock: 0.35, glowshroom: 0.03, glowcap: 0.06 };
 const ROCKS = new Set(['boulder', 'shard', 'moonRock']);
 
 function makeItem(species, body, d, r, scale) {
@@ -186,7 +188,33 @@ function generateMoon() {
   return out;
 }
 
-export const FLORA = [...generatePlanet(), ...generateMoon()];
+/** Glowing mushrooms: clusters on the forest floor, tall glowcaps where the forest is deepest. */
+function generateGlow() {
+  const r = rng(555);
+  const out = [];
+  let small = 0;
+  let tall = 0;
+  for (let i = 0; i < 60000 && (small < 520 || tall < 80); i++) {
+    const d = randomUnit(r);
+    const h = PLANET.height(d);
+    if (h < SEA + 1.1 || h > 8) continue;
+    const slope = slopeAt(PLANET, d);
+    if (slope > 0.45) continue;
+    const f = forestNoise(d);
+    const u = r();
+    if (f > 0.68 && u < 0.05 && tall < 80) {
+      out.push(makeItem('glowcap', PLANET, d, r, 0.9 + r() * 0.7));
+      tall++;
+    } else if (f > 0.45 && u < 0.12 + 0.25 * f && small < 520) {
+      out.push(makeItem('glowshroom', PLANET, d, r, 0.7 + r() * 0.9));
+      small++;
+    }
+  }
+  return out;
+}
+
+export const FLORA = [...generatePlanet(), ...generateMoon(), ...generateGlow()];
+export { forestNoise };
 
 /** Things you bump into: tree trunks and sizeable rocks. */
 export const COLLIDERS = FLORA.filter((it) => it.radius > 0.15);

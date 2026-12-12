@@ -61,7 +61,7 @@ export const LIFT_THRUST = 10; // m/s², Space in the air: straight up against g
 export const SPACE_TIME_LIMIT = 20; // seconds you can stay beyond the atmosphere before going limp
 export const SPACE_RESPAWN_TIME = 60; // seconds beyond the atmosphere before you're respawned
 export const CRASH_SPEED = 20; // m/s: hitting the planet's ground faster than this shatters you
-export const JET_FUEL_TIME = 10; // seconds of continuous burn on a full tank
+export const JET_FUEL_TIME = 15; // seconds of burn on a full tank with one thruster set firing (half that with both)
 export const JET_REFILL_TIME = 6; // seconds to recharge an empty tank; recharges anytime the jet is off
 
 /* ---------- Ground movement: speed builds the longer you hold a direction ---------- */

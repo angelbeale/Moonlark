@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { mergeVertices, mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { rng } from './world.js';
 import { FLORA, SPECIES } from './flora.js';
+import { GLOW_COLORS, GLOW_MATERIAL } from './glow.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const Y = V(0, 1, 0);
@@ -316,6 +317,70 @@ function bush(r, flowers = false) {
   return parts;
 }
 
+/** One mushroom: pale stem, domed cap in its glow colour with brighter spots, glowing gills. */
+function mushroom(r, at, height, capR, glow, parts) {
+  const lean = V(r() - 0.5, 0, r() - 0.5).normalize();
+  const tilt = (r() - 0.3) * 0.35;
+  const q = new THREE.Quaternion().setFromAxisAngle(V(lean.z, 0, -lean.x), tilt);
+  const place = (g) => {
+    g.applyQuaternion(q);
+    g.translate(at.x, at.y, at.z);
+    return g;
+  };
+  const stemCol = col('#b9b19c');
+  const stem = new THREE.CylinderGeometry(capR * 0.22, capR * 0.32, height, 7, 3);
+  stem.translate(0, height / 2, 0);
+  parts.push(place(finish(stem, (p, n, c) => c.copy(stemCol).multiplyScalar(0.75 + 0.25 * (p.y / height)))));
+
+  const capH = 0.5 + r() * 0.35;
+  const cap = new THREE.SphereGeometry(capR, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+  cap.scale(1, capH, 1);
+  cap.translate(0, height, 0);
+  const spot = glow.clone().lerp(col('#ffffff'), 0.55);
+  const deep = glow.clone().multiplyScalar(0.55);
+  const spots = Array.from({ length: 5 }, () => V(r() - 0.5, 0.5 + r() * 0.5, r() - 0.5).normalize());
+  parts.push(place(finish(cap, (p, n, c) => {
+    const d = V(p.x, (p.y - height) / capH, p.z).normalize();
+    c.copy(deep).lerp(glow, 0.35 + 0.65 * (1 - d.y)); // brightest toward the rim
+    if (spots.some((s) => s.dot(d) > 0.96)) c.copy(spot);
+    return c;
+  })));
+
+  const gills = new THREE.CircleGeometry(capR * 0.97, 12);
+  gills.rotateX(Math.PI / 2); // facing down
+  gills.translate(0, height + 0.002, 0);
+  parts.push(place(finish(gills, (p, n, c) => c.copy(glow))));
+}
+
+/** A little cluster of glowing mushrooms, about 0.1–0.4 m tall at scale 1. */
+function glowshroom(r, variant) {
+  const glow = GLOW_COLORS[variant % GLOW_COLORS.length];
+  const parts = [];
+  const n = 3 + Math.floor(r() * 5);
+  for (let i = 0; i < n; i++) {
+    const a = r() * Math.PI * 2;
+    const off = i === 0 ? 0 : 0.08 + r() * 0.3;
+    const h = 0.1 + r() * 0.3;
+    mushroom(r, V(Math.cos(a) * off, 0, Math.sin(a) * off), h, 0.04 + h * 0.3 + r() * 0.03, glow, parts);
+  }
+  return parts;
+}
+
+/** A tall glowcap, about 1.4 m at scale 1, with a few small ones at its foot. */
+function glowcap(r, variant) {
+  const glow = GLOW_COLORS[variant % GLOW_COLORS.length];
+  const parts = [];
+  mushroom(r, V(0, 0, 0), 1.1 + r() * 0.4, 0.45 + r() * 0.15, glow, parts);
+  const n = 2 + Math.floor(r() * 3);
+  for (let i = 0; i < n; i++) {
+    const a = r() * Math.PI * 2;
+    const off = 0.35 + r() * 0.3;
+    const h = 0.15 + r() * 0.35;
+    mushroom(r, V(Math.cos(a) * off, 0, Math.sin(a) * off), h, 0.06 + h * 0.3, glow, parts);
+  }
+  return parts;
+}
+
 /** Boulder or fractured rock: lumpy sphere, optionally sliced by planes; crevices darker, moss on top. */
 export function rock(r, { angular, moss, base }) {
   const noise = makeNoise(r);
@@ -433,6 +498,8 @@ const BUILDERS = {
   boulder: (r) => [rock(r, { angular: false, moss: true, base: col('#8a857c') })],
   shard: (r) => [rock(r, { angular: true, moss: true, base: col('#7a7672') })],
   moonRock: (r) => [rock(r, { angular: r() < 0.5, moss: false, base: col('#a29e97') })],
+  glowshroom,
+  glowcap,
 };
 
 const MATERIALS = {
@@ -478,9 +545,9 @@ export default function Flora({ body }) {
         const items = FLORA.filter((it) => it.body === body && it.species === species && it.variant === v);
         seed += 17;
         if (!items.length) continue;
-        const geometry = mergeGeometries(BUILDERS[species](rng(seed)));
+        const geometry = mergeGeometries(BUILDERS[species](rng(seed), v));
         geometry.computeBoundingSphere();
-        out.push({ key: `${species}-${v}`, geometry, items, material: species === 'palm' || species === 'kelp' ? MATERIALS.doubleSided : MATERIALS.default });
+        out.push({ key: `${species}-${v}`, geometry, items, material: species.startsWith('glow') ? GLOW_MATERIAL : species === 'palm' || species === 'kelp' ? MATERIALS.doubleSided : MATERIALS.default });
       }
     }
     return out;

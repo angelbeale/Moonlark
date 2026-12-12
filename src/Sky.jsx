@@ -4,7 +4,8 @@
 import { useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET } from './world.js';
+import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOON } from './world.js';
+import { GLOW } from './glow.js';
 
 const DOME_RADIUS = 2000;
 const STAR_RADIUS = 2500;
@@ -19,9 +20,13 @@ const smoothstep = (a, b, x) => {
 /** Day factor for a location: 1 = full daylight, 0 = night. */
 const daylight = (up) => smoothstep(-0.25, 0.15, up.dot(SUN_DIR));
 
-const NIGHT_HAZE = new THREE.Color('#0a0e1a');
+const NIGHT_HAZE = new THREE.Color('#05070f');
 const DAY_HAZE = new THREE.Color('#a9c8e8');
-const SUNSET_HAZE = new THREE.Color('#e3a27a');
+const SUNSET_HAZE = new THREE.Color('#e8936a');
+const NIGHT_SKY_LIGHT = new THREE.Color('#2a3d6b'); // moonlit blue
+const SUN_NOON = new THREE.Color('#fff4e2');
+const SUN_GOLDEN = new THREE.Color('#ff9548');
+const WHITE = new THREE.Color('#ffffff');
 const GROUND_BOUNCE = new THREE.Color('#8a9478');
 const UNDERWATER = new THREE.Color('#0f4a6b');
 
@@ -107,6 +112,7 @@ export default function Sky() {
   const stars = useRef();
   const sun = useRef();
   const sunLight = useRef();
+  const moonLight = useRef();
   const skyMaterial = useMemo(makeSkyMaterial, []);
   const fog = useMemo(() => new THREE.FogExp2('#a9c8e8', 0.003), []);
   const tmp = useMemo(() => ({ up: new THREE.Vector3(), haze: new THREE.Color() }), []);
@@ -146,13 +152,24 @@ export default function Sky() {
       fog.density = 0.07;
     }
 
-    // Ambient light from the sky: bright by day, dim at night, a neutral glow in space.
-    hemi.current.intensity = THREE.MathUtils.lerp(0.25, 0.15 + 0.5 * day, density);
-    hemi.current.color.copy(haze).lerp(new THREE.Color('#ffffff'), 0.4);
+    // Night where the camera is: the glowing mushrooms and fireflies brighten.
+    GLOW.night = 1 - day;
+
+    // Sunlight: warm gold near sunrise/sunset, soft white at midday, fading through twilight.
+    const sunUp = smoothstep(-0.12, 0.25, sunH);
+    sunLight.current.color.copy(SUN_NOON).lerp(SUN_GOLDEN, sunset * 0.85);
+    sunLight.current.intensity = THREE.MathUtils.lerp(2.6, 2.6 * (0.35 + 0.65 * sunUp), density);
+    // Faint cool moonlight from wherever the moon is.
+    moonLight.current.position.copy(MOON.center).normalize().multiplyScalar(200);
+    moonLight.current.intensity = 0.16 * (1 - day) * density;
+
+    // Ambient light from the sky: bright by day, very dark at night (unlit ground stays dark).
+    hemi.current.intensity = THREE.MathUtils.lerp(0.06, 0.03 + 0.55 * day, density);
+    hemi.current.color.copy(NIGHT_SKY_LIGHT).lerp(haze, day).lerp(WHITE, 0.3 * day);
     // Point the sky light along the local up where the camera is (the planet is round),
     // with light bouncing up from the ground below.
     hemi.current.position.copy(up);
-    hemi.current.groundColor.copy(GROUND_BOUNCE).multiplyScalar(0.4 + 0.6 * day);
+    hemi.current.groundColor.copy(GROUND_BOUNCE).multiplyScalar(0.15 + 0.85 * day).lerp(SUN_GOLDEN, sunset * 0.15);
   });
 
   return (
@@ -170,6 +187,7 @@ export default function Sky() {
       </mesh>
       <hemisphereLight ref={hemi} args={['#bcd7ff', '#3a2f28', 0.5]} />
       <directionalLight ref={sunLight} intensity={2.4} color="#fff2dd" />
+      <directionalLight ref={moonLight} intensity={0} color="#9fb6ff" />
     </>
   );
 }

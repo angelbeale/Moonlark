@@ -324,8 +324,10 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
     // Run the tank dry and the thrusters are out until it has fully recharged.
     if (s.fuel <= 0) s.fuelLocked = true;
     else if (s.fuel >= 1) s.fuelLocked = false;
-    const jetOn = airborne && hasInput && !s.fuelLocked;
-    const liftOn = airborne && !!k.Space && !s.jumpHold && !s.fuelLocked;
+    // Thrusters don't fire with your head under water.
+    const headUnder = rel.copy(s.pos).addScaledVector(up, HEAD_HEIGHT).length() < PLANET.radius + SEA;
+    const jetOn = airborne && hasInput && !s.fuelLocked && !headUnder;
+    const liftOn = airborne && !!k.Space && !s.jumpHold && !s.fuelLocked && !headUnder;
     const thrust = tmp.thrust.set(0, 0, 0);
     if (jetOn) {
       s.fuel = Math.max(0, s.fuel - dt / JET_FUEL_TIME);
@@ -334,7 +336,7 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
       if (thrust.lengthSq() > 1e-8) thrust.normalize().multiplyScalar(JET_THRUST);
     }
     if (liftOn) {
-      if (!jetOn) s.fuel = Math.max(0, s.fuel - dt / JET_FUEL_TIME);
+      s.fuel = Math.max(0, s.fuel - dt / JET_FUEL_TIME); // both sets firing: fuel drains twice as fast
       if (gMag > 1e-4) thrust.addScaledVector(g, -LIFT_THRUST / gMag);
       else thrust.addScaledVector(up, LIFT_THRUST);
     }
