@@ -5,6 +5,7 @@
 // Import once, before anything renders.
 import * as THREE from 'three';
 import { PLANET_RADIUS } from './world.js';
+import { CANOPY_GLSL } from './canopy.js';
 
 const R = PLANET_RADIUS.toFixed(1);
 
@@ -32,7 +33,18 @@ float planetShadow( vec3 lightDirView ) {
   return smoothstep( ${R} * 0.97, ${R} * 1.07, perp );
 }
 `;
-THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin.replace(
-  'getDirectionalLightInfo( directionalLight, directLight );',
-  'getDirectionalLightInfo( directionalLight, directLight );\n\t\tdirectLight.color *= planetShadow( directionalLight.direction );',
-);
+// Under the high forest canopy: sunlight only gets through in flecks, and the sky light is dimmer.
+THREE.ShaderChunk.lights_pars_begin += CANOPY_GLSL;
+THREE.ShaderChunk.lights_fragment_begin =
+  `float cnpCover = canopyCover( vPlanetWorld );
+float cnpSun = mix( 1.0, 0.08 + 0.92 * canopyFlecks( vPlanetWorld ), cnpCover );
+` +
+  THREE.ShaderChunk.lights_fragment_begin.replace(
+    'getDirectionalLightInfo( directionalLight, directLight );',
+    'getDirectionalLightInfo( directionalLight, directLight );\n\t\tdirectLight.color *= planetShadow( directionalLight.direction ) * cnpSun;',
+  );
+THREE.ShaderChunk.lights_fragment_end =
+  `#if defined( RE_IndirectDiffuse )
+  irradiance *= mix( 1.0, 0.42, cnpCover );
+#endif
+` + THREE.ShaderChunk.lights_fragment_end;

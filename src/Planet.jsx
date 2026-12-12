@@ -1,25 +1,25 @@
-import { useLayoutEffect, useMemo, useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useMemo, useRef } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import Flora, { rock } from './Props.jsx';
-import { SATELLITES, SATELLITE_SHAPES } from './satellites.js';
+import Flora from './Props.jsx';
+import { SATELLITES, SATELLITE_SHAPES, SATELLITE_GEOMETRIES } from './satellites.js';
 import Glow from './Glow.jsx';
-import { GLOW } from './glow.js';
+import Grass from './Grass.jsx';
+import Clouds from './Clouds.jsx';
 import {
-  PLANET, MOON, SEA, ATMOSPHERE_THICKNESS, rng,
+  PLANET, MOON, SEA, ATMOSPHERE_THICKNESS,
 } from './world.js';
 
 const C = {
   seabed: new THREE.Color('#8d7f5a'),
   wetSand: new THREE.Color('#c9b27a'),
   sand: new THREE.Color('#e2d2a0'),
-  grass: new THREE.Color('#4f8f3a'),
-  grassDry: new THREE.Color('#8a9a4a'),
-  forest: new THREE.Color('#2f6a2c'),
+  grass: new THREE.Color('#5f8743'),
+  grassDry: new THREE.Color('#9b9a64'),
+  forest: new THREE.Color('#3e6235'),
   rock: new THREE.Color('#77706a'),
   rockDark: new THREE.Color('#57524d'),
-  snow: new THREE.Color('#f4f6f9'),
   moonLow: new THREE.Color('#5f5c58'),
   moonMid: new THREE.Color('#8f8b84'),
   moonHigh: new THREE.Color('#bdb9b1'),
@@ -40,12 +40,13 @@ function planetColor(out, h, slope, d) {
   // Beaches and the seabed.
   out.lerp(C.sand, 1 - sm(SEA + 0.4, SEA + 1.0, h));
   out.lerp(C.wetSand, 1 - sm(SEA - 0.2, SEA + 0.35, h));
+  out.multiplyScalar(1 - 0.22 * (1 - sm(SEA - 0.05, SEA + 0.25, h)) * sm(SEA - 0.6, SEA - 0.05, h)); // damp band at the waterline
   out.lerp(C.seabed, 1 - sm(SEA - 2.5, SEA - 0.3, h));
   // Steep ground is bare rock.
   const rock = sm(0.12, 0.28, slope) * sm(SEA + 0.2, SEA + 1.2, h);
   out.lerp(C.rock.clone().lerp(C.rockDark, n2), rock);
-  // Snow on high, flat-ish ground.
-  out.lerp(C.snow, sm(8.5, 10.5, h + n * 1.5) * (1 - sm(0.2, 0.35, slope)));
+  // High ground: weathered rock and scree showing through thin grass.
+  out.lerp(C.rock.clone().lerp(C.grassDry, 0.35 + 0.3 * n), sm(8, 10.5, h + n * 1.5) * 0.75);
   return out;
 }
 
@@ -55,6 +56,39 @@ function moonColor(out, h, slope, d) {
   out.lerp(C.moonLow, sm(0.1, 0.35, slope) * 0.6); // crater walls darker
   return out.offsetHSL(0, 0, (colorNoise(d, 40) - 0.5) * 0.05);
 }
+
+/** Terrain material: vertex colours broken up with layered noise (patchy grass, grainy rock). */
+function makeTerrainMaterial() {
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = 'varying vec3 vTerrainPos;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\n  vTerrainPos = position;',
+    );
+    shader.fragmentShader = /* glsl */ `varying vec3 vTerrainPos;
+float tHash( vec3 p ) { return fract( sin( dot( p, vec3( 127.1, 311.7, 74.7 ) ) ) * 43758.5453 ); }
+float tNoise( vec3 p ) {
+  vec3 i = floor( p ), f = fract( p );
+  f = f * f * ( 3.0 - 2.0 * f );
+  return mix( mix( mix( tHash( i ), tHash( i + vec3( 1, 0, 0 ) ), f.x ), mix( tHash( i + vec3( 0, 1, 0 ) ), tHash( i + vec3( 1, 1, 0 ) ), f.x ), f.y ),
+              mix( mix( tHash( i + vec3( 0, 0, 1 ) ), tHash( i + vec3( 1, 0, 1 ) ), f.x ), mix( tHash( i + vec3( 0, 1, 1 ) ), tHash( i + vec3( 1, 1, 1 ) ), f.x ), f.y ), f.z );
+}
+float tFbm( vec3 p ) { return 0.5 * tNoise( p ) + 0.25 * tNoise( p * 2.03 ) + 0.125 * tNoise( p * 4.07 ) + 0.0625 * tNoise( p * 8.13 ); }
+` + shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+      {
+        float broad = tFbm( vTerrainPos * 0.18 );
+        float fine = tFbm( vTerrainPos * 1.7 );
+        float grain = tNoise( vTerrainPos * 9.0 );
+        diffuseColor.rgb *= 0.72 + 0.42 * broad + 0.18 * ( fine - 0.5 ) + 0.08 * ( grain - 0.5 );
+        diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 1.06, 1.0, 0.88 ), smoothstep( 0.55, 0.8, broad ) ); // sun-bleached patches
+      }`,
+    );
+  };
+  return mat;
+}
+const TERRAIN_MATERIAL = makeTerrainMaterial();
 
 /** Smooth-shaded terrain for a body: a displaced, vertex-coloured icosphere. */
 function Terrain({ body, detail, colorFn }) {
@@ -90,68 +124,90 @@ function Terrain({ body, detail, colorFn }) {
   }, [body, detail, colorFn]);
 
   return (
-    <mesh geometry={geometry}>
-      <meshStandardMaterial vertexColors roughness={0.92} />
-    </mesh>
+    <mesh geometry={geometry} material={TERRAIN_MATERIAL} />
   );
 }
+
+/**
+ * Water: clear turquoise over sand in the shallows, deepening to blue-green and dark blue offshore
+ * (the depth comes from the terrain height under each point); drifting ripples that catch the sun;
+ * the sky reflected at grazing angles; and foam lapping along the shoreline.
+ */
+function makeWaterMaterial() {
+  const mat = new THREE.MeshStandardMaterial({ roughness: 0.06, metalness: 0, transparent: true, side: THREE.DoubleSide, depthWrite: false });
+  mat.userData.uniforms = { uTime: { value: 0 }, uSky: { value: new THREE.Color('#9cc3e0') } };
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, mat.userData.uniforms);
+    shader.fragmentShader = /* glsl */ `uniform float uTime;
+uniform vec3 uSky;
+` + shader.fragmentShader.replace('#include <lights_pars_begin>', `#include <lights_pars_begin>
+float wRipple( vec3 p ) {
+  return cnpNoise( p * 0.55 + vec3( uTime * 0.25, 0.0, uTime * 0.18 ) ) * 0.6
+       + cnpNoise( p * 1.7 - vec3( uTime * 0.3, uTime * 0.21, 0.0 ) ) * 0.3
+       + cnpNoise( p * 4.3 + vec3( 0.0, uTime * 0.5, uTime * 0.4 ) ) * 0.1;
+}
+`)
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        vec3 wUp = normalize( vPlanetWorld );
+        float wDepth = max( 0.0, -cnpHeight( wUp ) ); // sea level is 0
+        {
+          vec3 shallow = vec3( 0.12, 0.45, 0.42 );
+          vec3 mid = vec3( 0.02, 0.17, 0.22 );
+          vec3 deep = vec3( 0.005, 0.04, 0.09 );
+          diffuseColor.rgb = mix( mix( shallow, mid, smoothstep( 0.0, 1.8, wDepth ) ), deep, smoothstep( 1.8, 7.0, wDepth ) );
+          diffuseColor.a = mix( 0.22, 0.93, smoothstep( 0.0, 3.5, wDepth ) );
+          // Foam: lines of surf lapping at the shore, broken up and drifting.
+          float surf = sin( wDepth * 22.0 - uTime * 1.6 + cnpNoise( vPlanetWorld * 0.8 ) * 6.0 ) * 0.5 + 0.5;
+          float foam = ( 1.0 - smoothstep( 0.02, 0.45, wDepth ) ) * smoothstep( 0.55, 0.9, surf * cnpNoise( vPlanetWorld * 2.5 + uTime * 0.2 ) * 1.6 );
+          foam = max( foam, 1.0 - smoothstep( 0.0, 0.06, wDepth ) );
+          diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.85, 0.9, 0.9 ), foam * 0.6 );
+          diffuseColor.a = max( diffuseColor.a, foam * 0.9 );
+        }`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        {
+          // Ripples: tilt the surface normal by the slope of the ripple field.
+          vec3 t1 = normalize( cross( wUp, abs( wUp.y ) < 0.9 ? vec3( 0, 1, 0 ) : vec3( 1, 0, 0 ) ) );
+          vec3 t2 = cross( wUp, t1 );
+          float e = 0.12;
+          float h0 = wRipple( vPlanetWorld );
+          float gx = ( wRipple( vPlanetWorld + t1 * e ) - h0 ) / e;
+          float gy = ( wRipple( vPlanetWorld + t2 * e ) - h0 ) / e;
+          vec3 nW = normalize( wUp - ( t1 * gx + t2 * gy ) * 0.22 );
+          normal = normalize( ( viewMatrix * vec4( nW, 0.0 ) ).xyz ) * faceDirection;
+        }`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `{
+          // The sky mirrored at grazing angles (Fresnel), from above only.
+          float fres = pow( 1.0 - clamp( dot( normal, normalize( vViewPosition ) ), 0.0, 1.0 ), 5.0 );
+          float above = step( 0.0, faceDirection );
+          outgoingLight = mix( outgoingLight, uSky, clamp( 0.04 + 0.96 * fres, 0.0, 1.0 ) * 0.6 * above );
+          diffuseColor.a = mix( diffuseColor.a, 1.0, fres * above * 0.8 );
+        }
+        #include <opaque_fragment>`,
+      );
+  };
+  return mat;
+}
+const WATER_MATERIAL = makeWaterMaterial();
 
 function Water() {
-  return (
-    <mesh>
-      <sphereGeometry args={[PLANET.radius + SEA, 192, 128]} />
-      <meshStandardMaterial color="#1d5f96" transparent opacity={0.8} roughness={0.12} metalness={0.2} side={THREE.DoubleSide} depthWrite={false} />
-    </mesh>
-  );
-}
-
-/** Drifting cumulus clouds: clusters of soft puffs in a layer above the ground. */
-function Clouds() {
-  const group = useRef();
-  const mesh = useRef();
-  const puffs = useMemo(() => {
-    const r = rng(314);
-    const out = [];
-    const up = new THREE.Vector3(0, 1, 0);
-    for (let c = 0; c < 70; c++) {
-      const z = r() * 2 - 1;
-      const t = r() * Math.PI * 2;
-      const s = Math.sqrt(1 - z * z);
-      const dir = new THREE.Vector3(s * Math.cos(t), s * Math.sin(t), z);
-      const altitude = 32 + r() * 14;
-      const q = new THREE.Quaternion().setFromUnitVectors(up, dir);
-      const base = dir.clone().multiplyScalar(PLANET.radius + altitude);
-      const count = 5 + Math.floor(r() * 7);
-      const spread = 4 + r() * 5;
-      for (let i = 0; i < count; i++) {
-        const off = new THREE.Vector3((r() - 0.5) * spread * 2, (r() - 0.3) * 1.5, (r() - 0.5) * spread).applyQuaternion(q);
-        const size = 2 + r() * 3;
-        out.push({ pos: base.clone().add(off), q, scale: new THREE.Vector3(size * 1.3, size * 0.7, size) });
-      }
-    }
-    return out;
-  }, []);
-
-  useLayoutEffect(() => {
-    const m = new THREE.Matrix4();
-    puffs.forEach((p, i) => mesh.current.setMatrixAt(i, m.compose(p.pos, p.q, p.scale)));
-    mesh.current.instanceMatrix.needsUpdate = true;
-    mesh.current.computeBoundingSphere();
-  }, [puffs]);
-
-  const cloudMat = useRef();
+  const { scene } = useThree();
   useFrame((_, dt) => {
-    group.current.rotation.y += dt * 0.004; // slow drift around the planet
-    cloudMat.current.emissiveIntensity = 0.18 * (1 - 0.92 * GLOW.night); // no glowing clouds at night
+    const u = WATER_MATERIAL.userData.uniforms;
+    u.uTime.value += dt;
+    if (scene.fog) u.uSky.value.copy(scene.fog.color);
   });
-
   return (
-    <group ref={group}>
-      <instancedMesh ref={mesh} args={[null, null, puffs.length]} raycast={() => null}>
-        <icosahedronGeometry args={[1, 2]} />
-        <meshStandardMaterial ref={cloudMat} color="#ffffff" emissive="#dfe6ef" emissiveIntensity={0.18} roughness={1} transparent opacity={0.9} />
-      </instancedMesh>
-    </group>
+    <mesh material={WATER_MATERIAL}>
+      <sphereGeometry args={[PLANET.radius + SEA, 256, 160]} />
+    </mesh>
   );
 }
 
@@ -174,7 +230,7 @@ function Atmosphere() {
           varying vec3 vNormal; varying vec3 vView;
           void main() {
             float rim = pow(1.0 - abs(dot(vNormal, vView)), 3.0);
-            gl_FragColor = vec4(0.45, 0.72, 1.0, 1.0) * rim * 0.9;
+            gl_FragColor = vec4(pow(vec3(0.45, 0.72, 1.0) * rim * 0.9, vec3(2.2)), rim * 0.9); // display → linear colour
           }`,
       }),
     [],
@@ -203,10 +259,7 @@ const SATELLITE_MATERIAL = new THREE.MeshStandardMaterial({ vertexColors: true, 
 function SatelliteShape({ shape }) {
   const ref = useRef();
   const items = useMemo(() => SATELLITES.filter((s) => s.shape === shape), [shape]);
-  const geometry = useMemo(() => {
-    const seed = 2000 + shape * 31;
-    return rock(rng(seed), { angular: shape % 2 === 1, moss: false, base: new THREE.Color('#8f8a82') });
-  }, [shape]);
+  const geometry = SATELLITE_GEOMETRIES[shape];
   const m = useMemo(() => new THREE.Matrix4(), []);
   useFrame(() => {
     const mesh = ref.current;
@@ -224,6 +277,7 @@ export default function World() {
       <Water />
       <Atmosphere />
       <Flora body={PLANET} />
+      <Grass />
       <Glow />
       <Moon />
       {Array.from({ length: SATELLITE_SHAPES }, (_, i) => <SatelliteShape key={i} shape={i} />)}

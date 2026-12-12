@@ -127,8 +127,10 @@ const sumWaves = (waves, d) => {
 };
 
 /* ---------- Terrain height functions (input: unit direction from the body's center) ---------- */
-const PLANET_WAVES = makeWaves(42, 18, 3, 1.1, 4.8);
-const planetHeight = (d) => 2.9 + sumWaves(PLANET_WAVES, d);
+// Broad landforms, plus finer waves that ruffle the coastlines into coves, spits and islets.
+export const PLANET_WAVES = [...makeWaves(42, 18, 3, 1.1, 4.8), ...makeWaves(91, 14, 26, 3.2, 0.7)]; // also compiled into GLSL (canopy.js)
+export const PLANET_BASE_HEIGHT = 2.9;
+const planetHeight = (d) => PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVES, d);
 
 const MOON_WAVES = makeWaves(77, 8, 2, 1.4, 0.7);
 const CRATERS = (() => {

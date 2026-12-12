@@ -4,7 +4,7 @@
 import { useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOON } from './world.js';
+import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOON, rng, randomUnit } from './world.js';
 import { GLOW } from './glow.js';
 
 const DOME_RADIUS = 2000;
@@ -21,7 +21,7 @@ const smoothstep = (a, b, x) => {
 const daylight = (up) => smoothstep(-0.25, 0.15, up.dot(SUN_DIR));
 
 const NIGHT_HAZE = new THREE.Color('#05070f');
-const DAY_HAZE = new THREE.Color('#a9c8e8');
+const DAY_HAZE = new THREE.Color('#bfcdd6');
 const SUNSET_HAZE = new THREE.Color('#e8936a');
 const NIGHT_SKY_LIGHT = new THREE.Color('#2a3d6b'); // moonlit blue
 const SUN_NOON = new THREE.Color('#fff4e2');
@@ -30,27 +30,151 @@ const WHITE = new THREE.Color('#ffffff');
 const GROUND_BOUNCE = new THREE.Color('#8a9478');
 const UNDERWATER = new THREE.Color('#0f4a6b');
 
-function Starfield({ materialRef }) {
-  const geometry = useMemo(() => {
-    const n = 5000;
-    const pos = new Float32Array(n * 3);
-    const col = new Float32Array(n * 3);
-    const v = new THREE.Vector3();
-    const c = new THREE.Color();
-    for (let i = 0; i < n; i++) {
-      v.randomDirection().multiplyScalar(STAR_RADIUS);
-      v.toArray(pos, i * 3);
-      c.setHSL(0.55 + Math.random() * 0.15, 0.3, 0.6 + Math.random() * 0.4).toArray(col, i * 3);
+// The galaxy: a band of stars and glowing gas across the sky, brightest and warmest toward the
+// galactic core, split by dark dust lanes.
+const GALAXY_POLE = new THREE.Vector3(0.35, 0.62, -0.7).normalize(); // normal of the galactic plane
+const GALAXY_CORE = new THREE.Vector3().crossVectors(GALAXY_POLE, new THREE.Vector3(1, 0, 0)).normalize();
+
+function gaussian(r) {
+  return Math.sqrt(-2 * Math.log(1 - r())) * Math.cos(2 * Math.PI * r());
+}
+
+function makeStars() {
+  const r = rng(9001);
+  const n = 22000;
+  const pos = new Float32Array(n * 3);
+  const col = new Float32Array(n * 3);
+  const size = new Float32Array(n);
+  const v = new THREE.Vector3();
+  const c = new THREE.Color();
+  const t1 = GALAXY_CORE;
+  const t2 = new THREE.Vector3().crossVectors(GALAXY_POLE, t1);
+  for (let i = 0; i < n; i++) {
+    const kind = r();
+    if (kind < 0.3) {
+      v.copy(randomUnit(r)); // scattered across the whole sky
+    } else {
+      // In the band: thin in latitude, and bunched toward the core.
+      const core = kind > 0.78;
+      const lon = core ? gaussian(r) * 0.45 : r() * Math.PI * 2;
+      const lat = gaussian(r) * (core ? 0.13 : r() < 0.5 ? 0.05 : 0.12);
+      v.copy(t1).multiplyScalar(Math.cos(lon) * Math.cos(lat))
+        .addScaledVector(t2, Math.sin(lon) * Math.cos(lat))
+        .addScaledVector(GALAXY_POLE, Math.sin(lat));
     }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    return g;
-  }, []);
+    v.normalize().multiplyScalar(STAR_RADIUS).toArray(pos, i * 3);
+    // Mostly faint; a few bright ones. Blue-white, white, and warm toward the core.
+    const bright = r() ** 7;
+    size[i] = 0.75 + bright * 3.4;
+    const warm = THREE.MathUtils.clamp(v.dot(t1) / STAR_RADIUS, 0, 1) * 0.5 + r() * 0.5;
+    c.setHSL(THREE.MathUtils.lerp(0.6, 0.09, warm * warm), 0.25 + 0.35 * r(), 0.55 + 0.45 * bright + r() * 0.2);
+    c.multiplyScalar(0.35 + 0.65 * Math.max(bright * 3, r()));
+    c.toArray(col, i * 3);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+  return g;
+}
+
+function makeStarMaterial(opacity) {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    fog: false,
+    uniforms: { uOpacity: opacity, uPixel: { value: 1 }, uTime: { value: 0 } },
+    vertexShader: /* glsl */ `
+      uniform float uPixel, uTime;
+      attribute vec3 color;
+      attribute float aSize;
+      varying vec3 vColor;
+      void main() {
+        // The brightest stars twinkle slightly.
+        float tw = 1.0 + 0.25 * step(2.0, aSize) * sin(uTime * 3.0 + position.x * 0.37 + position.z * 0.11);
+        vColor = color * tw;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = aSize * uPixel;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform float uOpacity;
+      varying vec3 vColor;
+      void main() {
+        float d = length(gl_PointCoord - 0.5) * 2.0;
+        float a = exp(-d * d * 4.0) * uOpacity;
+        gl_FragColor = vec4(pow(vColor, vec3(2.2)) * a * 1.6, a);
+      }`,
+  });
+}
+
+function makeGalaxyMaterial(opacity) {
+  return new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    fog: false,
+    uniforms: { uOpacity: opacity, uPole: { value: GALAXY_POLE }, uCore: { value: GALAXY_CORE } },
+    vertexShader: /* glsl */ `
+      varying vec3 vDir;
+      void main() {
+        vDir = position;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform float uOpacity;
+      uniform vec3 uPole, uCore;
+      varying vec3 vDir;
+      float hash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+      float noise(vec3 p) {
+        vec3 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x), mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y),
+                   mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x), mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+      }
+      float fbm(vec3 p) {
+        float s = 0.0, a = 0.5;
+        for (int i = 0; i < 5; i++) { s += a * noise(p); p *= 2.07; a *= 0.5; }
+        return s;
+      }
+      void main() {
+        vec3 d = normalize(vDir);
+        float lat = dot(d, uPole);
+        float toCore = dot(d, uCore) * 0.5 + 0.5;          // 1 toward the core, 0 opposite
+        float coreGlow = pow(toCore, 6.0);
+        // Wavy band edges, wider around the core.
+        float wobble = (fbm(d * 3.0) - 0.5) * 0.12;
+        float width = 0.09 + 0.12 * coreGlow;
+        float band = exp(-pow((lat + wobble) / width, 2.0));
+        float clouds = fbm(d * 7.0 + 3.1);
+        float glow = band * (0.2 + 1.1 * clouds * clouds) * (1.0 + 1.6 * coreGlow);
+        glow += exp(-pow(lat / 0.07, 2.0)) * pow(toCore, 30.0) * 1.2; // the bright bulge
+        // Dark dust lanes along the middle of the band.
+        float dust = smoothstep(0.45, 0.7, fbm(d * 11.0 + 7.7)) * exp(-pow((lat - 0.015 + wobble * 0.5) / (width * 0.45), 2.0));
+        glow *= 1.0 - 0.85 * dust;
+        vec3 col = mix(vec3(0.72, 0.8, 1.0), vec3(1.0, 0.78, 0.55), coreGlow);
+        col *= glow * 0.22 * uOpacity;
+        gl_FragColor = vec4(pow(col, vec3(2.2)) * 3.0, 1.0);
+      }`,
+  });
+}
+
+function Starfield({ opacity }) {
+  const geometry = useMemo(makeStars, []);
+  const material = useMemo(() => makeStarMaterial(opacity), [opacity]);
+  const galaxy = useMemo(() => makeGalaxyMaterial(opacity), [opacity]);
+  useFrame(({ clock, gl }) => {
+    material.uniforms.uTime.value = clock.elapsedTime;
+    material.uniforms.uPixel.value = gl.getPixelRatio();
+  });
   return (
-    <points geometry={geometry} renderOrder={-2} frustumCulled={false}>
-      <pointsMaterial ref={materialRef} size={1.6} sizeAttenuation={false} vertexColors transparent depthWrite={false} fog={false} />
-    </points>
+    <>
+      <mesh material={galaxy} renderOrder={-3} frustumCulled={false}>
+        <sphereGeometry args={[STAR_RADIUS * 0.98, 64, 32]} />
+      </mesh>
+      <points geometry={geometry} material={material} renderOrder={-2} frustumCulled={false} />
+    </>
   );
 }
 
@@ -99,14 +223,15 @@ function makeSkyMaterial() {
 
         float alpha = uDensity * (0.12 + 0.88 * day);
         alpha = max(alpha, disc * uDensity);
-        gl_FragColor = vec4(col, alpha);
+        // Authored as display colours; the post-processing pipeline expects linear light.
+        gl_FragColor = vec4(pow(col, vec3(2.2)), alpha);
       }`,
   });
 }
 
 export default function Sky() {
   const { scene } = useThree();
-  const starMat = useRef();
+  const starOpacity = useMemo(() => ({ value: 1 }), []);
   const hemi = useRef();
   const dome = useRef();
   const stars = useRef();
@@ -139,12 +264,12 @@ export default function Sky() {
     skyMaterial.uniforms.uDensity.value = density;
 
     // Stars fade out under a bright sky.
-    starMat.current.opacity = 1 - density * day * 0.97;
+    starOpacity.value = 1 - density * day * 0.97;
 
     // Haze: sky-coloured, thick near the ground, gone in space.
     haze.copy(NIGHT_HAZE).lerp(DAY_HAZE, day).lerp(SUNSET_HAZE, sunset * 0.45);
     fog.color.copy(haze);
-    fog.density = 0.0032 * density;
+    fog.density = 0.0085 * density;
     // Under the sea surface (and above the seabed): murky blue water.
     const camR = camera.position.length();
     if (camR < PLANET_RADIUS + SEA && camR > PLANET_RADIUS + PLANET.height(up) - 0.5) {
@@ -152,7 +277,7 @@ export default function Sky() {
       fog.density = 0.07;
     }
 
-    // Night where the camera is: the glowing mushrooms and fireflies brighten.
+    // Night where the camera is: the fireflies come out.
     GLOW.night = 1 - day;
 
     // Sunlight: warm gold near sunrise/sunset, soft white at midday, fading through twilight.
@@ -175,7 +300,7 @@ export default function Sky() {
   return (
     <>
       <group ref={stars}>
-        <Starfield materialRef={starMat} />
+        <Starfield opacity={starOpacity} />
       </group>
       <mesh ref={dome} material={skyMaterial} renderOrder={-1} frustumCulled={false}>
         <sphereGeometry args={[DOME_RADIUS, 48, 32]} />

@@ -1,12 +1,13 @@
-// Procedurally modelled trees, bushes and rocks. Each species has several shape variants,
-// built once from noise-displaced primitives with baked vertex colours (bark detail, foliage
+// Procedurally modelled trees, bushes and rocks. Each species has several shape variants. Forest
+// trees are grown branch by branch (ezTree.js) with leaf cards; the rest are built once from noise-displaced primitives with baked vertex colours (bark detail, foliage
 // shading, rock crevices and moss), then drawn as instanced meshes.
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { mergeVertices, mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { rng } from './world.js';
 import { FLORA, SPECIES } from './flora.js';
-import { GLOW_COLORS, GLOW_MATERIAL } from './glow.js';
+import { LEAF_LIFT } from './glow.js';
+import { growTree, varyPreset, TREE_PRESETS, leafTexture } from './ezTree.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const Y = V(0, 1, 0);
@@ -43,7 +44,57 @@ function finish(geo, colorFn) {
     colorFn(p, n, c).toArray(colors, i * 3);
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('foliage', new THREE.BufferAttribute(new Float32Array(pos.count), 1));
   return geo.index ? geo.toNonIndexed() : geo;
+}
+
+/**
+ * Finish a piece of foliage so it reads as part of one soft, rounded crown: its normals are bent
+ * toward the crown's own shape (centre + radii), so separate lumps shade as a single canopy.
+ * Colour: shadowed and dark inside and underneath, sunlit and warmer on top.
+ */
+function finishFoliage(geo, centre, radii, blend, light, dark, noise) {
+  if (geo.attributes.uv) geo.deleteAttribute('uv');
+  geo.computeVertexNormals();
+  const pos = geo.attributes.position;
+  const nor = geo.attributes.normal;
+  const colors = new Float32Array(pos.count * 3);
+  const p = V();
+  const n = V();
+  const cn = V();
+  const c = new THREE.Color();
+  const sunlit = col('#c2c975');
+  for (let i = 0; i < pos.count; i++) {
+    p.fromBufferAttribute(pos, i);
+    n.fromBufferAttribute(nor, i);
+    cn.copy(p).sub(centre).divide(radii);
+    const outer = Math.min(1, cn.length()); // 0 at the heart of the crown, 1 at its surface
+    cn.normalize();
+    n.lerp(cn, blend).normalize();
+    nor.setXYZ(i, n.x, n.y, n.z);
+    const speck = 0.5 + 0.5 * noise(p.x * 3.5, p.y * 3.5, p.z * 3.5);
+    c.copy(dark).lerp(light, THREE.MathUtils.clamp(0.25 + 0.5 * n.y * 0.5 + 0.35 * outer + 0.2 * speck, 0, 1));
+    c.lerp(sunlit, Math.max(0, n.y) ** 2 * 0.25 * outer);
+    c.toArray(colors, i * 3);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('foliage', new THREE.BufferAttribute(new Float32Array(pos.count).fill(1), 1));
+  return geo.index ? geo.toNonIndexed() : geo;
+}
+
+/** A soft crown: many small leaf clusters through an ellipsoid (mostly near its surface), lit as one. */
+function canopy(centre, radii, count, clumpSize, noise, r, light, dark, parts, blend = 0.72) {
+  for (let i = 0; i < count; i++) {
+    const dir = V(r() - 0.5, r() - 0.5, r() - 0.5).normalize();
+    if (dir.y < -0.5) dir.y *= 0.5; // fewer clusters hanging underneath
+    const depth = 0.55 + 0.4 * Math.sqrt(r());
+    const at = dir.multiply(radii).multiplyScalar(depth).add(centre);
+    const size = clumpSize * (0.7 + r() * 0.5);
+    const g = lumpyBall(size, 1, noise, 0.35, 2.4);
+    g.scale(1.1, 0.85, 1.1);
+    g.translate(at.x, at.y, at.z);
+    parts.push(finishFoliage(g, centre, radii, blend, light, dark, noise));
+  }
 }
 
 function displace(geo, fn) {
@@ -93,120 +144,16 @@ function limb(a, b, r0, r1, noise, { radial = 8, segments = 5, bend = 0, bendDir
   });
 }
 
-/** Leafy clump with fake self-shadowing: darker underneath and inside, lighter on top. */
-function leafClump(center, radius, scaleVec, noise, light, dark, detail = 2) {
-  const g = lumpyBall(radius, detail, noise, 0.32, 2.2);
-  g.scale(scaleVec.x, scaleVec.y, scaleVec.z);
-  g.translate(center.x, center.y, center.z);
-  return finish(g, (p, n, c) => {
-    const up = 0.5 + 0.5 * n.y;
-    const speck = 0.5 + 0.5 * noise(p.x * 6, p.y * 6, p.z * 6);
-    return c.copy(dark).lerp(light, up * 0.75 + speck * 0.25);
-  });
-}
 
 const col = (hex) => new THREE.Color(hex);
 
 /* ---------- Species ---------- */
-function conifer(r) {
-  const noise = makeNoise(r);
-  const H = 5.2 + r() * 1.6;
-  const parts = [limb(V(0, 0, 0), V(0, H, 0), 0.24, 0.05, noise, { barkColor: col('#4a3424'), barkColor2: col('#2e2118') })];
-  const tiers = 6 + Math.floor(r() * 3);
-  const light = col('#3f6f3a').offsetHSL((r() - 0.5) * 0.04, 0, 0);
-  const dark = col('#16301a');
-  for (let i = 0; i < tiers; i++) {
-    const t = i / (tiers - 1);
-    const y = 1.0 + t * (H - 1.4);
-    const rad = (1.75 - 1.45 * t) * (0.9 + r() * 0.2);
-    const h = 1.5 - 0.4 * t;
-    const g = new THREE.ConeGeometry(rad, h, 12, 2, false);
-    g.deleteAttribute('uv');
-    const phase = r() * 6.28;
-    displace(g, (v) => {
-      const rimness = Math.max(0, 0.5 - v.y / h); // 0 at tip, 1 at rim
-      const ang = Math.atan2(v.z, v.x);
-      const jag = 1 + 0.2 * Math.sin(ang * 7 + phase) * rimness + 0.08 * noise(v.x * 3, y, v.z * 3);
-      v.x *= jag;
-      v.z *= jag;
-      v.y -= rimness * rimness * 0.35; // drooping branch tips
-    });
-    g.translate(0, y + h / 2, 0);
-    parts.push(finish(g, (p, n, c) => {
-      const up = 0.5 + 0.5 * n.y;
-      const k = 0.5 + 0.5 * noise(p.x * 5, p.y * 5, p.z * 5);
-      return c.copy(dark).lerp(light, up * 0.7 + k * 0.3);
-    }));
-  }
-  return parts;
-}
-
-function broadleaf(r) {
-  const noise = makeNoise(r);
-  const H = 2.4 + r() * 0.8;
-  const bark = col('#5a4330');
-  const bark2 = col('#3a2a1d');
-  const bendDir = V(r() - 0.5, 0, r() - 0.5).normalize();
-  const top = V(bendDir.x * 0.35, H, bendDir.z * 0.35);
-  const parts = [limb(V(0, 0, 0), top, 0.34, 0.2, noise, { bend: 0.08, bendDir, barkColor: bark, barkColor2: bark2 })];
-  const light = col('#64a03f').offsetHSL((r() - 0.5) * 0.06, 0, 0);
-  const dark = col('#2d4f20');
-  const crown = V(top.x, H + 1.2, top.z);
-  const branches = 3 + Math.floor(r() * 2);
-  for (let i = 0; i < branches; i++) {
-    const a = (i / branches) * Math.PI * 2 + r() * 0.6;
-    const end = crown.clone().add(V(Math.cos(a) * (1.0 + r() * 0.6), 0.2 + r() * 0.8, Math.sin(a) * (1.0 + r() * 0.6)));
-    parts.push(limb(top.clone().multiplyScalar(0.92), end, 0.14, 0.05, noise, { radial: 6, segments: 2, barkColor: bark, barkColor2: bark2 }));
-    parts.push(leafClump(end, 1.0 + r() * 0.5, V(1.1, 0.8, 1.1), noise, light, dark));
-  }
-  parts.push(leafClump(crown.clone().add(V(0, 0.6, 0)), 1.5 + r() * 0.3, V(1.2, 0.85, 1.2), noise, light, dark));
-  return parts;
-}
-
-function birch(r) {
-  const noise = makeNoise(r);
-  const H = 4.6 + r() * 1.4;
-  const bendDir = V(r() - 0.5, 0, r() - 0.5).normalize();
-  const parts = [];
-  const trunk = limb(V(0, 0, 0), V(0, H, 0), 0.16, 0.06, noise, { bend: 0.05, bendDir, barkColor: col('#e9e6df'), barkColor2: col('#d5d0c6') });
-  // Black birch-bark marks.
-  const c = trunk.attributes.color;
-  const p = trunk.attributes.position;
-  for (let i = 0; i < p.count; i++) {
-    const m = noise(p.getX(i) * 20, p.getY(i) * 9, p.getZ(i) * 20);
-    if (m > 0.55) c.setXYZ(i, 0.12, 0.11, 0.1);
-  }
-  parts.push(trunk);
-  const light = col('#8cbf4f').offsetHSL((r() - 0.5) * 0.05, 0, 0);
-  const dark = col('#355a22');
-  const clumps = 4 + Math.floor(r() * 3);
-  for (let i = 0; i < clumps; i++) {
-    const y = H * (0.55 + 0.45 * (i / clumps)) + 0.3;
-    const a = r() * Math.PI * 2;
-    const off = (1 - i / clumps) * 0.6 + 0.15;
-    const at = V(Math.cos(a) * off + bendDir.x * 0.05 * H, y, Math.sin(a) * off + bendDir.z * 0.05 * H);
-    parts.push(leafClump(at, 0.65 + r() * 0.35, V(0.9, 1.25, 0.9), noise, light, dark, 1));
-  }
-  return parts;
-}
-
-function pine(r) {
-  const noise = makeNoise(r);
-  const H = 6.2 + r() * 1.4;
-  const bendDir = V(r() - 0.5, 0, r() - 0.5).normalize();
-  const parts = [limb(V(0, 0, 0), V(0, H, 0), 0.24, 0.1, noise, { bend: 0.06, bendDir, barkColor: col('#8a5536'), barkColor2: col('#5b3622') })];
-  const light = col('#3c6b44');
-  const dark = col('#142a1c');
-  const topX = bendDir.x * 0.06 * H;
-  const topZ = bendDir.z * 0.06 * H;
-  for (let i = 0; i < 4 + Math.floor(r() * 2); i++) {
-    const a = r() * Math.PI * 2;
-    const y = H - 1.4 + r() * 1.6;
-    const off = 0.4 + r() * 0.7;
-    const at = V(topX + Math.cos(a) * off, y, topZ + Math.sin(a) * off);
-    if (off > 0.6) parts.push(limb(V(topX * 0.8, y - 0.5, topZ * 0.8), at, 0.07, 0.04, noise, { radial: 5, segments: 1, barkColor: col('#6a4029'), barkColor2: col('#4a2c1b') }));
-    parts.push(leafClump(at, 0.9 + r() * 0.4, V(1.3, 0.55, 1.3), noise, light, dark));
-  }
+/** A procedural tree (ezTree.js): wood parts, with its leaf cards attached as parts.leaves. */
+function ezTree(species, r, extra) {
+  const { wood, leaves } = growTree(varyPreset(TREE_PRESETS[species], r), r);
+  const parts = [wood, ...(extra ? extra(r) : [])];
+  parts.leaves = leaves;
+  parts.texture = TREE_PRESETS[species].texture;
   return parts;
 }
 
@@ -299,10 +246,9 @@ function bush(r, flowers = false) {
     const a = r() * Math.PI * 2;
     const off = r() * 0.45;
     const rad = 0.4 + r() * 0.35;
-    const at = V(Math.cos(a) * off, rad * 0.75, Math.sin(a) * off);
-    spots.push([at, rad]);
-    parts.push(leafClump(at, rad, V(1.15, 0.8, 1.15), noise, light, dark, 1));
+    spots.push([V(Math.cos(a) * off, rad * 0.75, Math.sin(a) * off), rad]);
   }
+  canopy(V(0, 0.55, 0), V(0.95, 0.6, 0.95), 9, 0.52, noise, r, light, dark, parts, 0.7);
   if (flowers) {
     const petal = col(['#f2a7c9', '#f5e05a', '#f4f1ea', '#c79af2'][Math.floor(r() * 4)]);
     for (let i = 0; i < 26; i++) {
@@ -317,75 +263,28 @@ function bush(r, flowers = false) {
   return parts;
 }
 
-/** One mushroom: pale stem, domed cap in its glow colour with brighter spots, glowing gills. */
-function mushroom(r, at, height, capR, glow, parts) {
-  const lean = V(r() - 0.5, 0, r() - 0.5).normalize();
-  const tilt = (r() - 0.3) * 0.35;
-  const q = new THREE.Quaternion().setFromAxisAngle(V(lean.z, 0, -lean.x), tilt);
-  const place = (g) => {
-    g.applyQuaternion(q);
-    g.translate(at.x, at.y, at.z);
-    return g;
-  };
-  const stemCol = col('#b9b19c');
-  const stem = new THREE.CylinderGeometry(capR * 0.22, capR * 0.32, height, 7, 3);
-  stem.translate(0, height / 2, 0);
-  parts.push(place(finish(stem, (p, n, c) => c.copy(stemCol).multiplyScalar(0.75 + 0.25 * (p.y / height)))));
-
-  const capH = 0.5 + r() * 0.35;
-  const cap = new THREE.SphereGeometry(capR, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2);
-  cap.scale(1, capH, 1);
-  cap.translate(0, height, 0);
-  const spot = glow.clone().lerp(col('#ffffff'), 0.55);
-  const deep = glow.clone().multiplyScalar(0.55);
-  const spots = Array.from({ length: 5 }, () => V(r() - 0.5, 0.5 + r() * 0.5, r() - 0.5).normalize());
-  parts.push(place(finish(cap, (p, n, c) => {
-    const d = V(p.x, (p.y - height) / capH, p.z).normalize();
-    c.copy(deep).lerp(glow, 0.35 + 0.65 * (1 - d.y)); // brightest toward the rim
-    if (spots.some((s) => s.dot(d) > 0.96)) c.copy(spot);
-    return c;
-  })));
-
-  const gills = new THREE.CircleGeometry(capR * 0.97, 12);
-  gills.rotateX(Math.PI / 2); // facing down
-  gills.translate(0, height + 0.002, 0);
-  parts.push(place(finish(gills, (p, n, c) => c.copy(glow))));
-}
-
-/** A little cluster of glowing mushrooms, about 0.1–0.4 m tall at scale 1. */
-function glowshroom(r, variant) {
-  const glow = GLOW_COLORS[variant % GLOW_COLORS.length];
+/** Canopy tree: a tall straight trunk on buttress roots, branching up into the high canopy. */
+/** Buttress roots flaring out from a giant's trunk. */
+function buttressRoots(r) {
+  const noise = makeNoise(r);
+  const bark = col('#6f6252');
+  const bark2 = col('#463b30');
   const parts = [];
-  const n = 3 + Math.floor(r() * 5);
-  for (let i = 0; i < n; i++) {
-    const a = r() * Math.PI * 2;
-    const off = i === 0 ? 0 : 0.08 + r() * 0.3;
-    const h = 0.1 + r() * 0.3;
-    mushroom(r, V(Math.cos(a) * off, 0, Math.sin(a) * off), h, 0.04 + h * 0.3 + r() * 0.03, glow, parts);
-  }
-  return parts;
-}
-
-/** A tall glowcap, about 1.4 m at scale 1, with a few small ones at its foot. */
-function glowcap(r, variant) {
-  const glow = GLOW_COLORS[variant % GLOW_COLORS.length];
-  const parts = [];
-  mushroom(r, V(0, 0, 0), 1.1 + r() * 0.4, 0.45 + r() * 0.15, glow, parts);
-  const n = 2 + Math.floor(r() * 3);
-  for (let i = 0; i < n; i++) {
-    const a = r() * Math.PI * 2;
-    const off = 0.35 + r() * 0.3;
-    const h = 0.15 + r() * 0.35;
-    mushroom(r, V(Math.cos(a) * off, 0, Math.sin(a) * off), h, 0.06 + h * 0.3, glow, parts);
+  const roots = 4 + Math.floor(r() * 3);
+  for (let i = 0; i < roots; i++) {
+    const a = (i / roots) * Math.PI * 2 + r() * 0.5;
+    const from = V(Math.cos(a) * 0.3, 1.8 + r() * 0.8, Math.sin(a) * 0.3);
+    const out = 1.5 + r() * 0.8;
+    parts.push(limb(from, V(Math.cos(a) * out, -0.15, Math.sin(a) * out), 0.32, 0.1, noise, { radial: 5, segments: 2, bend: 0.15, bendDir: V(Math.cos(a), 0.6, Math.sin(a)), barkColor: bark, barkColor2: bark2 }));
   }
   return parts;
 }
 
 /** Boulder or fractured rock: lumpy sphere, optionally sliced by planes; crevices darker, moss on top. */
-export function rock(r, { angular, moss, base }) {
+export function rock(r, { angular, moss, base, detailLevel = 3 }) {
   const noise = makeNoise(r);
   const detail = makeNoise(r);
-  let g = new THREE.IcosahedronGeometry(1, 3);
+  let g = new THREE.IcosahedronGeometry(1, detailLevel);
   g.deleteAttribute('normal');
   g.deleteAttribute('uv');
   g = mergeVertices(g);
@@ -487,46 +386,69 @@ function coral(r) {
 const BUILDERS = {
   kelp,
   coral,
-  conifer,
-  broadleaf,
-  birch,
-  pine,
+  broadleaf: (r) => ezTree('broadleaf', r),
+  birch: (r) => ezTree('birch', r),
+  pine: (r) => ezTree('pine', r),
+  spreader: (r) => ezTree('spreader', r),
   palm,
   dead,
   bush: (r) => bush(r, false),
   flowerBush: (r) => bush(r, true),
-  boulder: (r) => [rock(r, { angular: false, moss: true, base: col('#8a857c') })],
-  shard: (r) => [rock(r, { angular: true, moss: true, base: col('#7a7672') })],
-  moonRock: (r) => [rock(r, { angular: r() < 0.5, moss: false, base: col('#a29e97') })],
-  glowshroom,
-  glowcap,
+  boulder: (r) => [rock(r, { angular: false, moss: true, base: col('#8a857c'), detailLevel: 2 })],
+  shard: (r) => [rock(r, { angular: true, moss: true, base: col('#7a7672'), detailLevel: 2 })],
+  moonRock: (r) => [rock(r, { angular: r() < 0.5, moss: false, base: col('#a29e97'), detailLevel: 2 })],
+  giant: (r) => ezTree('giant', r, buttressRoots),
 };
 
+function softLeaves(mat) {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uLeafLift = LEAF_LIFT;
+    shader.vertexShader = 'attribute float foliage;\nvarying float vFoliage;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\n\tvFoliage = foliage;',
+    );
+    shader.fragmentShader = 'uniform float uLeafLift;\nvarying float vFoliage;\n' + shader.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance += diffuseColor.rgb * vFoliage * uLeafLift;',
+    );
+  };
+  return mat;
+}
+/** Leaf cards: a painted spray of leaves, cut out by an alpha test, lit from both sides. */
+const leafMaterials = {};
+const leafMaterial = (kind) =>
+  (leafMaterials[kind] ??= softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, map: leafTexture(kind), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.8 })));
+
 const MATERIALS = {
-  default: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }),
-  doubleSided: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }), // thin leaves: palms, kelp
+  default: softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 })),
+  doubleSided: softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide })), // thin leaves: palms, kelp
 };
 
 /* ---------- Rendering ---------- */
+const tmpQ = new THREE.Quaternion();
+const tmpLean = new THREE.Quaternion();
+const tmpTwist = new THREE.Quaternion();
+const tmpAxis = V();
+const tmpPos = V();
+/** The world matrix of one placed plant or rock (relative to its body's centre). */
+function instanceMatrix(it, m) {
+  tmpQ.setFromUnitVectors(Y, it.dir);
+  tmpAxis.set(Math.cos(it.leanAxis), 0, Math.sin(it.leanAxis));
+  tmpLean.setFromAxisAngle(tmpAxis, it.lean);
+  tmpTwist.setFromAxisAngle(Y, it.twist);
+  tmpQ.multiply(tmpLean).multiply(tmpTwist);
+  tmpPos.copy(it.base).addScaledVector(it.dir, -it.sink);
+  return m.compose(tmpPos, tmpQ, it.scale);
+}
+
 function SpeciesVariant({ geometry, material, items }) {
   const ref = useRef();
   useLayoutEffect(() => {
     const mesh = ref.current;
     const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const qLean = new THREE.Quaternion();
-    const qTwist = new THREE.Quaternion();
-    const axis = V();
-    const pos = V();
     const c = new THREE.Color();
     items.forEach((it, i) => {
-      q.setFromUnitVectors(Y, it.dir);
-      axis.set(Math.cos(it.leanAxis), 0, Math.sin(it.leanAxis));
-      qLean.setFromAxisAngle(axis, it.lean);
-      qTwist.setFromAxisAngle(Y, it.twist);
-      q.multiply(qLean).multiply(qTwist);
-      pos.copy(it.base).addScaledVector(it.dir, -it.sink);
-      mesh.setMatrixAt(i, m.compose(pos, q, it.scale));
+      mesh.setMatrixAt(i, instanceMatrix(it, m));
       mesh.setColorAt(i, c.setRGB(it.tint, it.tint, it.tint).offsetHSL(it.hue, 0, 0));
     });
     mesh.instanceMatrix.needsUpdate = true;
@@ -545,9 +467,11 @@ export default function Flora({ body }) {
         const items = FLORA.filter((it) => it.body === body && it.species === species && it.variant === v);
         seed += 17;
         if (!items.length) continue;
-        const geometry = mergeGeometries(BUILDERS[species](rng(seed), v));
+        const parts = BUILDERS[species](rng(seed), v);
+        const geometry = mergeGeometries(parts);
         geometry.computeBoundingSphere();
-        out.push({ key: `${species}-${v}`, geometry, items, material: species.startsWith('glow') ? GLOW_MATERIAL : species === 'palm' || species === 'kelp' ? MATERIALS.doubleSided : MATERIALS.default });
+        if (parts.leaves) out.push({ key: `${species}-${v}-leaves`, geometry: parts.leaves, items, material: leafMaterial(parts.texture) });
+        out.push({ key: `${species}-${v}`, geometry, items, material: species === 'palm' || species === 'kelp' ? MATERIALS.doubleSided : MATERIALS.default });
       }
     }
     return out;

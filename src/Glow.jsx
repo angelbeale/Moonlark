@@ -1,11 +1,10 @@
-// Soft light around the glowing mushrooms, and swarms of fireflies drifting over the forest
-// floor. Both are additive point sprites: faint by day, bright at night.
+// Swarms of fireflies drifting over the forest floor: additive point sprites that come out at night.
 import { useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { PLANET, SEA, rng, randomUnit } from './world.js';
-import { FLORA, forestNoise } from './flora.js';
-import { GLOW, GLOW_COLORS, GLOW_MATERIAL, FIREFLY_COLOR } from './glow.js';
+import { forestNoise } from './flora.js';
+import { GLOW, FIREFLY_COLOR, LEAF_LIFT } from './glow.js';
 
 const SWARMS = 70;
 const PER_SWARM = 24;
@@ -26,15 +25,6 @@ function buildPoints() {
     phase.push(r());
     kind.push(k);
   };
-
-  // A halo over every glowing mushroom.
-  for (const it of FLORA) {
-    if (it.species !== 'glowshroom' && it.species !== 'glowcap') continue;
-    const tall = it.species === 'glowcap';
-    const s = it.scale.y;
-    const p = it.base.clone().addScaledVector(it.dir, (tall ? 1.3 : 0.25) * s);
-    add(p, it.dir, GLOW_COLORS[it.variant % GLOW_COLORS.length], (tall ? 5.5 : 2.2) * s, 0);
-  }
 
   // Firefly swarms over forest and meadow, a little above the ground.
   let swarms = 0;
@@ -114,8 +104,7 @@ export default function Glow() {
     u.uNight.value = GLOW.night;
     // Sprite size in metres → pixels at distance 1.
     u.uScale.value = (size.height * gl.getPixelRatio() * 0.5) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
-    // The mushrooms themselves glow brighter as night falls.
-    GLOW_MATERIAL.emissiveIntensity = THREE.MathUtils.lerp(0.35, 2.6, GLOW.night);
+    LEAF_LIFT.value = 0.12 * (1 - GLOW.night); // leaves stay dark at night
   });
   return <points geometry={geometry} material={material} frustumCulled={false} renderOrder={2} />;
 }

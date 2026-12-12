@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Character, useCharacterRefs, animateCharacter } from './Character.jsx';
 import { COLLIDERS } from './flora.js';
-import { SATELLITES, updateSatellites } from './satellites.js';
+import { SATELLITES, updateSatellites, satelliteContact } from './satellites.js';
 import * as THREE from 'three';
 import {
   BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_WALK_HEIGHT, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, JET_FUEL_TIME, JET_REFILL_TIME, gravityAt, groundRadius, startDirection,
@@ -21,6 +21,11 @@ const satPrev = new THREE.Vector3();
 const satPrevQ = new THREE.Quaternion();
 const satSpin = new THREE.Quaternion();
 const satVel = new THREE.Vector3();
+const satHit = { dist: 0, normal: new THREE.Vector3() };
+const bodyPoint = new THREE.Vector3();
+const FOOT_GAP = 0.04; // how far the feet rest above a satellite's surface
+const BODY_RADIUS = 0.35; // keeps the torso out of satellite rock
+const BODY_HEIGHT = 0.95; // feet → middle of the body
 const SAT_ORBIT_RATE = (Math.PI * 2) / MOON_PERIOD; // rad/s: satellites orbit with the moon
 
 const NO_KEYS = {}; // limp or shattered: no controls
@@ -439,13 +444,25 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
     s.onSat = null;
     s.onSatStand = null;
     for (const sat of SATELLITES) {
-      d.copy(s.pos).sub(sat.pos);
-      const min = sat.radius + 0.4;
-      const dist2 = d.lengthSq();
-      if (dist2 >= min * min || dist2 < 1e-8) continue;
-      const dist = Math.sqrt(dist2);
-      d.divideScalar(dist);
-      s.pos.addScaledVector(d, min - dist);
+      const reach = sat.extent + BODY_HEIGHT + BODY_RADIUS + 0.5;
+      if (s.pos.distanceToSquared(sat.pos) > reach * reach) continue;
+      // Collide against the rock's real shape: feet first, then the body.
+      let touched = false;
+      let standingHere = false;
+      satelliteContact(sat, s.pos, satHit);
+      if (satHit.dist < FOOT_GAP) {
+        s.pos.addScaledVector(satHit.normal, FOOT_GAP - satHit.dist);
+        d.copy(satHit.normal);
+        touched = true;
+        standingHere = satHit.normal.dot(up) > 0.4;
+      }
+      satelliteContact(sat, bodyPoint.copy(s.pos).addScaledVector(up, BODY_HEIGHT), satHit);
+      if (satHit.dist < BODY_RADIUS) {
+        s.pos.addScaledVector(satHit.normal, BODY_RADIUS - satHit.dist);
+        if (!touched) d.copy(satHit.normal);
+        touched = true;
+      }
+      if (!touched) continue;
       // Slamming into a satellite faster than CRASH_SPEED (relative to the moving rock) shatters you.
       if (sat !== prevSat && !s.broken) {
         satVel.copy(MOON_AXIS).multiplyScalar(SAT_ORBIT_RATE).cross(sat.pos);
@@ -460,7 +477,7 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
       const into = s.vel.dot(d);
       if (into < 0) s.vel.addScaledVector(d, -into);
       s.onSat = sat;
-      if (d.dot(up) > 0.4) {
+      if (standingHere) {
         // Standing on top: grip the rock (no sliding off) unless you're walking or jumping.
         s.onSatStand = sat;
         if (!hasInput && !jumped) s.vel.copy(d).multiplyScalar(Math.max(0, s.vel.dot(d)));

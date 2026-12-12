@@ -1,15 +1,16 @@
 // Where trees, bushes and rocks go. Placement follows the terrain: palms on beaches, mixed
-// broadleaf/birch/conifer forest in the lowlands (denser in forest patches), conifers, pines and
+// broadleaf/birch/pine forest in the lowlands (denser in forest patches), pines, birches and
 // dead snags higher up, bare rock on steep and alpine ground, and boulders on the moon.
 import * as THREE from 'three';
 import { PLANET, MOON, SEA, rng, randomUnit } from './world.js';
+import { forestNoise, canopyMask } from './canopy.js';
 
 /** variants: how many distinct shapes are generated; collide: trunk/rock radius at scale 1 (0 = walk through). */
 export const SPECIES = {
-  conifer: { variants: 3, collide: 0.3 },
-  broadleaf: { variants: 3, collide: 0.38 },
-  birch: { variants: 3, collide: 0.2 },
-  pine: { variants: 2, collide: 0.28 },
+  broadleaf: { variants: 6, collide: 0.4 },
+  birch: { variants: 4, collide: 0.22 },
+  pine: { variants: 4, collide: 0.36 },
+  spreader: { variants: 5, collide: 0.6 }, // broad umbrella crowns
   palm: { variants: 2, collide: 0.25 },
   kelp: { variants: 3, collide: 0 },
   coral: { variants: 4, collide: 0 },
@@ -19,8 +20,7 @@ export const SPECIES = {
   boulder: { variants: 4, collide: 0.8 },
   shard: { variants: 4, collide: 0.7 },
   moonRock: { variants: 4, collide: 0.8 },
-  glowshroom: { variants: 4, collide: 0 }, // little clusters of glowing mushrooms
-  glowcap: { variants: 4, collide: 0.22 }, // tall glowing mushrooms in deep forest
+  giant: { variants: 6, collide: 0.85 }, // canopy trees: tall trunks holding up the high canopy
 };
 
 const Y = new THREE.Vector3(0, 1, 0);
@@ -42,21 +42,19 @@ function slopeAt(body, d) {
   return Math.hypot(a, b) / (2 * e * body.radius);
 }
 
-/** Large-scale patchiness: where forests are thick (1) or sparse (0). */
-const forestNoise = (d) => {
-  const n = Math.sin(d.x * 5.1 + 1.7) * Math.sin(d.y * 4.3 + 0.4) + 0.6 * Math.sin(d.z * 7.7 + d.x * 3.1 + 2.2);
-  return THREE.MathUtils.clamp(0.5 + n * 0.45, 0, 1);
-};
 
-const SINK = { conifer: 0.15, broadleaf: 0.15, birch: 0.12, pine: 0.15, palm: 0.1, kelp: 0.1, coral: 0.12, dead: 0.15, bush: 0.15, flowerBush: 0.15, boulder: 0.32, shard: 0.3, moonRock: 0.35, glowshroom: 0.03, glowcap: 0.06 };
+const SINK = { spreader: 0.2, broadleaf: 0.15, birch: 0.12, pine: 0.15, palm: 0.1, kelp: 0.1, coral: 0.12, dead: 0.15, bush: 0.15, flowerBush: 0.15, boulder: 0.32, shard: 0.3, moonRock: 0.35, giant: 0.25 };
+const TREE_HEIGHT = { broadleaf: 12, birch: 14, pine: 18, spreader: 15, giant: 28 };
+const EZ_TREES = new Set(Object.keys(TREE_HEIGHT));
 const ROCKS = new Set(['boulder', 'shard', 'moonRock']);
 
 function makeItem(species, body, d, r, scale) {
   const isRock = ROCKS.has(species);
   const h = body.height(d);
-  const sx = isRock ? 0.75 + r() * 0.5 : 1;
+  // Rocks are squashed and stretched; forest trees vary in width, independently of height.
+  const sx = isRock ? 0.75 + r() * 0.5 : EZ_TREES.has(species) ? 0.8 + r() * 0.45 : 1;
   const sy = isRock ? 0.6 + r() * 0.5 : 0.85 + r() * 0.35;
-  const sz = isRock ? 0.75 + r() * 0.5 : 1;
+  const sz = isRock ? 0.75 + r() * 0.5 : EZ_TREES.has(species) ? sx * (0.9 + r() * 0.2) : 1;
   return {
     species,
     variant: Math.floor(r() * SPECIES[species].variants),
@@ -70,8 +68,8 @@ function makeItem(species, body, d, r, scale) {
     leanAxis: r() * Math.PI * 2,
     tint: 0.82 + r() * 0.3,
     hue: (r() - 0.5) * (isRock ? 0.02 : 0.05),
-    radius: SPECIES[species].collide * scale * (isRock ? Math.max(sx, sz) : 1),
-    height: isRock ? scale * sy * 0.75 : scale * sy * 5, // how tall it is for collisions
+    radius: SPECIES[species].collide * scale * Math.max(sx, sz),
+    height: isRock ? scale * sy * 0.75 : scale * sy * (TREE_HEIGHT[species] ?? 5), // how tall it is for collisions
   };
 }
 
@@ -93,7 +91,7 @@ function generatePlanet() {
   const r = rng(2024);
   const out = [];
   const count = { tree: 0, bush: 0, rock: 0, waterRock: 0, kelp: 0, coral: 0 };
-  const MAX = { tree: 1150, bush: 750, rock: 520, waterRock: 320, kelp: 420, coral: 260 };
+  const MAX = { tree: 780, bush: 750, rock: 520, waterRock: 320, kelp: 420, coral: 260 };
   const pick = (table) => {
     let u = r();
     for (const [name, p] of table) if ((u -= p) <= 0) return name;
@@ -160,9 +158,9 @@ function generatePlanet() {
     const treeDensity = (lowland ? 0.05 + 0.3 * forest : 0.03 + 0.14 * forest) * (1 - slope);
     if (u < treeDensity && count.tree < MAX.tree) {
       const species = lowland
-        ? pick([['broadleaf', 0.4], ['birch', 0.2], ['conifer', 0.25], ['pine', 0.15]])
-        : pick([['conifer', 0.6], ['pine', 0.34], ['dead', 0.06]]);
-      const scale = { broadleaf: 0.8 + r() * 0.5, birch: 0.8 + r() * 0.4, conifer: 0.75 + r() * 0.6, pine: 0.85 + r() * 0.45, dead: 0.7 + r() * 0.4 }[species];
+        ? pick([['broadleaf', 0.36], ['spreader', 0.2], ['birch', 0.24], ['pine', 0.2]])
+        : pick([['pine', 0.66], ['birch', 0.26], ['dead', 0.08]]);
+      const scale = { spreader: 0.7 + r() * 0.55, broadleaf: 0.7 + r() * 0.6, birch: 0.7 + r() * 0.5, pine: 0.7 + r() * 0.6, dead: 0.7 + r() * 0.4 }[species];
       out.push(makeItem(species, PLANET, d, r, scale));
       count.tree++;
     } else if (u < treeDensity + 0.05 + 0.05 * forest && count.bush < MAX.bush) {
@@ -188,33 +186,24 @@ function generateMoon() {
   return out;
 }
 
-/** Glowing mushrooms: clusters on the forest floor, tall glowcaps where the forest is deepest. */
-function generateGlow() {
-  const r = rng(555);
+/** Canopy trees: the forest's giants, 22–34 m tall, at least ~8 m apart. */
+function generateCanopyTrees() {
+  const r = rng(777);
   const out = [];
-  let small = 0;
-  let tall = 0;
-  for (let i = 0; i < 60000 && (small < 520 || tall < 80); i++) {
+  const minAngle = 8 / PLANET.radius;
+  for (let i = 0; i < 40000 && out.length < 320; i++) {
     const d = randomUnit(r);
-    const h = PLANET.height(d);
-    if (h < SEA + 1.1 || h > 8) continue;
-    const slope = slopeAt(PLANET, d);
-    if (slope > 0.45) continue;
-    const f = forestNoise(d);
-    const u = r();
-    if (f > 0.68 && u < 0.05 && tall < 80) {
-      out.push(makeItem('glowcap', PLANET, d, r, 0.9 + r() * 0.7));
-      tall++;
-    } else if (f > 0.45 && u < 0.12 + 0.25 * f && small < 520) {
-      out.push(makeItem('glowshroom', PLANET, d, r, 0.7 + r() * 0.9));
-      small++;
-    }
+    if (canopyMask(d) < 0.6 || slopeAt(PLANET, d) > 0.4) continue;
+    if (out.some((t) => t.dir.angleTo(d) < minAngle)) continue;
+    const it = makeItem('giant', PLANET, d, r, 0.8 + r() * 0.4);
+    it.lean *= 0.3; // tall trunks stand nearly straight
+    out.push(it);
   }
   return out;
 }
 
-export const FLORA = [...generatePlanet(), ...generateMoon(), ...generateGlow()];
-export { forestNoise };
+export const FLORA = [...generatePlanet(), ...generateMoon(), ...generateCanopyTrees()];
+export { forestNoise, slopeAt };
 
 /** Things you bump into: tree trunks and sizeable rocks. */
 export const COLLIDERS = FLORA.filter((it) => it.radius > 0.15);

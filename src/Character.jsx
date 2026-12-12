@@ -13,7 +13,7 @@ const SOLE = 0.09; // ankle → bottom of the boot
 const HIP_JOINT = 0.05; // hips group → hip joints
 export const HIP_HEIGHT = HIP_JOINT + THIGH + SHIN + SOLE; // standing height of the hips
 
-const Mat = ({ color }) => <meshStandardMaterial color={color} flatShading />;
+const Mat = ({ color }) => <meshStandardMaterial color={color} roughness={0.6} />;
 
 /** Create the refs object the Character and animateCharacter() share. */
 export function useCharacterRefs() {

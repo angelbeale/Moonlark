@@ -3,6 +3,7 @@ import { Canvas } from '@react-three/fiber';
 import Sky from './Sky.jsx';
 import Planet from './Planet.jsx';
 import Player from './Player.jsx';
+import Effects from './Effects.jsx';
 
 export default function App() {
   const hudRef = useRef();
@@ -15,10 +16,11 @@ export default function App() {
 
   return (
     <div className="app">
-      <Canvas camera={{ fov: 60, near: 0.1, far: 3000 }} dpr={[1, 2]}>
+      <Canvas camera={{ fov: 60, near: 0.1, far: 3000 }} dpr={[1, 1.25]}>
         <color attach="background" args={['#05070d']} />
         <Sky />
         <Planet />
+        <Effects />
         <Player hudRef={hudRef} chargeRef={chargeRef} flashRef={flashRef} fuelRef={fuelRef} warnRef={warnRef} onLockChange={onLockChange} />
       </Canvas>
 
