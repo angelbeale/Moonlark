@@ -60,7 +60,7 @@ function Hints({ started }) {
 
 /**
  * Touch screens get a first-flight guide instead of written instructions: a blinking arrow to
- * swipe up, then (once the bird is 50 m up) a blinking line to hold a finger down and glide.
+ * swipe up, then (once the bird is 15 m up) a blinking line to hold a finger down and glide.
  */
 function FlightGuide({ started, paused }) {
   const [stage, setStage] = useState('swipe'); // swipe → glide → done

@@ -482,10 +482,10 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
     // Flapping, only in the air, as long as you like. WASD: along the ground (perpendicular to
     // gravity), in that direction. Space (a new press, not the one that jumped): straight up.
     const airborne = !standing && !jumped;
-    // First-flight guide on touch screens: tell it when the bird first gets 50 m up, and when it
+    // First-flight guide on touch screens: tell it when the bird first gets 15 m up, and when it
     // first glides (a finger held down in the air for a second).
     if (k !== NO_KEYS) {
-      if (!GUIDE.high && s.pos.length() - groundRadius(PLANET, guideDir.copy(s.pos).normalize()) >= 50) {
+      if (!GUIDE.high && s.pos.length() - groundRadius(PLANET, guideDir.copy(s.pos).normalize()) >= 15) {
         GUIDE.high = true;
         window.dispatchEvent(new CustomEvent('game-input', { detail: 'high' }));
       }
