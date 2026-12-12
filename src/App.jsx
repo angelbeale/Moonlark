@@ -39,15 +39,14 @@ export default function App() {
         <div className="overlay">
           <h1>Tiny Planet</h1>
           <p className="start">Click to explore</p>
-          <p className="tip">The moon circles the planet every 4 minutes: wait until it's overhead, then fly up to it with the lift thruster (E).</p>
+          <p className="tip">The moon circles the planet every 4 minutes: wait until it's overhead, then jump and hold Space to fly up to it on the lift thrusters.</p>
           <ul>
             <li><b>W A S D</b> walk (speed builds up to 10 m/s; 5 m/s in water)</li>
             <li><b>Shift</b> run (speed builds up to 30 m/s)</li>
-            <li><b>Space</b> jump: 5 m walking, 10 m running. At escape velocity: hold to increase gravity</li>
+            <li><b>Space</b> jump: 5 m walking, 10 m running</li>
+            <li><b>In the air</b>: <b>W A S D</b> fire the thrusters along the ground, <b>Space</b> fires the lift thrusters straight up (they share fuel, which recharges over time)</li>
             <li><b>Mouse</b> look around</li>
             <li><b>Wheel</b> camera distance</li>
-            <li><b>F / Right mouse</b> jetpack: gentle push along the ground, never up (recharges over time)</li>
-            <li><b>E</b> lift thruster: pushes straight up against gravity, for soft landings (shares jetpack fuel)</li>
             <li>Beyond the atmosphere you have 20 s to get back before you pass out. Once you're back inside it, press Space to wake up. Hit the planet faster than 40 m/s and you shatter. You respawn automatically after shattering, or after 60 s beyond the atmosphere.</li>
             <li><b>Esc</b> release the mouse</li>
           </ul>

@@ -5,9 +5,9 @@ import { COLLIDERS } from './flora.js';
 import { SATELLITES, updateSatellites } from './satellites.js';
 import * as THREE from 'three';
 import {
-  BODIES, PLANET, MOON, WORLD_TIME, moonCenterAt, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_WALK_HEIGHT, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, GRAVITY_BOOST_RATE, JET_THRUST, JET_FUEL_TIME, JET_REFILL_TIME, gravityAt, groundRadius, startDirection,
+  BODIES, PLANET, MOON, WORLD_TIME, moonCenterAt, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_WALK_HEIGHT, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, JET_FUEL_TIME, JET_REFILL_TIME, gravityAt, groundRadius, startDirection,
   WALK_SPEED, WATER_SPEED, START_SPEED, MAX_SPEED, RUN_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
-  AIR_ACCEL, AIR_DRAG, ATMOSPHERE_HEIGHT,
+  AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
 
 const V = () => new THREE.Vector3();
@@ -18,6 +18,8 @@ const MOON_FRAME_RADIUS = 75; // from the moon's center
 const moonPrev = new THREE.Vector3();
 const moonStep = new THREE.Vector3();
 const satPrev = new THREE.Vector3();
+const satPrevQ = new THREE.Quaternion();
+const satSpin = new THREE.Quaternion();
 
 const NO_KEYS = {}; // limp or shattered: no controls
 const RESPAWN_DELAY = 6; // seconds after shattering
@@ -44,11 +46,12 @@ function spawnState() {
     face: fwd.clone(), // direction the character faces
     ground: PLANET, // the body currently stood on, or null when airborne
     spaceHeld: false, // Space was down last step (jumps fire on the press, not while held)
+    jumpHold: false, // the Space press that jumped is still held (it doesn't also fire the lift thrusters)
+    onSat: null, // satellite you're touching
+    onSatStand: null, // satellite you're standing on (touching it from above)
     launchBody: null, // body the current jump left from
     escaped: false, // currently above that body's escape velocity
     fuel: 1, // jetpack fuel, 0..1
-    boosting: false, // Space is acting as "increase gravity" (lasts until Space is released)
-    boostTime: 0, // seconds the gravity boost has been held
     walk: 0,
     hudT: 0,
     spaceTime: 0, // seconds spent beyond the atmosphere on this trip
@@ -208,10 +211,17 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
     moonPrev.copy(MOON.center);
     WORLD_TIME.t += dt;
     moonCenterAt(WORLD_TIME.t, MOON.center);
-    // Ride along on a satellite you're resting against.
-    if (s.onSat) satPrev.copy(s.onSat.pos);
+    // Ride along on a satellite you're touching: carried along its orbit and turned with its spin.
+    const sat = s.onSat;
+    if (sat) {
+      satPrev.copy(sat.pos);
+      satPrevQ.copy(sat.quat);
+    }
     updateSatellites(WORLD_TIME.t);
-    if (s.onSat) s.pos.add(satPrev.sub(s.onSat.pos).negate());
+    if (sat) {
+      satSpin.copy(sat.quat).multiply(satPrevQ.invert());
+      s.pos.sub(satPrev).applyQuaternion(satSpin).add(sat.pos);
+    }
     moonStep.subVectors(MOON.center, moonPrev);
     const nearMoon = s.ground === MOON || s.pos.distanceTo(MOON.center) < MOON_FRAME_RADIUS;
     if (nearMoon !== !!s.inMoonFrame) s.vel.addScaledVector(moonStep, (nearMoon ? -1 : 1) / dt);
@@ -242,16 +252,15 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
     const planetDir = rel.copy(s.pos).normalize();
     const waterDepth = SEA - PLANET.height(planetDir); // > 0 where the ground is under water
     const inWater = s.ground === PLANET && waterDepth > 0.2;
-    // Space is a gravity boost if pressed while above escape velocity; it stays one until released.
+    // On a surface (ground or the top of a satellite): walk, run, jump.
+    // In the air: WASD fire the thrusters along the ground, Space fires the lift thrusters.
+    const standing = !!s.ground || !!s.onSatStand;
     const jumpPressed = !!k.Space && !s.spaceHeld;
     s.spaceHeld = !!k.Space;
-    if (k.Space && !s.ground && s.escaped && !s.boosting) s.boosting = true;
-    if (!k.Space) s.boosting = false;
-    s.boostTime = s.boosting && !s.ground ? s.boostTime + dt : 0;
-    const boostMult = 1 + GRAVITY_BOOST_RATE * s.boostTime; // back to ×1 the moment Space is released
+    if (!k.Space) s.jumpHold = false;
     const spaceMult = spaceGravityFactor(s.pos.length()); // ×3 out in space beyond the atmosphere
     // Passed out in space: you always fall back. Extra pull while beyond the atmosphere.
-    const gMult = boostMult * spaceMult * (s.limp && spaceMult > 1.01 ? LIMP_PULL : 1);
+    const gMult = spaceMult * (s.limp && spaceMult > 1.01 ? LIMP_PULL : 1);
     wish.set(0, 0, 0).addScaledVector(s.fwd, iz).addScaledVector(right, ix);
     const hasInput = wish.lengthSq() > 0;
     if (hasInput) wish.normalize();
@@ -262,10 +271,8 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
     let sp = vTan.length();
     const running = !!(k.ShiftLeft || k.ShiftRight);
     const maxSpeed = inWater ? (running ? RUN_SPEED * WATER_SPEED : WATER_WALK_SPEED) : running ? RUN_SPEED : MAX_SPEED;
-    const jetOn = !!(k.KeyF || k.MouseRight) && s.fuel > 0;
-    const liftOn = !!k.KeyE && s.fuel > 0;
 
-    if (s.ground) {
+    if (standing) {
       if (hasInput) {
         const accel = GROUND_ACCEL * (running ? 2 : 1);
         if (sp < 0.5) {
@@ -276,19 +283,18 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
             sp = Math.max(0, sp - BRAKE * dt); // pushing against your motion: brake
           } else {
             dir.lerp(wish, 1 - Math.exp(-TURN_RATE * dt)).normalize(); // steer, keeping speed
-            // Above walking top speed, friction pulls you back down, unless the jet is firing.
+            // Above top speed (e.g. landing from a fast flight), friction pulls you back down.
             sp = sp > maxSpeed
-              ? (jetOn ? sp : Math.max(maxSpeed, sp - GROUND_FRICTION * dt))
+              ? Math.max(maxSpeed, sp - GROUND_FRICTION * dt)
               : Math.min(maxSpeed, sp + accel * dt);
           }
           vTan.copy(dir).multiplyScalar(sp);
         }
-      } else if (sp > 0 && !jetOn) {
+      } else if (sp > 0) {
         vTan.multiplyScalar(Math.max(0, sp - GROUND_FRICTION * dt) / sp); // friction
       }
     } else {
-      // Airborne: keep momentum. WASD gives a little thrust, but can't push you past RUN_SPEED.
-      if (hasInput && vTan.dot(wish) < RUN_SPEED) vTan.addScaledVector(wish, AIR_ACCEL * dt);
+      // Airborne: keep momentum (WASD now fire the thrusters, below).
       // Air resistance from the planet's atmosphere only (the moon has none), thinning with altitude.
       const planetAlt = Math.max(0, s.pos.length() - groundRadius(PLANET, planetDir));
       vTan.multiplyScalar(Math.exp(-AIR_DRAG * Math.exp(-planetAlt / ATMOSPHERE_HEIGHT) * dt));
@@ -297,16 +303,22 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
     // Jump the moment Space is pressed: 5 m walking, 10 m running.
     // Launch speed for that height under inverse-square gravity: v² = 2·g·h·r0/(r0 + h).
     let jumped = false;
-    if (jumpPressed && s.ground) {
+    if (jumpPressed && standing) {
       const h = running ? JUMP_RUN_HEIGHT : JUMP_WALK_HEIGHT;
-      const r0 = rel.copy(s.pos).sub(s.ground.center).length();
+      const from = s.ground || PLANET; // satellites are pulled by the planet
+      const r0 = rel.copy(s.pos).sub(from.center).length();
       vUp = Math.sqrt((2 * gMag * gMult * h * r0) / (r0 + h));
       jumped = true;
-      s.launchBody = s.ground;
+      s.jumpHold = true;
+      s.launchBody = from;
     }
 
-    // Jetpack: thrust perpendicular to gravity only (along the ground, never up), toward WASD
-    // or the facing direction. Burns fuel; recharges whenever it isn't firing.
+    // Thrusters, only in the air. WASD: along the ground (perpendicular to gravity), in that direction.
+    // Space (a new press, not the one that jumped): straight up against gravity. Both burn fuel,
+    // which recharges whenever neither is firing.
+    const airborne = !standing && !jumped;
+    const jetOn = airborne && hasInput && s.fuel > 0;
+    const liftOn = airborne && !!k.Space && !s.jumpHold && s.fuel > 0;
     const thrust = tmp.thrust.set(0, 0, 0);
     if (jetOn) {
       s.fuel = Math.max(0, s.fuel - dt / JET_FUEL_TIME);
@@ -314,9 +326,8 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
       if (gMag > 1e-4) thrust.addScaledVector(g, -thrust.dot(g) / (gMag * gMag)); // remove any part along gravity
       if (thrust.lengthSq() > 1e-8) thrust.normalize().multiplyScalar(JET_THRUST);
     }
-    // Lift thruster: straight up, directly against gravity. Shares the jetpack's fuel.
     if (liftOn) {
-      s.fuel = Math.max(0, s.fuel - dt / JET_FUEL_TIME);
+      if (!jetOn) s.fuel = Math.max(0, s.fuel - dt / JET_FUEL_TIME);
       if (gMag > 1e-4) thrust.addScaledVector(g, -LIFT_THRUST / gMag);
       else thrust.addScaledVector(up, LIFT_THRUST);
     }
@@ -385,7 +396,8 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
     if (s.limp && !outside && keys.current.Space) {
       s.limp = 0;
       s.spaceTime = 0;
-      s.spaceHeld = true; // this press only wakes you: no jump, no gravity boost
+      s.spaceHeld = true; // this press only wakes you: no jump, no thrust
+      s.jumpHold = true;
       s.escaped = false;
       s.launchBody = null;
     }
@@ -409,6 +421,7 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
 
     // Rock satellites are solid: you bounce off them, or rest on them and ride along.
     s.onSat = null;
+    s.onSatStand = null;
     for (const sat of SATELLITES) {
       d.copy(s.pos).sub(sat.pos);
       const min = sat.radius + 0.4;
@@ -420,6 +433,11 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
       const into = s.vel.dot(d);
       if (into < 0) s.vel.addScaledVector(d, -into);
       s.onSat = sat;
+      if (d.dot(up) > 0.4) {
+        // Standing on top: grip the rock (no sliding off) unless you're walking or jumping.
+        s.onSatStand = sat;
+        if (!hasInput && !jumped) s.vel.copy(d).multiplyScalar(Math.max(0, s.vel.dot(d)));
+      }
     }
 
     // Bump into tree trunks and boulders (unless you're above them).
@@ -456,19 +474,8 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
       root.position.addScaledVector(up, 1).sub(tmp.target.set(0, 1, 0).applyQuaternion(root.quaternion));
     }
 
-    if (chargeRef.current) {
-      const el = chargeRef.current;
-      const showGravity = !s.ground && !s.limp && !s.broken && (s.escaped || s.boosting);
-      el.style.opacity = showGravity ? '1' : '0';
-      el.classList.toggle('gravity', showGravity);
-      if (showGravity) {
-        el.classList.remove('escape');
-        el.firstChild.style.width = `${(1 - Math.exp(-(boostMult - 1) / 4)) * 100}%`;
-        el.lastChild.textContent = s.boosting ? `GRAVITY ×${boostMult.toFixed(1)}` : 'HOLD SPACE: INCREASE GRAVITY';
-      }
-    }
+    if (chargeRef.current) chargeRef.current.style.opacity = '0';
 
-    // Jet flames flicker while firing; fuel gauge.
     const firing = jetOn || liftOn;
     // Jetpack (F) fires the rear nozzles; the lift thruster (E) fires the downward ones.
     for (const f of [refs.flameL.current, refs.flameR.current]) {
@@ -490,7 +497,7 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
     animateCharacter(
       refs,
       {
-        grounded: !!s.ground,
+        grounded: standing,
         speed: hSpeed,
         walk: s.walk,
         crouch: 0,
@@ -553,7 +560,7 @@ export default function Player({ hudRef, chargeRef, flashRef, fuelRef, warnRef, 
     if (s.hudT <= 0 && hudRef.current) {
       s.hudT = 0.15;
       hudRef.current.textContent =
-        `${s.ground ? `on the ${s.ground.name}` : `near the ${near.body.name}`}  ·  ` +
+        `${s.ground ? `on the ${s.ground.name}` : s.onSatStand ? 'on a satellite' : `near the ${near.body.name}`}  ·  ` +
         `altitude ${Math.max(0, near.alt).toFixed(1)} m  ·  speed ${s.vel.length().toFixed(1)} m/s  ·  ` +
         `gravity ${(gMag * gMult).toFixed(2)} m/s²${gMult > 1.01 ? ` (×${gMult.toFixed(1)})` : ''}${spaceMult > 1.01 ? '  ·  in space' : ''}${inWater ? (waterDepth > 1.9 ? `  ·  underwater (${waterDepth.toFixed(1)} m deep)` : '  ·  wading') : ''}`;
     }
