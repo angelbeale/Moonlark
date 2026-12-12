@@ -7,7 +7,6 @@ import { SATELLITES, SATELLITE_SHAPES, SATELLITE_GEOMETRIES } from './satellites
 import Glow from './Glow.jsx';
 import Grass from './Grass.jsx';
 import Clouds from './Clouds.jsx';
-import { stoneMaterial } from './stone.js';
 import { GLOW } from './glow.js';
 import {
   PLANET, MOON, SEA, ATMOSPHERE_THICKNESS,
@@ -59,7 +58,8 @@ function moonColor(out, h, slope, d) {
   out.lerp(C.moonLow, sm(0.35, 0.7, slope) * 0.5);
   return out.offsetHSL(0, 0, (colorNoise(d, 40) - 0.5) * 0.04);
 }
-const MOON_MATERIAL = stoneMaterial(0.55);
+// Grey rock like the satellites, its noise stretched to the moon's size; no haze washing it pale.
+const MOON_MATERIAL = makeSatelliteMaterial(0.12, 0.12);
 
 /** Terrain material: vertex colours broken up with layered noise (patchy grass, grainy rock). */
 function makeTerrainMaterial() {
@@ -109,7 +109,7 @@ function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = fa
     const v = new THREE.Vector3();
     for (let i = 0; i < pos.count; i++) {
       v.fromBufferAttribute(pos, i).normalize();
-      const h = body.height(v);
+      const h = (body.shapeHeight || body.height)(v);
       heights[i] = h;
       v.multiplyScalar(body.radius + h);
       pos.setXYZ(i, v.x, v.y, v.z);
@@ -279,7 +279,7 @@ function Atmosphere() {
 // through, so a ray that grazes the edge (a long path through it) glows far more than one looking
 // up or straight down. Drawn on the inside of a shell around the layer and depth-tested, so the
 // ground, hills, trees and the bird stand in front of it as silhouettes. Brighter at night.
-const EDGE_HEIGHT = 7; // m: the glowing layer's thickness (density falls by e every 7 m up)
+const EDGE_HEIGHT = 4; // m: the glowing layer's thickness (density falls by e every 4 m up)
 const EDGE_SHELL = 45; // m above the surface: where the layer is too thin to matter
 function HorizonGlow() {
   const material = useMemo(
@@ -320,9 +320,10 @@ function HorizonGlow() {
               float h = length(o + dir * (t0 + (float(i) + 0.5) * step)) - uPlanetR;
               sum += exp(-max(h, 0.0) / uH);
             }
-            float glow = 1.0 - exp(-0.012 * sum * step);  // ~0.6 along the horizon, ~0.08 straight up
-            glow *= mix(0.3, 0.9, uNight);
-            gl_FragColor = vec4(pow(vec3(0.5, 0.78, 1.0) * glow, vec3(2.2)), 1.0); // display → linear colour
+            float glow = 1.0 - exp(-0.02 * sum * step); // ~0.6 along the horizon, ~0.08 straight up
+            glow *= glow;                                // keep it to a band low over the horizon
+            glow *= mix(0.4, 3.0, uNight);               // strong at night, where it is needed
+            gl_FragColor = vec4(vec3(0.2, 0.55, 1.0) * glow, 1.0); // linear colour
           }`,
       }),
     [],
@@ -338,7 +339,10 @@ function HorizonGlow() {
 /** The moon's terrain and rocks, carried along its orbit every frame. */
 function Moon() {
   const ref = useRef();
-  useFrame(() => ref.current.position.copy(MOON.center));
+  useFrame(() => {
+    ref.current.position.copy(MOON.center);
+    ref.current.quaternion.copy(MOON.quat);
+  });
   return (
     <group ref={ref}>
       <Terrain body={MOON} detail={90} colorFn={moonColor} material={MOON_MATERIAL} flat />
@@ -351,7 +355,7 @@ function Moon() {
 // The orbiting rocks: the planet's procedural ground texture (layered noise: broad patches,
 // finer mottling, grain), in shades of grey, worked out in each rock's own space so the pattern
 // turns with it. Dark enough not to glare against the night sky, with the noise as a bump.
-function makeSatelliteMaterial() {
+function makeSatelliteMaterial(noiseScale = 2.2, facetRef = 0.136) {
   // No ground haze: the rocks orbit above it, and the haze would wash them out to pale blobs.
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, flatShading: true, fog: false });
   mat.onBeforeCompile = (shader) => {
@@ -374,7 +378,7 @@ float rFbm( vec3 p ) { return 0.5 * rNoise( p ) + 0.25 * rNoise( p * 2.03 ) + 0.
         `#include <color_fragment>
         float rockH;
         {
-          vec3 p = vRockPos * 2.2;
+          vec3 p = vRockPos * ${noiseScale.toFixed(3)};
           float broad = rFbm( p );
           float fine = rFbm( p * 4.0 );
           float grain = rNoise( p * 22.0 );
@@ -383,8 +387,8 @@ float rFbm( vec3 p ) { return 0.5 * rNoise( p ) + 0.25 * rNoise( p * 2.03 ) + 0.
           vec3 grey = mix( vec3( 0.09 ), vec3( 0.20 ), smoothstep( 0.32, 0.55, broad ) );
           grey = mix( grey, vec3( 0.36 ), smoothstep( 0.62, 0.82, broad ) * 0.85 );
           grey *= 0.78 + 0.42 * fine + 0.12 * ( grain - 0.5 );
-          // Keep the rock's own facet-to-facet shading (its vertex colours, around 0.136).
-          float facet = clamp( dot( diffuseColor.rgb, vec3( 0.3333 ) ) / 0.136, 0.7, 1.3 );
+          // Keep the rock's own facet-to-facet shading (its vertex colours, around facetRef).
+          float facet = clamp( dot( diffuseColor.rgb, vec3( 0.3333 ) ) / ${facetRef.toFixed(3)}, 0.7, 1.3 );
           diffuseColor.rgb = grey * facet * vec3( 1.0, 1.0, 1.03 );
         }`,
       )

@@ -39,6 +39,11 @@ export const orbitAngle = (t) => (t / MOON_PERIOD) * Math.PI * 2;
 export function moonCenterAt(t, out) {
   return out.copy(MOON_DIR).applyAxisAngle(MOON_AXIS, orbitAngle(t)).multiplyScalar(MOON_DISTANCE);
 }
+/** The moon's turn at time t: it is tidally locked, turning once per orbit so its long axis stays
+ * pointed along the planet's pull. Writes into out (a quaternion). */
+export function moonSpinAt(t, out) {
+  return out.setFromAxisAngle(MOON_AXIS, orbitAngle(t));
+}
 
 /* ---------- Jump: instant on pressing Space, to a fixed height ---------- */
 export const JUMP_WALK_HEIGHT = 1; // metres
@@ -148,29 +153,63 @@ export function craterHeight(d) {
 }
 const planetHeight = (d) => PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVES, d) + (CRATERS.length ? craterHeight(d) : 0);
 
-// The moon: a fractured block of basalt. Its surface is a polyhedron, the inside of many cutting
-// planes (big flat faces meeting at sharp ridges), scored by a few V-shaped fracture grooves.
+// The moon: one long, chipped shard of dark stone. Its body is a polyhedron (big flat faces
+// meeting at sharp edges) cut round a stretched ellipsoid, so it is long and slab-like rather than
+// round. Shallow scoops with sharp rims are flaked out of its faces, and a few thin cracks run across.
+// Its own axes (at its starting place): long along the pull toward the planet, broad along its
+// orbit, thin across the orbit plane.
+const MOON_FRAME = [MOON_DIR.clone(), MOON_EAST.clone(), MOON_AXIS.clone()];
+const MOON_SHAPE = [1.45, 0.72, 0.5]; // half-lengths along those axes, in moon radii
+function moonSupport(n) {
+  // How far the stretched ellipsoid reaches along direction n (in moon radii).
+  let s = 0;
+  for (let i = 0; i < 3; i++) {
+    const k = n.dot(MOON_FRAME[i]) * MOON_SHAPE[i];
+    s += k * k;
+  }
+  return Math.sqrt(s);
+}
 const MOON_PLANES = (() => {
   const r = rng(77);
   const out = [];
-  for (let i = 0; i < 64; i++) out.push({ n: randomUnit(r), c: MOON_RADIUS * (0.84 + r() * 0.14) });
-  for (let i = 0; i < 9; i++) out.push({ n: randomUnit(r), c: MOON_RADIUS * (0.74 + r() * 0.08) }); // a few deep cleavages
+  for (let i = 0; i < 20; i++) {
+    const n = randomUnit(r);
+    // Few, broad faces; the outer end (away from the planet) tapers to a blunt point.
+    const taper = 1 - 0.22 * Math.max(0, n.dot(MOON_DIR));
+    out.push({ n, c: MOON_RADIUS * moonSupport(n) * taper * (0.84 + r() * 0.1) });
+  }
   return out;
 })();
-const MOON_GROOVES = (() => {
-  const r = rng(78);
-  return Array.from({ length: 6 }, () => ({ g: randomUnit(r), width: 1.5 + r() * 2.5, depth: 0.8 + r() * 1.6 }));
+const MOON_CHIPS = (() => {
+  // Flake scars: each a shallow dish (a slice of a sphere), so its rim is a sharp edge.
+  const r = rng(79);
+  return Array.from({ length: 26 }, () => ({ d: randomUnit(r), w: 0.14 + r() * 0.26, depth: 1.5 + r() * 3.5 }));
 })();
+const MOON_CRACKS = (() => {
+  const r = rng(78);
+  return Array.from({ length: 4 }, () => ({ g: randomUnit(r), width: 0.5 + r() * 0.7, depth: 0.5 + r() * 0.8 }));
+})();
+const moonLocal = new THREE.Vector3();
+const moonUnspin = new THREE.Quaternion();
+/** Height of the moon's surface along a world direction from its centre (it turns, see moonSpinAt). */
+function moonHeightNow(d) {
+  return moonHeight(moonLocal.copy(d).applyQuaternion(moonUnspin.copy(MOON.quat).invert()));
+}
+/** Height along a direction in the moon's own (unturned) frame. */
 function moonHeight(d) {
-  let rad = MOON_RADIUS * 1.2;
+  let rad = MOON_RADIUS * 2;
   for (const p of MOON_PLANES) {
     const k = d.x * p.n.x + d.y * p.n.y + d.z * p.n.z;
     if (k > 1e-3) rad = Math.min(rad, p.c / k);
   }
   let h = rad - MOON_RADIUS;
-  for (const g of MOON_GROOVES) {
-    const across = Math.abs(d.x * g.g.x + d.y * g.g.y + d.z * g.g.z) * MOON_RADIUS; // metres from the groove's line
-    if (across < g.width) h -= g.depth * (1 - across / g.width); // straight, flat-walled V
+  for (const c of MOON_CHIPS) {
+    const ang = Math.acos(Math.min(1, d.x * c.d.x + d.y * c.d.y + d.z * c.d.z));
+    if (ang < c.w) h -= c.depth * Math.sqrt(1 - (ang / c.w) ** 2);
+  }
+  for (const g of MOON_CRACKS) {
+    const across = Math.abs(d.x * g.g.x + d.y * g.g.y + d.z * g.g.z) * MOON_RADIUS; // metres from the crack's line
+    if (across < g.width) h -= g.depth * (1 - across / g.width); // a thin V
   }
   return h;
 }
@@ -189,7 +228,9 @@ export const MOON = {
   center: MOON_DIR.clone().multiplyScalar(MOON_DISTANCE), // moves along its orbit (see moonCenterAt)
   radius: MOON_RADIUS,
   surfaceGravity: MOON_GRAVITY,
-  height: moonHeight,
+  quat: new THREE.Quaternion(), // its current turn (see moonSpinAt)
+  height: moonHeightNow,
+  shapeHeight: moonHeight, // in its own frame, for building its mesh
   floor: -Infinity,
 };
 

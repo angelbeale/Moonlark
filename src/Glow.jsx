@@ -37,7 +37,7 @@ function buildPoints() {
       const d = c.clone().add(new THREE.Vector3(r() - 0.5, r() - 0.5, r() - 0.5).multiplyScalar(0.12)).normalize();
       const ground = PLANET.radius + Math.max(SEA, PLANET.height(d));
       const p = d.clone().multiplyScalar(ground + 0.5 + r() * 2.5);
-      add(p, d, FIREFLY_COLOR, 0.9 + r() * 0.6, 1);
+      add(p, d, FIREFLY_COLOR, 0.32 + r() * 0.16, 1); // small: a point of light with a faint halo
     }
   }
 
@@ -64,7 +64,9 @@ function makeMaterial() {
       attribute float aSize, aPhase, aKind;
       varying vec3 vColor;
       varying float vAlpha;
+      varying float vKind;
       void main() {
+        vKind = aKind;
         vec3 p = position;
         if (aKind > 0.5) {
           // Firefly: wander around its home spot and blink.
@@ -81,14 +83,18 @@ function makeMaterial() {
         vColor = aColor;
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
         gl_Position = projectionMatrix * mv;
-        gl_PointSize = min(aSize * uScale / -mv.z, 256.0);
+        gl_PointSize = clamp(aSize * uScale / -mv.z, aKind > 0.5 ? 3.0 : 0.0, 256.0); // a firefly stays at least a speck far away
       }`,
     fragmentShader: /* glsl */ `
       varying vec3 vColor;
       varying float vAlpha;
+      varying float vKind;
       void main() {
         float d = length(gl_PointCoord - 0.5) * 2.0;
-        float a = exp(-d * d * 5.0) * (1.0 - smoothstep(0.85, 1.0, d)) * vAlpha;
+        float shape = vKind > 0.5
+          ? exp(-d * d * 90.0) + 0.16 * exp(-d * d * 7.0) // firefly: a bright point, a subtle glow round it
+          : exp(-d * d * 5.0);
+        float a = shape * (1.0 - smoothstep(0.85, 1.0, d)) * vAlpha;
         if (a < 0.003) discard;
         gl_FragColor = vec4(vColor * a, a);
       }`,

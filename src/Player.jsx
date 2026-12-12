@@ -8,7 +8,7 @@ import Feathers, { emitImpact, emitCrash } from './Feathers.jsx';
 import Craters, { addCrater } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import {
-  BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
+  BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, moonSpinAt, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
@@ -19,6 +19,8 @@ const V = () => new THREE.Vector3();
 // Close to the moon you move with it (its frame), so you can stand on it while it orbits.
 const MOON_FRAME_RADIUS = 75; // from the moon's center
 const moonPrev = new THREE.Vector3();
+const moonPrevQ = new THREE.Quaternion();
+const moonSpin = new THREE.Quaternion();
 const moonStep = new THREE.Vector3();
 const satPrev = new THREE.Vector3();
 const satPrevQ = new THREE.Quaternion();
@@ -41,6 +43,7 @@ const GLIDE_ALIGN = 2.2; // per second: how fast a glide's momentum swings round
 const GLIDE_SINK = 2.5; // m/s: the slow sink of a steady glide
 const SWIPE_BEAT = 0.4; // s: one swipe up is Space held this long (a jump, or one wing beat)
 const DIVE_TURN = 1.6; // per second: how fast a hands-off bird's flight bends down into a dive
+const DIVE_DELAY = 2; // s: hands off this long in the air before the bird noses over into a dive
 const GLIDE_DRAG = 0.4; // gliding meets this fraction of the full air drag
 const GLIDE_LIFT = 5; // per second: how fast the wings turn a faster fall into forward speed
 const WALK_SPEED_BIRD = 2.6; // m/s: on the ground the bird always walks (a waddle)
@@ -318,6 +321,8 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
     moonPrev.copy(MOON.center);
     WORLD_TIME.t += dt;
     moonCenterAt(WORLD_TIME.t, MOON.center);
+    moonPrevQ.copy(MOON.quat);
+    moonSpinAt(WORLD_TIME.t, MOON.quat);
     // Ride along on a satellite you're touching: carried along its orbit and turned with its spin.
     const sat = s.onSat;
     if (sat) {
@@ -334,6 +339,11 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
     if (nearMoon !== !!s.inMoonFrame) s.vel.addScaledVector(moonStep, (nearMoon ? -1 : 1) / dt);
     s.inMoonFrame = nearMoon;
     if (nearMoon) s.pos.add(moonStep);
+    // Standing on the moon: turned with it as it turns.
+    if (s.ground === MOON) {
+      moonSpin.copy(MOON.quat).multiply(moonPrevQ.invert());
+      s.pos.sub(MOON.center).applyQuaternion(moonSpin).add(MOON.center);
+    }
 
     // Gravity: every body pulls, weaker with distance (inverse square).
     gravityAt(s.pos, g);
@@ -440,7 +450,9 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onPauseCh
       // Its forward speed bends round into speed straight down, and nothing slows the fall.
       // Beyond the atmosphere there is nothing to fly on: the bird always noses over toward the planet.
       s.inSpace = s.pos.length() > ATMOSPHERE_RADIUS;
-      s.diving = !s.limp && !s.under && (s.inSpace || (air > 1e-4 && !hasInput && !(space && !s.jumpHold)));
+      // Letting go doesn't dive at once: the bird glides on for DIVE_DELAY first (a swipe down dives now).
+      s.handsOff = hasInput || space ? 0 : (s.handsOff || 0) + dt;
+      s.diving = !s.limp && !s.under && (s.inSpace || (air > 1e-4 && (s.touchDive || s.handsOff >= DIVE_DELAY)));
       // A streamlined glide meets far less drag, so a long unbroken glide keeps picking up speed
       // instead of levelling off in the twenties (only the physics limits it: drag against the
       // speed the wings win from the fall).

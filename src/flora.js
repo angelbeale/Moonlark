@@ -171,19 +171,13 @@ function generatePlanet() {
       addRock(d, slope > 0.35);
     }
   }
-  return out;
+  // No bare dead trees. They are still placed above (so every other plant keeps its spot) and
+  // dropped here.
+  return out.filter((item) => item.species !== 'dead');
 }
 
 function generateMoon() {
-  const r = rng(77);
-  const out = [];
-  for (let i = 0; i < 260; i++) {
-    const d = randomUnit(r);
-    const scale = 0.3 + r() ** 2.5 * 2.6;
-    out.push(makeItem('moonRock', MOON, d, r, scale));
-    if (scale > 1.2) scatterPebbles(out, MOON, d, r, scale, 'moonRock');
-  }
-  return out;
+  return []; // the moon is a single bare rock: nothing scattered on it
 }
 
 /** Canopy trees: the forest's giants, 22–34 m tall, at least ~8 m apart. */
