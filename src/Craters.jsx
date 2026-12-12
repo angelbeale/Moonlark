@@ -10,13 +10,13 @@ import { PLANET_TERRAIN } from './Planet.jsx';
 import { updateGrassForCraters } from './Grass.jsx';
 
 const MAX_CRATERS = 10; // the oldest one fills in again
-const RADIUS = 0.9; // m: the bowl, out to the top of its rim
-const DEPTH = 0.35;
-const RIM = 0.12;
-const DENT_BAND = RADIUS + 0.3; // coarse terrain within this is pushed down under the crater mesh
-const DENT = 0.3;
-const OPAQUE = 2.3; // m: solid dirt out to here (covers every terrain triangle that was dented)...
-const OUTER = 3.0; // ...then a ragged edge out to here
+const RADIUS = 0.6; // m: the bowl, out to the top of its rim
+const DEPTH = 0.25;
+const RIM = 0.08;
+const DENT_BAND = RADIUS + 0.1; // coarse terrain within this is pushed down under the crater (always catches the triangle round the middle)
+const DENT = 0.2;
+const OPAQUE = RADIUS + 0.35; // m: solid dirt out to here (the grass just beyond slopes gently down to it)...
+const OUTER = RADIUS + 0.8; // ...then a ragged edge out to here
 const RINGS = 26;
 const SEGMENTS = 56;
 
@@ -62,7 +62,7 @@ function craterMesh(c, seed) {
   const t1 = new THREE.Vector3().crossVectors(c.dir, Math.abs(c.dir.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)).normalize();
   const t2 = new THREE.Vector3().crossVectors(c.dir, t1);
   // A few rays of thrown-out earth reaching past the rest of the dirt.
-  const rays = Array.from({ length: 5 }, () => ({ a: r() * Math.PI * 2, w: 0.15 + r() * 0.2, len: 0.4 + r() * 0.8 }));
+  const rays = Array.from({ length: 5 }, () => ({ a: r() * Math.PI * 2, w: 0.15 + r() * 0.2, len: 0.15 + r() * 0.3 }));
   const positions = [];
   const colors = [];
   const d = new THREE.Vector3();
@@ -79,7 +79,7 @@ function craterMesh(c, seed) {
     else col.copy(RIM_SOIL).lerp(DIRT, Math.min(1, (x - 1) / 0.5));
     col.multiplyScalar(0.82 + r() * 0.3); // mottled
     // Ragged edge: solid out to OPAQUE, then patchy, further out along the rays.
-    let reach = OPAQUE + 0.3 + (r() - 0.5) * 0.6;
+    let reach = OPAQUE + 0.12 + (r() - 0.5) * 0.25;
     for (const ray of rays) {
       const da = Math.abs(((a - ray.a + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
       if (da < ray.w) reach += ray.len * (1 - da / ray.w);
@@ -137,7 +137,7 @@ export function addCrater(point) {
     }
     refreshTerrain(old.dir);
   }
-  const c = { dir, radius: RADIUS, depth: DEPTH, rim: RIM, bare: OPAQUE + 0.6 };
+  const c = { dir, radius: RADIUS, depth: DEPTH, rim: RIM, bare: OPAQUE + 0.2 };
   CRATERS.push(c);
   refreshTerrain(dir);
   const mesh = craterMesh(c, seed++);

@@ -462,7 +462,7 @@ export default function Player({ hudRef, chargeRef, flashRef, warnRef, onLockCha
     if (warnRef.current) {
       const w = warnRef.current;
       let text = '';
-      if (s.broken) text = `YOU CRASHED\nrespawning in ${Math.ceil(RESPAWN_DELAY - s.broken)} s`;
+      if (s.broken) text = ''; // crashed: no message, it just respawns
       else if (s.limp) text = outside
         ? `PASSED OUT\nfalling back to the planet…  respawn in ${Math.ceil(SPACE_RESPAWN_TIME - s.spaceTime)} s`
         : submerged
