@@ -50,6 +50,8 @@ export const islandPlants = () => (PLANTS ??= growVegetation(7));
 function growVegetation(seed) {
   const rand = rng(seed * 31 + 5);
   const trees = [], foliage = [], flowers = [], tufts = [], rocks = [], steps = [];
+  // Grass may stand in the pond's shallows, as long as at least half of it sticks out of the water.
+  const inShallows = (p, height) => dry(p.x, p.z, 0.03) || T.pond.waterAt(p.x, p.z) - p.y < height * 0.5;
   const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
   const ground = (x, z, sink = 0.08 * K) => v3(x, T.height(x, z) - sink, z);
   const plant = (kind, x, z, scale) =>
@@ -176,17 +178,37 @@ function growVegetation(seed) {
   for (let tries = 0; tufts.length < TUFTS && tries < 40000 * MORE; tries++) {
     const p = T.randomTop(rand, 0.005);
     if (rand() < T.path(p.x, p.z) * 1.3) continue;
-    if (!dry(p.x, p.z, 0.03) || !clear(p, -0.2)) continue; // grass right up to the boulder
+    if (!clear(p, -0.2)) continue; // grass right up to the boulder
     if (steps.some((s) => Math.hypot(p.x - s.p.x, p.z - s.p.z) < s.scale.z * 1.1)) continue; // not through the steps
     const g = T.green(p.x, p.z);
     if (g > 0.5 && rand() < 0.6 && dry(p.x, p.z, 1.0)) continue; // shrubs take over the planting zone
+    const scale = ((g > 0.5 ? 0.25 : 0.45) + rand() * (g > 0.5 ? 0.25 : 0.4) + 0.15 * T.smooth(4, 11, p.x)) * K;
+    if (!inShallows(p, scale)) continue;
     tufts.push({
       p,
-      scale: ((g > 0.5 ? 0.25 : 0.45) + rand() * (g > 0.5 ? 0.25 : 0.4) + 0.15 * T.smooth(4, 11, p.x)) * K,
+      scale,
       rot: rand() * Math.PI * 2,
       lean: T.normal(p.x, p.z),
       color: pick(rand, g > 0.5 ? GRASS_GREEN : GRASS_DRY),
     });
+  }
+
+  // And a band of green tufts along the pond's edge, in and out of the water, so the bank runs
+  // into the pond instead of stopping at a line where the grass's base shows.
+  for (let tries = 0, n = 0; n < Math.round(700 * MORE) && tries < 20000 * MORE; tries++) {
+    const a = rand() * Math.PI * 2;
+    const f = 0.88 + rand() * 0.22; // from a little inside the shore to a little beyond it
+    const [sx, sz] = [Math.cos(a), Math.sin(a)];
+    // (Walk out from the pond's middle along this direction to the shore, then take fraction f.)
+    let lo = 0, hi = 4 * T.pond.r;
+    for (let k = 0; k < 20; k++) { const m = (lo + hi) / 2; if (T.pondD(T.pond.x + sx * m, T.pond.z + sz * m) < 1) lo = m; else hi = m; }
+    const x = T.pond.x + sx * lo * f, z = T.pond.z + sz * lo * f;
+    const p = v3(x, T.height(x, z), z);
+    if (!clear(p, -0.2)) continue;
+    const scale = (0.3 + rand() * 0.3) * K;
+    if (!inShallows(p, scale)) continue;
+    tufts.push({ p, scale, rot: rand() * Math.PI * 2, lean: T.normal(x, z), color: pick(rand, GRASS_GREEN) });
+    n++;
   }
 
   return { trees, foliage, flowers, tufts, rocks, steps };
