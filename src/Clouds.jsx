@@ -84,6 +84,7 @@ function makeMaterial(uniforms, side) {
       uniform float uCamDay;
       uniform float uRain;
       uniform vec3 uMist;
+      uniform float uRole; // 0 the usual; inside the cloud layer: 1 the top (views that leave upward), 2 the bottom (views down)
       varying vec3 vWorld;
       const float INNER = ${INNER.toFixed(1)};
       const float OUTER = ${OUTER.toFixed(1)};
@@ -146,6 +147,10 @@ function makeMaterial(uniforms, side) {
         float t0, t1;
         if (camR < INNER) { t0 = i.y; t1 = o.y; }
         else { t0 = camR < OUTER ? 0.0 : o.x; t1 = i.x > 0.0 ? i.x : o.y; }
+        // Inside the layer, views down are drawn by the layer's bottom (in front of the ground, so
+        // the ground doesn't hide them); the top draws only views that don't reach the bottom.
+        if (uRole > 0.5 && uRole < 1.5 && i.x > 0.0) discard;
+        if (uRole > 1.5 && i.x <= 0.0) discard; // (its mesh is drawn a little oversized: the exact test splits them)
         if (g.x > 0.0) t1 = min(t1, g.x);
         t1 = min(t1, t0 + 130.0);
         if (t1 <= t0) discard;
@@ -201,7 +206,11 @@ export default function Clouds() {
   const outer = useRef();
   const { uniforms, belowMat, outerMat } = useMemo(() => {
     const uniforms = { uNoise: { value: bakeNoise() }, uSun: { value: SUN_DIR }, uTime: { value: 0 }, uCamDay: { value: 1 }, uRain: { value: 0 }, uMist: { value: WEATHER.mist } };
-    return { uniforms, belowMat: makeMaterial(uniforms, THREE.BackSide), outerMat: makeMaterial(uniforms, THREE.BackSide) };
+    return {
+      uniforms,
+      belowMat: makeMaterial({ ...uniforms, uRole: { value: 0 } }, THREE.BackSide),
+      outerMat: makeMaterial({ ...uniforms, uRole: { value: 0 } }, THREE.BackSide),
+    };
   }, []);
   useFrame(({ camera }, dt) => {
     uniforms.uTime.value += dt;
@@ -209,9 +218,16 @@ export default function Clouds() {
     uniforms.uRain.value = WEATHER.rain;
     uniforms.uCamDay.value = THREE.MathUtils.smoothstep(camera.position.dot(SUN_DIR) / r, -0.25, 0.15);
     // Draw the shell surface the view enters the clouds through, so nearer objects hide them.
-    below.current.visible = r < INNER;
+    // Inside the layer, both: the top for views up and out, the bottom (its near face) for views down.
+    // (Not in the first half metre of it, where the camera would be inside the bottom's oversized mesh.)
+    const inLayer = r >= INNER * 1.006 && r < OUTER;
+    below.current.visible = r < INNER || inLayer;
+    belowMat.side = r < INNER ? THREE.BackSide : THREE.FrontSide;
+    below.current.scale.setScalar(inLayer ? 1.004 : 1);
+    belowMat.uniforms.uRole.value = inLayer ? 2 : 0;
     outer.current.visible = r >= INNER;
     outerMat.side = r < OUTER ? THREE.BackSide : THREE.FrontSide;
+    outerMat.uniforms.uRole.value = inLayer ? 1 : 0;
   });
   return (
     <>
