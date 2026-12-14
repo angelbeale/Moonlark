@@ -9,6 +9,7 @@ import { FLORA, SPECIES } from './flora.js';
 import { LEAF_LIFT } from './glow.js';
 import { growTree, varyPreset, TREE_PRESETS, leafTexture } from './ezTree.js';
 import { facetedRock, stoneMaterial } from './stone.js';
+import { leafCloud } from './cards.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const Y = V(0, 1, 0);
@@ -153,8 +154,7 @@ const col = (hex) => new THREE.Color(hex);
 function ezTree(species, r, extra) {
   const { wood, leaves } = growTree(varyPreset(TREE_PRESETS[species], r), r);
   const parts = [wood, ...(extra ? extra(r) : [])];
-  parts.leaves = leaves;
-  parts.texture = TREE_PRESETS[species].texture;
+  parts.leaves = [{ geometry: leaves, texture: TREE_PRESETS[species].texture }];
   return parts;
 }
 
@@ -241,25 +241,33 @@ function bush(r, flowers = false) {
   const light = col(flowers ? '#5d9a45' : '#6a9a3e').offsetHSL((r() - 0.5) * 0.08, 0, 0);
   const dark = col('#1f3a18');
   const parts = [];
-  const blobs = 3 + Math.floor(r() * 3);
-  const spots = [];
-  for (let i = 0; i < blobs; i++) {
+  // A few thin stems under the leaves.
+  for (let i = 0; i < 4; i++) {
     const a = r() * Math.PI * 2;
-    const off = r() * 0.45;
-    const rad = 0.4 + r() * 0.35;
-    spots.push([V(Math.cos(a) * off, rad * 0.75, Math.sin(a) * off), rad]);
+    const tip = V(Math.cos(a) * 0.45, 0.55 + r() * 0.25, Math.sin(a) * 0.45);
+    parts.push(limb(V(0, 0, 0), tip, 0.05, 0.02, noise, { radial: 4, segments: 2, barkColor: col('#5b4a3d'), barkColor2: col('#3d3128') }));
   }
-  canopy(V(0, 0.55, 0), V(0.95, 0.6, 0.95), 9, 0.52, noise, r, light, dark, parts, 0.7);
-  if (flowers) {
-    const petal = col(['#f2a7c9', '#f5e05a', '#f4f1ea', '#c79af2'][Math.floor(r() * 4)]);
-    for (let i = 0; i < 26; i++) {
-      const [at, rad] = spots[Math.floor(r() * spots.length)];
+  // Leaf clumps through a squat ellipsoid, mostly near its surface (as the old lumpy crown).
+  const centre = V(0, 0.55, 0);
+  const radii = V(0.95, 0.6, 0.95);
+  const clumps = [];
+  for (let i = 0; i < 9; i++) {
+    const dir = V(r() - 0.5, r() - 0.5, r() - 0.5).normalize();
+    if (dir.y < -0.5) dir.y *= 0.5;
+    const depth = 0.55 + 0.4 * Math.sqrt(r());
+    clumps.push({ p: dir.multiply(radii).multiplyScalar(depth).add(centre), r: 0.52 * (0.7 + r() * 0.5) });
+  }
+  parts.leaves = [{ geometry: leafCloud(clumps, { centre, radii, light, dark, cardSize: 0.5, perArea: 14, r }), texture: 'small' }];
+  // Blossoms: every flowering bush, and (as on the island) some plain ones carry yellow clusters.
+  if (flowers || r() < 0.35) {
+    const palette = flowers ? ['#e0b836', '#e8c64a', '#f2a7c9', '#f4f1ea', '#c79af2'] : ['#e0b836', '#e8c64a', '#d6a530'];
+    const petal = col(palette[Math.floor(r() * palette.length)]);
+    const blossoms = [];
+    for (let i = 0; i < 14; i++) {
       const dir = V(r() - 0.5, r() * 0.9 + 0.1, r() - 0.5).normalize();
-      const g = new THREE.IcosahedronGeometry(0.06 + r() * 0.03, 0);
-      const p = at.clone().addScaledVector(dir, rad * 1.05);
-      g.translate(p.x, p.y * 0.8 + 0.05, p.z);
-      parts.push(finish(g, (pp, n, c) => c.copy(petal)));
+      blossoms.push({ p: dir.multiply(radii).multiplyScalar(0.95).add(centre), r: 0.1 + r() * 0.05 });
     }
+    parts.leaves.push({ geometry: leafCloud(blossoms, { centre, radii, light: petal, dark: petal.clone().multiplyScalar(0.75), cardSize: 0.28, perArea: 30, minCards: 2, r }), texture: 'flower' });
   }
   return parts;
 }
@@ -472,7 +480,7 @@ export default function Flora({ body }) {
         const parts = BUILDERS[species](rng(seed), v);
         const geometry = mergeGeometries(parts);
         geometry.computeBoundingSphere();
-        if (parts.leaves) out.push({ key: `${species}-${v}-leaves`, geometry: parts.leaves, items, material: leafMaterial(parts.texture) });
+        (parts.leaves ?? []).forEach((l, i) => out.push({ key: `${species}-${v}-leaves${i}`, geometry: l.geometry, items, material: leafMaterial(l.texture) }));
         out.push({ key: `${species}-${v}`, geometry, items, material: species === 'moonRock' ? STONE : species === 'palm' || species === 'kelp' ? MATERIALS.doubleSided : MATERIALS.default });
       }
     }

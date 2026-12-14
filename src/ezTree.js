@@ -215,42 +215,42 @@ export function varyPreset(base, r) {
 /** Tree presets: heights at scale 1 are roughly broadleaf 12 m, birch 14 m, pine 18 m, spreader 15 m (22 m wide), giant 28 m. */
 export const TREE_PRESETS = {
   broadleaf: {
-    levels: 2,
-    length: [7, 4.6, 1.8],
-    radius: [0.42, 0.55, 0.6],
+    levels: 3,
+    length: [7, 4.6, 2.2, 1.0],
+    radius: [0.42, 0.55, 0.6, 0.6],
     taper: 0.7,
-    sections: [8, 5, 3],
-    segments: [7, 5, 3],
-    angle: [0, 48, 45],
-    children: [7, 4],
-    start: [0, 0.35, 0.25],
-    falloff: [0, 0.35, 0.2],
-    twist: [0.03, 0.08, 0],
-    gnarliness: [0.025, 0.1, 0.07],
+    sections: [8, 5, 4, 2],
+    segments: [7, 5, 3, 3],
+    angle: [0, 48, 45, 45],
+    children: [7, 4, 3],
+    start: [0, 0.35, 0.25, 0.2],
+    falloff: [0, 0.35, 0.2, 0.1],
+    twist: [0.03, 0.08, 0, 0],
+    gnarliness: [0.025, 0.1, 0.1, 0.1],
     force: { direction: UP, strength: 0.004 },
     bark: ['#5e4834', '#3a2a1d'],
     leafColor: '#5f8f3a',
-    leaves: { count: 5, size: 1.7, angle: 35, start: 0.1 },
+    leaves: { count: 7, size: 1.15, angle: 35, start: 0.1 },
     texture: 'broad',
   },
   birch: {
-    levels: 2,
-    length: [10.5, 3.4, 1.3],
-    radius: [0.24, 0.5, 0.6],
+    levels: 3,
+    length: [10.5, 3.4, 1.6, 0.8],
+    radius: [0.24, 0.5, 0.6, 0.6],
     taper: 0.75,
-    sections: [9, 4, 3],
-    segments: [6, 4, 3],
-    angle: [0, 35, 40],
-    children: [9, 3],
-    start: [0, 0.42, 0.2],
-    falloff: [0, 0.4, 0.2],
-    twist: [0.02, 0.05, 0],
-    gnarliness: [0.02, 0.08, 0.07],
+    sections: [9, 4, 3, 2],
+    segments: [6, 4, 3, 3],
+    angle: [0, 35, 40, 40],
+    children: [9, 3, 2],
+    start: [0, 0.42, 0.2, 0.2],
+    falloff: [0, 0.4, 0.2, 0.1],
+    twist: [0.02, 0.05, 0, 0],
+    gnarliness: [0.02, 0.08, 0.08, 0.08],
     force: { direction: UP, strength: 0.006 },
     bark: ['#e9e6df', '#cfc9bd'],
     barkMarks: true,
     leafColor: '#86b54c',
-    leaves: { count: 4, size: 1.2, angle: 40, start: 0.1 },
+    leaves: { count: 5, size: 0.85, angle: 40, start: 0.1 },
     texture: 'broad',
   },
   pine: {
@@ -274,41 +274,41 @@ export const TREE_PRESETS = {
   },
   // Broad umbrella crowns: a stout trunk and long, nearly level limbs that curve up at the ends.
   spreader: {
-    levels: 2,
-    length: [9, 11, 3.2],
-    radius: [0.7, 0.5, 0.55],
+    levels: 3,
+    length: [9, 11, 3.6, 1.6],
+    radius: [0.7, 0.5, 0.55, 0.6],
     taper: 0.7,
-    sections: [8, 6, 3],
-    segments: [9, 5, 3],
-    angle: [0, 72, 45],
-    children: [6, 7],
-    start: [0, 0.55, 0.15],
-    falloff: [0, 0.2, 0.1],
-    twist: [0.02, 0.05, 0],
-    gnarliness: [0.02, 0.06, 0.06],
+    sections: [8, 6, 4, 2],
+    segments: [9, 5, 3, 3],
+    angle: [0, 72, 45, 45],
+    children: [6, 7, 3],
+    start: [0, 0.55, 0.15, 0.2],
+    falloff: [0, 0.2, 0.1, 0.1],
+    twist: [0.02, 0.05, 0, 0],
+    gnarliness: [0.02, 0.06, 0.08, 0.1],
     force: { direction: UP, strength: 0.006 },
     bark: ['#655443', '#3d3127'],
     leafColor: '#557f36',
-    leaves: { count: 7, size: 2.6, angle: 40, start: 0.1 },
+    leaves: { count: 7, size: 1.7, angle: 40, start: 0.1 },
     texture: 'broad',
   },
   giant: {
-    levels: 2,
-    length: [20, 12, 3.4],
-    radius: [0.85, 0.42, 0.55],
+    levels: 3,
+    length: [20, 12, 4, 1.8],
+    radius: [0.85, 0.42, 0.55, 0.6],
     taper: 0.72,
-    sections: [10, 6, 3],
-    segments: [10, 6, 3],
-    angle: [0, 62, 45],
-    children: [9, 5],
-    start: [0, 0.55, 0.25],
-    falloff: [0, 0.3, 0.2],
-    twist: [0.02, 0.06, 0],
-    gnarliness: [0.015, 0.07, 0.06],
+    sections: [10, 6, 4, 2],
+    segments: [10, 6, 3, 3],
+    angle: [0, 62, 45, 45],
+    children: [9, 5, 3],
+    start: [0, 0.55, 0.25, 0.2],
+    falloff: [0, 0.3, 0.2, 0.1],
+    twist: [0.02, 0.06, 0, 0],
+    gnarliness: [0.015, 0.07, 0.08, 0.1],
     force: { direction: UP, strength: 0.003 },
     bark: ['#6f6252', '#463b30'],
     leafColor: '#4f7a34',
-    leaves: { count: 6, size: 2.8, angle: 40, start: 0.1 },
+    leaves: { count: 7, size: 1.8, angle: 40, start: 0.1 },
     texture: 'broad',
   },
 };
@@ -319,9 +319,26 @@ function paintLeaves(kind) {
   const cv = document.createElement('canvas');
   cv.width = cv.height = S;
   const g = cv.getContext('2d');
-  let seed = kind === 'needle' ? 7 : 3;
+  let seed = { needle: 7, broad: 3, small: 5, flower: 9 }[kind] ?? 1;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   g.lineCap = 'round';
+
+  const leaf = (x, y, angle, len, wid, l) => {
+    g.save();
+    g.translate(x, y);
+    g.rotate(angle);
+    g.fillStyle = `rgb(${l | 0},${l | 0},${l | 0})`;
+    g.beginPath();
+    g.moveTo(0, 0);
+    g.quadraticCurveTo(wid, -len * 0.45, 0, -len);
+    g.quadraticCurveTo(-wid, -len * 0.45, 0, 0);
+    g.fill();
+    g.strokeStyle = 'rgba(0,0,0,0.22)'; // midrib
+    g.lineWidth = Math.max(0.8, wid * 0.12);
+    g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -len * 0.9); g.stroke();
+    g.restore();
+  };
+
   if (kind === 'needle') {
     // A twig with tufts of needles fanning out.
     g.strokeStyle = '#6b5a48';
@@ -336,32 +353,42 @@ function paintLeaves(kind) {
       g.lineWidth = 1.6 + rnd() * 1.2;
       g.beginPath(); g.moveTo(S / 2, y); g.lineTo(S / 2 + Math.cos(a) * len, y + Math.sin(a) * len); g.stroke();
     }
+  } else if (kind === 'flower') {
+    // A loose cluster of small round blossoms with darker centres.
+    for (let i = 0; i < 26; i++) {
+      const a = rnd() * Math.PI * 2, d = Math.sqrt(rnd()) * S * 0.36;
+      const x = S / 2 + Math.cos(a) * d, y = S / 2 + Math.sin(a) * d, r = S * (0.045 + 0.04 * rnd());
+      for (let p = 0; p < 5; p++) {
+        const pa = (p / 5) * Math.PI * 2 + rnd();
+        const l = 200 + rnd() * 55;
+        g.fillStyle = `rgb(${l | 0},${l | 0},${l | 0})`;
+        g.beginPath(); g.arc(x + Math.cos(pa) * r * 0.6, y + Math.sin(pa) * r * 0.6, r * 0.55, 0, Math.PI * 2); g.fill();
+      }
+      g.fillStyle = 'rgb(120,100,70)';
+      g.beginPath(); g.arc(x, y, r * 0.3, 0, Math.PI * 2); g.fill();
+    }
+  } else if (kind === 'small') {
+    // Many small narrow leaves on fine twigs: shrubs, olive and grey foliage.
+    g.strokeStyle = '#8a7660';
+    g.lineWidth = 2;
+    for (let s = 0; s < 3; s++) {
+      g.beginPath(); g.moveTo(S / 2, S); g.quadraticCurveTo(S * (0.3 + 0.2 * s), S * 0.5, S * (0.25 + 0.25 * s), S * 0.1); g.stroke();
+    }
+    // Dense enough that a card reads as a clump of leaves, ragged at its edge.
+    for (let i = 0; i < 150; i++) {
+      const a = rnd() * Math.PI * 2, d = Math.pow(rnd(), 0.7) * S * 0.44;
+      const len = S * (0.08 + 0.07 * rnd());
+      leaf(S / 2 + Math.cos(a) * d, S / 2 + Math.sin(a) * d, a + Math.PI / 2 + (rnd() - 0.5) * 1.2, len, len * 0.38, 120 + rnd() * 135);
+    }
   } else {
-    // A spray of leaves on short stalks off a central twig.
+    // A spray of broad leaves on short stalks off a central twig.
     g.strokeStyle = '#8a7660';
     g.lineWidth = 3;
     g.beginPath(); g.moveTo(S / 2, S); g.quadraticCurveTo(S * 0.47, S * 0.5, S / 2, S * 0.12); g.stroke();
-    for (let i = 0; i < 34; i++) {
+    for (let i = 0; i < 40; i++) {
       const t = rnd();
-      const sx = S / 2 + (rnd() - 0.5) * 20;
-      const sy = S * (0.15 + 0.8 * t);
-      const a = -Math.PI / 2 + (rnd() - 0.5) * 2.6;
-      const len = S * (0.13 + 0.12 * rnd());
-      const wid = len * (0.32 + 0.12 * rnd());
-      const l = 140 + rnd() * 115;
-      g.save();
-      g.translate(sx, sy);
-      g.rotate(a + Math.PI / 2);
-      g.fillStyle = `rgb(${l | 0},${l | 0},${l | 0})`;
-      g.beginPath();
-      g.moveTo(0, 0);
-      g.quadraticCurveTo(wid, -len * 0.45, 0, -len);
-      g.quadraticCurveTo(-wid, -len * 0.45, 0, 0);
-      g.fill();
-      g.strokeStyle = `rgba(0,0,0,0.25)`; // midrib
-      g.lineWidth = 1.2;
-      g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -len * 0.9); g.stroke();
-      g.restore();
+      const len = S * (0.12 + 0.12 * rnd());
+      leaf(S / 2 + (rnd() - 0.5) * 24, S * (0.15 + 0.8 * t), (rnd() - 0.5) * 2.8, len, len * (0.32 + 0.12 * rnd()), 140 + rnd() * 115);
     }
   }
   const tex = new THREE.CanvasTexture(cv);

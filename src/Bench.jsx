@@ -1,17 +1,21 @@
 // Benchmark views (?bench=forest | canopy | orbit): hold the camera at a fixed spot so frame
 // rates can be compared between versions. forest = 4 m up inside the densest stand of trees,
-// looking along the ground; canopy = 35 m up looking down across it; orbit = the whole planet.
+// looking along the ground (add &day for a sunlit stand); canopy = 35 m up looking down across it; orbit = the whole planet.
 import { useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { FLORA } from './flora.js';
+import { SUN_DIR } from './world.js';
 
 const TREES = new Set(['broadleaf', 'spreader', 'birch', 'pine', 'giant']);
-export const BENCH = new URLSearchParams(location.search).get('bench');
+const params = new URLSearchParams(location.search);
+export const BENCH = params.get('bench');
+// &day: pick the densest stand on the sunlit side instead (for looking at the leaves, not timing).
+const DAY = params.has('day');
 
 /** The tree with the most other trees within ~12 m. */
 function densestForest() {
-  const trees = FLORA.filter((it) => TREES.has(it.species) && it.body.name === 'Planet');
+  const trees = FLORA.filter((it) => TREES.has(it.species) && it.body.name === 'Planet' && (!DAY || it.dir.dot(SUN_DIR) > 0.6));
   let best = trees[0], most = -1;
   for (const t of trees) {
     let n = 0;
@@ -22,7 +26,7 @@ function densestForest() {
 }
 
 export default function Bench() {
-  const { camera } = useThree();
+  const { camera, gl } = useThree();
   const view = useMemo(() => {
     const spot = densestForest();
     const up = spot.dir.clone();
@@ -45,6 +49,10 @@ export default function Bench() {
   }, []);
   // Runs after the player's camera update (mounted later), so it has the last word.
   useFrame(() => {
+    // Last frame's work over all its render passes, for the bench script: draw calls and triangles.
+    gl.info.autoReset = false;
+    window.benchInfo = { calls: gl.info.render.calls, triangles: gl.info.render.triangles };
+    gl.info.reset();
     camera.position.copy(view.pos);
     camera.up.copy(view.up);
     camera.lookAt(view.look);

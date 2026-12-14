@@ -4,59 +4,53 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { PLANET, SEA, CRATERS, rng, randomUnit } from './world.js';
 import { slopeAt, forestNoise } from './flora.js';
 
 const TUFTS = 120000;
 const CELLS = 9; // patches: the planet is cut into a CELLS³ grid of direction cells (~11 m across)
 const DRAW_DISTANCE = 55; // m: only patches this close to the camera are drawn
-const BASE = new THREE.Color('#46682c');
-const TIP = new THREE.Color('#c9c97f');
+// Island-style tufts (from the floating-island scene): dark at the base, pale straw at the tips.
+const BASE = new THREE.Color('#6e5530');
+const TIP = new THREE.Color('#f2dfa6');
+const GRASS_DRY = ['#ffffff', '#f3e9d6', '#e9dcc0', '#fff4dc'].map((h) => new THREE.Color(h));
+const GRASS_GREEN = ['#b7c48a', '#a4b47a', '#c5c98e'].map((h) => new THREE.Color(h));
 
-/** A tuft: several tapered, curved blades leaning out from the middle, about 0.3–0.6 m tall. */
+/** A tuft: nine thin blades fanning out from one spot and curving outward, about 0.35–0.6 m tall. */
 function tuftGeometry() {
-  const r = rng(31);
-  const blades = [];
-  for (let b = 0; b < 5; b++) {
-    const a = r() * Math.PI * 2;
-    const lean = 0.15 + r() * 0.4;
-    const h = 0.28 + r() * 0.3;
-    const w = 0.03 + r() * 0.02;
-    const off = r() * 0.12;
-    const dir = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
-    const side = new THREE.Vector3(-dir.z, 0, dir.x);
-    const pts = [];
-    const segs = 2;
-    for (let i = 0; i <= segs; i++) {
-      const t = i / segs;
-      const centre = dir.clone().multiplyScalar(off + lean * h * t * t).setY(h * t);
-      const half = w * (1 - t * 0.92);
-      pts.push(centre.clone().addScaledVector(side, -half), centre.clone().addScaledVector(side, half));
+  const r = rng(3);
+  const BLADES = 9, SEGS = 4;
+  const pos = [], col = [], idx = [];
+  const c = new THREE.Color();
+  for (let b = 0; b < BLADES; b++) {
+    const ang = (b / BLADES) * Math.PI * 2 + r() * 0.6;
+    const lean = 0.2 + r() * 0.55;
+    const h = (0.6 + r() * 0.4) * 0.6;
+    const w = 0.025 + r() * 0.015;
+    const dx = Math.cos(ang), dz = Math.sin(ang);
+    const first = pos.length / 3;
+    for (let s = 0; s <= SEGS; s++) {
+      const f = s / SEGS;
+      const out = Math.sin(lean) * h * f * f + 0.03; // curves outward toward the tip
+      const y = Math.cos(lean * f) * h * f;
+      const half = w * (1 - f * 0.92);
+      const cx = dx * out, cz = dz * out;
+      pos.push(cx - dz * half, y, cz + dx * half, cx + dz * half, y, cz - dx * half);
+      c.copy(BASE).lerp(TIP, Math.pow(f, 0.7));
+      col.push(c.r, c.g, c.b, c.r, c.g, c.b);
     }
-    const pos = [];
-    const col = [];
-    const tipMix = 0.75 + r() * 0.25;
-    const c = new THREE.Color();
-    const push = (p, t) => {
-      pos.push(p.x, p.y, p.z);
-      c.copy(BASE).lerp(TIP, Math.pow(t, 0.8) * tipMix);
-      col.push(c.r, c.g, c.b);
-    };
-    for (let i = 0; i < segs; i++) {
-      const [a0, a1, b0, b1] = [pts[i * 2], pts[i * 2 + 1], pts[i * 2 + 2], pts[i * 2 + 3]];
-      const t0 = i / segs;
-      const t1 = (i + 1) / segs;
-      push(a0, t0); push(a1, t0); push(b1, t1);
-      push(a0, t0); push(b1, t1); push(b0, t1);
+    for (let s = 0; s < SEGS; s++) {
+      const a = first + s * 2;
+      idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
     }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(new Array(pos.length).fill(0).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
-    blades.push(g);
   }
-  return mergeGeometries(blades);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  // Straight-up normals: the grass is lit like the ground it grows from.
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(pos.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+  g.setIndex(idx);
+  return g;
 }
 
 /** Where the grass grows: dry land below the snow, thinner on beaches, slopes and under trees. */
@@ -73,7 +67,7 @@ function placeTufts() {
     const forest = THREE.MathUtils.smoothstep(forestNoise(d), 0.5, 0.85);
     const chance = beach * (1 - slope * 1.6) * (1 - 0.55 * forest);
     if (r() > chance) continue;
-    out.push({ d, h, scale: 0.6 + r() * 0.8, twist: r() * Math.PI * 2, dry: THREE.MathUtils.smoothstep(h, 4, 8) + (r() - 0.5) * 0.3 });
+    out.push({ d, h, scale: 0.6 + r() * 0.8, twist: r() * Math.PI * 2, dry: THREE.MathUtils.smoothstep(h, 4, 8) + (r() - 0.5) * 0.3, pick: r(), forest });
   }
   return out;
 }
@@ -139,15 +133,15 @@ function GrassPatch({ geometry, material, tufts, patchRef }) {
     const pos = new THREE.Vector3();
     const sc = new THREE.Vector3();
     const c = new THREE.Color();
-    const lush = new THREE.Color('#a3b07c');
-    const dry = new THREE.Color('#c8b98a');
     const Y = new THREE.Vector3(0, 1, 0);
     tufts.forEach((t, i) => {
       q.setFromUnitVectors(Y, t.d).multiply(twist.setFromAxisAngle(Y, t.twist));
       pos.copy(t.d).multiplyScalar(PLANET.radius + t.h - 0.03);
       sc.set(t.scale, t.scale * (0.8 + 0.4 * (1 - t.dry)), t.scale);
       mesh.setMatrixAt(i, m.compose(pos, q, sc));
-      mesh.setColorAt(i, c.copy(lush).lerp(dry, THREE.MathUtils.clamp(t.dry, 0, 1)).multiplyScalar(1.1));
+      // As on the island: pale straw on open ground, greener where the trees grow.
+      const list = t.forest + (1 - THREE.MathUtils.clamp(t.dry, 0, 1)) * 0.3 > 0.5 ? GRASS_GREEN : GRASS_DRY;
+      mesh.setColorAt(i, c.copy(list[Math.floor(t.pick * list.length)]));
     });
     mesh.instanceMatrix.needsUpdate = true;
     mesh.instanceColor.needsUpdate = true;
