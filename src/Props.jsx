@@ -488,7 +488,7 @@ function visibleItems(items, mesh, camera) {
     const it = items[i];
     const reach = it.height + 6; // tall crowns and wide spreaders peek over the horizon
     // Horizon: the camera must be above the plant's ground plane, lowered by the plant's height.
-    if (cullCam.dot(it.dir) < it.base.length() - reach) continue;
+    if (cullCam.dot(it.dir) < it.base.dot(it.dir) - reach) continue;
     cullSphere.center.copy(it.base).addScaledVector(cullDir.copy(it.dir), it.height * 0.5);
     cullSphere.radius = reach + 2 + 0.12 * cullSphere.center.distanceTo(cullCam);
     if (!cullFrustum.intersectsSphere(cullSphere)) continue;

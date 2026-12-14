@@ -5,7 +5,7 @@ import { useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { FLORA } from './flora.js';
-import { SUN_DIR, PLANET, MOON, SEA, rng, randomUnit, shoreType } from './world.js';
+import { SUN_DIR, PLANET, MOON, SEA, ISLAND_X, ISLAND_Y, groundFrame, newGroundFrame, rng, randomUnit, shoreType } from './world.js';
 import { zones, forestNoise } from './canopy.js';
 
 const TREES = new Set(['tall', 'broadleaf', 'spreader', 'birch', 'pine', 'giant']);
@@ -93,6 +93,21 @@ function shoreView(kind) {
   return null;
 }
 
+// ?bench=islandtop: the island moon's planted top (it faces the planet) from above it;
+// islandwalk: standing on it. (Add &t=92 for the time it's in full sun.)
+const ISLAND_VIEW = BENCH === 'islandtop' || BENCH === 'islandwalk';
+function islandView() {
+  const top = ISLAND_Y.clone().applyQuaternion(MOON.quat);
+  const along = ISLAND_X.clone().applyQuaternion(MOON.quat);
+  if (BENCH === 'islandtop') {
+    const pos = MOON.center.clone().addScaledVector(top, 75).addScaledVector(along, -95);
+    return { pos, look: MOON.center.clone().addScaledVector(along, 5), up: top };
+  }
+  const gf = groundFrame(MOON, MOON.center.clone().addScaledVector(top, 40).addScaledVector(along, -10), newGroundFrame());
+  const pos = gf.origin.clone().addScaledVector(gf.dir, gf.ground + 2.5);
+  return { pos, look: pos.clone().addScaledVector(along, -40).addScaledVector(top, -2), up: top };
+}
+
 export default function Bench() {
   const { camera, gl } = useThree();
   const view = useMemo(() => {
@@ -115,6 +130,18 @@ export default function Bench() {
       const side = new THREE.Vector3().crossVectors(toMoon, new THREE.Vector3(0, 1, 0)).normalize();
       const pos = MOON.center.clone().addScaledVector(SUN_DIR, 150).addScaledVector(side, 60); // from its sunlit side
       return { pos, look: MOON.center.clone(), up: toMoon };
+    }
+    if (ISLAND_VIEW) return null; // worked out every frame: the island moves
+    if (BENCH === 'sun') {
+      // Standing on the sunlit side, looking at the sun low over the horizon.
+      const r = rng(11);
+      for (let i = 0; i < 20000; i++) {
+        const d = randomUnit(r);
+        const s = d.dot(SUN_DIR);
+        if (s < 0.25 || s > 0.4 || PLANET.height(d) < 1) continue;
+        const ground = d.clone().multiplyScalar(PLANET.radius + PLANET.height(d) + 3);
+        return { pos: ground, look: ground.clone().addScaledVector(SUN_DIR, 100), up: d };
+      }
     }
     if (SHORES[BENCH]) {
       const v = shoreView(BENCH);
@@ -159,9 +186,10 @@ export default function Bench() {
       camera.lookAt(camera.position.clone().addScaledVector(ahead, 30).addScaledVector(p, -8));
       return;
     }
-    camera.position.copy(view.pos);
-    camera.up.copy(view.up);
-    camera.lookAt(view.look);
+    const v = ISLAND_VIEW ? islandView() : view;
+    camera.position.copy(v.pos);
+    camera.up.copy(v.up);
+    camera.lookAt(v.look);
   });
   return null;
 }

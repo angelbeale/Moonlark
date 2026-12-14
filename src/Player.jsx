@@ -8,7 +8,7 @@ import Feathers, { emitImpact, emitCrash } from './Feathers.jsx';
 import Craters, { addCrater } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import {
-  surfaceNormal, BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, moonSpinAt, MOON_REACH, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
+  groundFrame, newGroundFrame, moonNormal, ISLAND_Y, BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, moonSpinAt, MOON_REACH, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
@@ -18,6 +18,8 @@ const V = () => new THREE.Vector3();
 
 // Close to the moon you move with it (its frame), so you can stand on it while it orbits.
 const MOON_FRAME_RADIUS = MOON_REACH + 25; // from the moon's center
+const hitGF = newGroundFrame(); // ground under the player, per body
+const camGF = newGroundFrame(); // ground under the camera
 const moonPrev = new THREE.Vector3();
 const moonPrevQ = new THREE.Quaternion();
 const moonSpin = new THREE.Quaternion();
@@ -64,11 +66,10 @@ function wingAir(r) {
 // The moon keeps its own thin air: wings work up to MOON_AIR m above its ground, fading the same way
 // (it sits mostly outside the planet's atmosphere, where they would otherwise be dead).
 const MOON_AIR = 70;
-const moonRel = new THREE.Vector3();
+const moonGF = newGroundFrame();
 function moonAir(p) {
-  moonRel.copy(p).sub(MOON.center);
-  const r = moonRel.length();
-  const x = Math.max(0, r - MOON.radius - 12) / MOON_AIR;
+  groundFrame(MOON, p, moonGF);
+  const x = Math.max(0, moonGF.r - moonGF.ground) / MOON_AIR;
   if (x >= 1) return 0;
   const w = 1 - x * x * x * x;
   return w * w;
@@ -123,13 +124,13 @@ function spawnState() {
 }
 
 /** Altitude above the nearest body's surface, and which body that is. */
-function nearestSurface(p, tmpDir) {
+const nearGF = newGroundFrame();
+function nearestSurface(p) {
   let best = null;
   let alt = Infinity;
   for (const b of BODIES) {
-    tmpDir.copy(p).sub(b.center);
-    const r = tmpDir.length();
-    const a = r - groundRadius(b, tmpDir.divideScalar(r));
+    groundFrame(b, p, nearGF);
+    const a = nearGF.r - nearGF.ground;
     if (a < alt) {
       alt = a;
       best = b;
@@ -160,11 +161,20 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
   if (!st.current) st.current = spawnState();
   // Testing: ?spawn=moonfar / ?spawn=moonnear starts on that side of the moon; ?debug exposes the state.
   const q = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
+  // Testing: ?t=<seconds> starts the clock (sun, moon) at that time.
+  if (q?.has('t') && !st.current.timeSet) {
+    WORLD_TIME.t = Number(q.get('t')) || 0;
+    moonCenterAt(WORLD_TIME.t, MOON.center);
+    moonSpinAt(WORLD_TIME.t, MOON.quat);
+    st.current.timeSet = true;
+  }
   if (q?.get('spawn')?.startsWith('moon') && !st.current.moonTest) {
     const s = st.current;
-    const out = MOON.center.clone().normalize();
-    const d = out.clone().multiplyScalar(q.get('spawn') === 'moonnear' ? -1 : 1).applyAxisAngle(MOON_AXIS, 0.3);
-    s.pos.copy(MOON.center).addScaledVector(d, groundRadius(MOON, d));
+    // moonnear: on the planted top (it faces the planet); moonfar: on the underside.
+    const side = ISLAND_Y.clone().applyQuaternion(MOON.quat).multiplyScalar(q.get('spawn') === 'moonnear' ? 1 : -1);
+    const gf = groundFrame(MOON, MOON.center.clone().addScaledVector(side, 40), newGroundFrame());
+    s.pos.copy(gf.origin).addScaledVector(gf.dir, gf.ground);
+    const d = gf.dir.clone();
     s.up.copy(d);
     s.fwd.copy(tangentize(new THREE.Vector3(0, 0, 1), d));
     s.face.copy(s.fwd);
@@ -173,7 +183,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
   }
   if (q?.has('debug')) {
     window.playerState = st.current;
-    window.moonAlt = () => { const d = st.current.pos.clone().sub(MOON.center); const r = d.length(); return +(r - groundRadius(MOON, d.divideScalar(r))).toFixed(2); };
+    window.moonAlt = () => { const gf = groundFrame(MOON, st.current.pos, newGroundFrame()); return +(gf.r - gf.ground).toFixed(2); };
   }
 
   /* ---------- Input ---------- */
@@ -388,7 +398,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
 
     // Local "up": the surface normal when standing, otherwise away from the net pull.
     // (On the moon, which is far from round, "up" is the ground's real slope, not away from its centre.)
-    if (s.ground === MOON) surfaceNormal(MOON, d.copy(s.pos).sub(MOON.center).normalize(), d);
+    if (s.ground === MOON) moonNormal(s.pos, d);
     else if (s.ground) d.copy(s.pos).sub(s.ground.center).normalize();
     else if (gMag > 1e-4) d.copy(g).divideScalar(-gMag);
     else d.copy(s.up);
@@ -600,7 +610,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     if (jumpPressed && standing) {
       const h = JUMP_RUN_HEIGHT;
       const from = s.ground || PLANET; // satellites are pulled by the planet
-      const r0 = rel.copy(s.pos).sub(from.center).length();
+      // (The island's pull doesn't fade over a jump's height: treat it as coming from far below.)
+      const r0 = from === MOON ? 1e6 : rel.copy(s.pos).sub(from.center).length();
       vUp = Math.sqrt((2 * gMag * gMult * h * r0) / (r0 + h));
       jumped = true;
       s.jumpHold = true;
@@ -678,10 +689,10 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const prevGround = s.ground;
     s.ground = null;
     for (const b of BODIES) {
-      rel.copy(s.pos).sub(b.center);
-      const r = rel.length();
-      rel.divideScalar(r);
-      let gr = groundRadius(b, rel);
+      groundFrame(b, s.pos, hitGF);
+      rel.copy(hitGF.dir);
+      const r = hitGF.r;
+      let gr = hitGF.ground;
       if (b === PLANET && !s.under) {
         const depth = SEA - PLANET.height(rel);
         if (depth > FLOAT_DEPTH) {
@@ -693,7 +704,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       // While walking, follow the ground down slopes instead of skipping off every bump.
       const stick = !jumped && prevGround === b && s.vel.dot(rel) <= 0 && r - gr < 0.6;
       if (r <= gr || stick) {
-        s.pos.copy(b.center).addScaledVector(rel, gr);
+        s.pos.copy(hitGF.origin).addScaledVector(rel, gr);
         const vn = s.vel.dot(rel);
         // Hitting the planet's ground too hard is fatal, unless the water there is at least head-deep.
         const underwater = SEA - PLANET.height(rel) >= HEAD_HEIGHT;
@@ -856,9 +867,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       for (let i = 1; i <= steps; i++) {
         const t = i / steps;
         rel.copy(target).lerp(desired, t);
-        const r = rel.distanceTo(near.body.center);
-        rel.sub(near.body.center).divideScalar(r);
-        if (r < groundRadius(near.body, rel) + 0.5) {
+        groundFrame(near.body, rel, camGF);
+        if (camGF.r < camGF.ground + 0.5) {
           desired.lerp(target, 1 - Math.max(0.15, (i - 1) / steps));
           break;
         }
@@ -866,11 +876,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     }
     for (const b of BODIES) {
       // keep the camera above every body's terrain
-      rel.copy(desired).sub(b.center);
-      const r = rel.length();
-      rel.divideScalar(r);
-      const minR = groundRadius(b, rel) + 0.7;
-      if (r < minR) desired.copy(b.center).addScaledVector(rel, minR);
+      groundFrame(b, desired, camGF);
+      const minR = camGF.ground + 0.7;
+      if (camGF.r < minR) desired.copy(camGF.origin).addScaledVector(camGF.dir, minR);
     }
     camera.position.lerp(desired, 1 - Math.exp(-14 * dt));
     camera.up.copy(up);

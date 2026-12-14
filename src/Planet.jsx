@@ -5,7 +5,7 @@ import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import Flora from './Props.jsx';
 import { SATELLITES, SATELLITE_SHAPES, SATELLITE_GEOMETRIES } from './satellites.js';
 import Glow from './Glow.jsx';
-import Grass from './Grass.jsx';
+import Grass, { MoonGrass } from './Grass.jsx';
 import Clouds from './Clouds.jsx';
 import { GLOW } from './glow.js';
 import { zones } from './canopy.js';
@@ -13,12 +13,15 @@ import {
   PLANET, MOON, SEA, ATMOSPHERE_THICKNESS,
 } from './world.js';
 import { shoreType } from './world.js';
-import { moonGreen } from './flora.js';
+import { islandGeometry } from './island.js';
+import { ISLAND_TO_MOON } from './world.js';
 
 const C = {
-  seabed: new THREE.Color('#8d7f5a'),
-  wetSand: new THREE.Color('#c9b27a'),
-  sand: new THREE.Color('#e2d2a0'),
+  // Volcanic shores: grey and black sand, darker where wet, a dark seabed under deep water.
+  seabed: new THREE.Color('#2c2b2a'),
+  wetSand: new THREE.Color('#262524'),
+  sand: new THREE.Color('#77746f'),
+  sandBlack: new THREE.Color('#33312f'),
   grass: new THREE.Color('#5f8743'),
   grassDry: new THREE.Color('#9b9a64'),
   forest: new THREE.Color('#3e6235'),
@@ -52,7 +55,10 @@ function planetColor(out, h, slope, d) {
   out.lerp(C.desert.clone().lerp(C.desertDark, n2), z.arid * 0.9);
   out.lerp(C.path, z.path * 0.9);
   // Beaches and the seabed.
-  out.lerp(C.sand, (1 - sm(SEA + 0.4, SEA + 1.0, h)) * (1 - 0.85 * z.veg)); // no sand on vegetated shores
+  // Grey sand drifting into black in patches (no sand on vegetated shores).
+  // Sandy ground near the sea (desert running down to the water too) turns to it.
+  const shoreSand = Math.max(1 - sm(SEA + 0.6, SEA + 1.6, h), z.arid * (1 - sm(SEA + 1.5, SEA + 3.5, h)));
+  out.lerp(C.sand.clone().lerp(C.sandBlack, sm(0.35, 0.7, n2)), shoreSand * (1 - 0.85 * z.veg));
   out.lerp(C.wetSand, 1 - sm(SEA - 0.2, SEA + 0.35, h));
   out.multiplyScalar(1 - 0.22 * (1 - sm(SEA - 0.05, SEA + 0.25, h)) * sm(SEA - 0.6, SEA - 0.05, h)); // damp band at the waterline
   out.lerp(C.seabed, 1 - sm(SEA - 2.5, SEA - 0.3, h));
@@ -69,16 +75,6 @@ function planetColor(out, h, slope, d) {
 
 /** Moon ground, in the planet's colours: grass and dry grass with sandy stretches, green meadow
  *  under its vegetation clusters, rock on the steep slopes. */
-function moonColor(out, h, slope, d) {
-  const n = colorNoise(d, 23);
-  const n2 = colorNoise(d, 61);
-  // Like the planet's land: grass with darker and drier patches, sandy stretches here and there.
-  out.copy(C.grass).lerp(C.forest, sm(0.45, 0.75, n) * 0.6).lerp(C.grassDry, 0.35 + 0.35 * n2);
-  out.lerp(C.desert.clone().lerp(C.desertDark, n2), sm(0.5, 0.7, colorNoise(d, 7)) * 0.85);
-  out.lerp(C.meadow.clone().lerp(C.grass, 0.4 * n), moonGreen(d) * 0.9);
-  out.lerp(C.rock.clone().lerp(C.rockDark, n2), sm(0.35, 0.7, slope) * 0.85);
-  return out;
-}
 // The planet's ground texture; no haze (the moon is far off and the haze would wash it pale).
 const MOON_MATERIAL = makeTerrainMaterial({ fog: false });
 
@@ -169,7 +165,7 @@ function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = fa
 }
 
 /**
- * Water: clear turquoise over sand in the shallows, deepening to blue-green and dark blue offshore
+ * Water: dark slate-green over black sand in the shallows, deepening quickly to near-black blue offshore
  * (the depth comes from the terrain height under each point); drifting ripples that catch the sun;
  * the sky reflected at grazing angles; and foam lapping along the shoreline.
  */
@@ -194,9 +190,11 @@ float wRipple( vec3 p ) {
         float wDepth = max( 0.0, -cnpHeight( wUp ) ); // sea level is 0
         float wCosV = dot( wUp, normalize( cameraPosition - vPlanetWorld ) ); // 1 looking straight down, 0 grazing
         {
-          vec3 shallow = vec3( 0.12, 0.45, 0.42 );
-          vec3 mid = vec3( 0.02, 0.17, 0.22 );
-          vec3 deep = vec3( 0.005, 0.04, 0.09 );
+          // Open ocean, not a lagoon: dark slate-green over the black sand, falling away fast to
+          // near-black blue (deep water swallows the light; only a little blue comes back).
+          vec3 shallow = vec3( 0.05, 0.13, 0.13 );
+          vec3 mid = vec3( 0.015, 0.055, 0.075 );
+          vec3 deep = vec3( 0.003, 0.014, 0.03 );
           diffuseColor.rgb = mix( mix( shallow, mid, smoothstep( 0.0, 1.8, wDepth ) ), deep, smoothstep( 1.8, 7.0, wDepth ) );
           // Refraction: a slanting view bends down into the water and travels farther through it
           // (Snell, water 1.33), so it reaches murk sooner; at grazing angles the water is opaque
@@ -368,7 +366,17 @@ function HorizonGlow() {
   );
 }
 
-/** The moon's terrain and rocks, carried along its orbit every frame. */
+/** The island moon's ground: the BLDG study island (see island.js), its planted top toward the planet. */
+function IslandGround() {
+  const geometry = useMemo(() => {
+    const g = islandGeometry().applyMatrix4(ISLAND_TO_MOON);
+    g.computeBoundingSphere();
+    return g;
+  }, []);
+  return <mesh geometry={geometry} material={MOON_MATERIAL} />;
+}
+
+/** The moon (the floating island) and everything on it, carried along its orbit every frame. */
 function Moon() {
   const ref = useRef();
   useFrame(() => {
@@ -377,8 +385,9 @@ function Moon() {
   });
   return (
     <group ref={ref}>
-      <Terrain body={MOON} detail={120} colorFn={moonColor} material={MOON_MATERIAL} />
+      <IslandGround />
       <Flora body={MOON} />
+      <MoonGrass />
     </group>
   );
 }

@@ -2,16 +2,17 @@
 // Each body's terrain mesh, the player's ground collision and prop placement all use the
 // same height function, so what you see is exactly what you walk on.
 import * as THREE from 'three';
+import { core, exitDistance, ISLAND_REACH } from './island.js';
 
 /* ---------- Bodies ---------- */
 export const SEA = 0; // planet sea level, relative to its radius
 export const PLANET_RADIUS = 100;
 export const PLANET_GRAVITY = 9.8; // m/s² at the planet's surface (like Earth)
-export const MOON_RADIUS = 60;
-export const MOON_REACH = MOON_RADIUS + 12; // the farthest the moon's hills reach from its centre
-// Same density as the planet, so surface gravity scales with radius: 14 × 30/100 = 4.2 m/s².
-export const MOON_GRAVITY = PLANET_GRAVITY * (MOON_RADIUS / PLANET_RADIUS);
-export const MOON_DISTANCE = PLANET_RADIUS + 100 + MOON_RADIUS * 1.3; // center to center: its near end about 100 m up
+// The moon is the floating island from the BLDG study, about 120 m long (see island.js).
+export const MOON_RADIUS = 30; // a nominal size (for escape speed and the like): it's a slab, not a ball
+export const MOON_REACH = ISLAND_REACH + 2; // the farthest the island reaches from its centre
+export const MOON_GRAVITY = 6; // m/s² on its ground, pulling into the slab
+export const MOON_DISTANCE = PLANET_RADIUS + 150; // center to center: its planted top about 120–145 m up
 export const MOON_DIR = new THREE.Vector3(0.35, 0.8, 0.45).normalize();
 // The sun circles the planet once every SUN_PERIOD seconds, on an orbit tilted like Earth's axis.
 export const SUN_PERIOD = 120; // seconds per revolution (one full day/night cycle)
@@ -35,6 +36,12 @@ export const MOON_PERIOD = SUN_PERIOD * 2;
 // Orbit plane: through the moon's starting position, heading "east", so it rises and sets like the sun.
 const MOON_EAST = new THREE.Vector3(0, 1, 0).cross(MOON_DIR).normalize();
 export const MOON_AXIS = MOON_DIR.clone().cross(MOON_EAST).normalize();
+// The island's axes in the moon's own frame: its planted top (+Y) faces the planet (the moon is
+// tidally locked, so it always does), its long side (+X) runs along the orbit's axis.
+export const ISLAND_X = MOON_AXIS.clone();
+export const ISLAND_Y = MOON_DIR.clone().negate();
+export const ISLAND_Z = ISLAND_X.clone().cross(ISLAND_Y).normalize();
+export const ISLAND_TO_MOON = new THREE.Matrix4().makeBasis(ISLAND_X, ISLAND_Y, ISLAND_Z);
 /** Moon center at time t. Writes into out. */
 export const orbitAngle = (t) => (t / MOON_PERIOD) * Math.PI * 2;
 export function moonCenterAt(t, out) {
@@ -187,20 +194,6 @@ function shoreShape(h, d) {
 }
 const planetHeight = (d) => shoreShape(PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVES, d), d) + (CRATERS.length ? craterHeight(d) : 0);
 
-// The moon: a small version of the planet: an irregular sphere of rolling hills and hollows
-// (the same kind of terrain waves, scaled to its size), with no sea.
-const MOON_WAVES = [...makeWaves(17, 6, 1.2, 0.6, 4.5), ...makeWaves(42, 14, 3, 1.1, 2.6), ...makeWaves(91, 10, 20, 3.2, 0.45)];
-const moonLocal = new THREE.Vector3();
-const moonUnspin = new THREE.Quaternion();
-/** Height of the moon's surface along a world direction from its centre (it turns, see moonSpinAt). */
-function moonHeightNow(d) {
-  return moonHeight(moonLocal.copy(d).applyQuaternion(moonUnspin.copy(MOON.quat).invert()));
-}
-/** Height along a direction in the moon's own (unturned) frame. */
-function moonHeight(d) {
-  return sumWaves(MOON_WAVES, d);
-}
-
 export const PLANET = {
   name: 'Planet',
   center: new THREE.Vector3(0, 0, 0),
@@ -216,8 +209,6 @@ export const MOON = {
   radius: MOON_RADIUS,
   surfaceGravity: MOON_GRAVITY,
   quat: new THREE.Quaternion(), // its current turn (see moonSpinAt)
-  height: moonHeightNow,
-  shapeHeight: moonHeight, // in its own frame, for building its mesh
   floor: -Infinity,
 };
 
@@ -235,13 +226,83 @@ export function surfaceNormal(body, d, out = new THREE.Vector3()) {
   return out;
 }
 
+/* ---------- The island moon's ground and pull (see island.js) ---------- */
+const mq = new THREE.Vector3();
+const mi = new THREE.Vector3();
+const mc = new THREE.Vector3();
+const mu = new THREE.Vector3();
+const mUnspin = new THREE.Quaternion();
+const islandToWorld = (v, out, point) => {
+  out.copy(ISLAND_X).multiplyScalar(v.x).addScaledVector(ISLAND_Y, v.y).addScaledVector(ISLAND_Z, v.z).applyQuaternion(MOON.quat);
+  return point ? out.add(MOON.center) : out;
+};
+
+/**
+ * Where the ground is, seen from point p, for a body: measured from `origin` along unit `dir`
+ * (which runs through p), p is `r` out and the ground `ground` out. For the planet that is from
+ * its centre; for the island moon it's from the nearest point of the slab's middle layer, the way
+ * its gravity pulls. Writes into out ({ origin, dir, r, ground }).
+ */
+export function groundFrame(body, p, out) {
+  if (body !== MOON) {
+    out.origin.copy(body.center);
+    out.dir.copy(p).sub(body.center);
+    out.r = out.dir.length();
+    out.dir.divideScalar(out.r || 1);
+    out.ground = groundRadius(body, out.dir);
+    return out;
+  }
+  mUnspin.copy(MOON.quat).invert();
+  mq.copy(p).sub(MOON.center);
+  const far = mq.length() - MOON_REACH; // well clear of it: skip measuring its ground exactly
+  mq.applyQuaternion(mUnspin);
+  mi.set(mq.dot(ISLAND_X), mq.dot(ISLAND_Y), mq.dot(ISLAND_Z));
+  core(mi, mc);
+  mu.subVectors(mi, mc);
+  out.r = mu.length();
+  if (out.r < 1e-6) mu.set(0, 1, 0);
+  else mu.divideScalar(out.r);
+  out.ground = far > 2 ? out.r - far : exitDistance(mc, mu);
+  islandToWorld(mc, out.origin, true);
+  islandToWorld(mu, out.dir, false);
+  return out;
+}
+export const newGroundFrame = () => ({ origin: new THREE.Vector3(), dir: new THREE.Vector3(), r: 0, ground: 0 });
+
+const gfA = newGroundFrame(), gfB = newGroundFrame(), gfC = newGroundFrame();
+const nT1 = new THREE.Vector3(), nT2 = new THREE.Vector3(), nP = new THREE.Vector3();
+/** The island's real ground slope (surface normal) under point p. Writes into out. */
+export function moonNormal(p, out) {
+  groundFrame(MOON, p, gfA);
+  const d = gfA.dir;
+  nT1.crossVectors(d, Math.abs(d.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)).normalize();
+  nT2.crossVectors(d, nT1);
+  const e = 0.5;
+  const at = (g, t) => { groundFrame(MOON, nP.copy(p).addScaledVector(t, e), g); return g.origin.addScaledVector(g.dir, g.ground); };
+  const a = gfA.origin.clone().addScaledVector(d, gfA.ground);
+  const b = at(gfB, nT1).sub(a);
+  const c = at(gfC, nT2).sub(a);
+  out.crossVectors(b, c).normalize();
+  if (out.dot(d) < 0) out.negate();
+  return out;
+}
+
 /** Distance from a body's center to its walkable surface in unit direction d. */
 export const groundRadius = (body, d) => body.radius + Math.max(body.height(d), body.floor);
 
 /** Sum of every body's inverse-square pull at point p. Writes into `out`. */
+const gfG = newGroundFrame();
+const MOON_PULL_RANGE = 14; // m from the slab's middle: full pull within, fading as 1/d² beyond
 export function gravityAt(p, out) {
   out.set(0, 0, 0);
   for (const b of BODIES) {
+    if (b === MOON) {
+      // The island pulls toward its middle layer (straight down into the planted top).
+      groundFrame(MOON, p, gfG);
+      const k = Math.min(1, (MOON_PULL_RANGE / Math.max(gfG.r, 1e-3)) ** 2);
+      out.addScaledVector(gfG.dir, -MOON_GRAVITY * k);
+      continue;
+    }
     const dx = p.x - b.center.x;
     const dy = p.y - b.center.y;
     const dz = p.z - b.center.z;
@@ -289,21 +350,26 @@ export function startDirection(avoid = []) {
   // On dry land near the moon side, in the most open spot found: as far as possible from every
   // plant and rock (taller ones need more room), so the bird starts in plain view.
   const r = rng(3);
-  const near = avoid.filter((t) => t.body === PLANET);
+  // Stones need a wide berth for their size (they block the view and the first steps); bushes a
+  // few metres; trees room in proportion to their height. Only things near the search area count.
+  const near = avoid
+    .filter((t) => t.body === PLANET && t.dir.angleTo(MOON_DIR) < 1.25)
+    .map((t) => ({ dir: t.dir, need: /oulder|hard|ock/.test(t.species) ? 2 + 4 * t.scale.x : /ush|twig/.test(t.species) ? 2.5 : 1.5 + (t.height || 0) * 0.5 }));
   let best = null;
   let bestRoom = -Infinity;
-  for (let i = 0; i < 4000; i++) {
+  for (let i = 0; i < 12000; i++) {
     const d = randomUnit(r);
     const h = planetHeight(d);
     const angle = d.angleTo(MOON_DIR);
-    if (angle < 0.2 || angle > 0.6 || h < 1 || h > 8) continue;
+    if (angle < 0.1 || angle > 1.1 || h < 1 || h > 8) continue;
     let room = Infinity;
     for (const t of near) {
-      const m = t.dir.distanceTo(d) * PLANET_RADIUS - (t.height || 0) * 0.4;
+      const m = t.dir.distanceTo(d) * PLANET_RADIUS - t.need;
       if (m < room) room = m;
+      if (room <= bestRoom) break; // can't beat the best spot so far
     }
     if (room > bestRoom) { bestRoom = room; best = d; }
-    if (room > 8) break;
+    if (room > 5) break;
   }
   return best || MOON_DIR.clone();
 }

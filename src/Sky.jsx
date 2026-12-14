@@ -4,12 +4,42 @@
 import { useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOON, rng, randomUnit } from './world.js';
+import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOON, MOON_REACH, ISLAND_Y, rng, randomUnit } from './world.js';
 import { GLOW } from './glow.js';
 
 const DOME_RADIUS = 2000;
 const STAR_RADIUS = 2500;
-const SUN_DISTANCE = 3000;
+// The sun is drawn as part of the far sky: it moves with the camera, so it never shifts against the
+// landscape as you fly (that parallax made it look near). Its disc is bigger than before, with a
+// soft, slightly darkened edge and a wide faint halo from the air. Only its look changed: the
+// sunlight (the directional light below) is exactly as before.
+const SUN_DRAW_DISTANCE = 1800; // inside the sky dome
+const SUN_RADIUS_DEG = 2.6; // the disc's angular radius
+const SUN_HALO = 6; // the drawn square spans this many disc radii (room for the halo)
+function makeSunMaterial() {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    fog: false,
+    uniforms: { uTint: { value: new THREE.Color('#fff6dc') }, uAir: { value: 1 } },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() { vUv = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uTint; uniform float uAir;
+      varying vec2 vUv;
+      void main() {
+        float r = length(vUv) * ${SUN_HALO.toFixed(1)}; // in disc radii
+        float disc = 1.0 - smoothstep(0.9, 1.03, r);
+        float limb = 0.72 + 0.28 * sqrt(max(0.0, 1.0 - min(r, 1.0) * min(r, 1.0))); // darker toward the edge
+        float halo = (0.22 * exp(-(r - 1.0) * 1.6) + 0.06 * exp(-(r - 1.0) * 0.45)) * step(1.0, r) * uAir;
+        vec3 col = uTint * (disc * limb * 1.35 + halo);
+        float fade = 1.0 - smoothstep(0.75, 1.0, length(vUv)); // no square edge
+        gl_FragColor = vec4(col * fade, 1.0);
+      }`,
+  });
+}
 const AIR_SCALE_HEIGHT = 70; // m: sky density halves roughly every ~50 m of altitude
 
 const smoothstep = (a, b, x) => {
@@ -216,14 +246,11 @@ function makeSkyMaterial() {
 
         // Sun glow and disc as seen through the air.
         col += vec3(1.0, 0.85, 0.6) * pow(toward, 48.0) * 0.55 * (day + sunset);
-        float disc = smoothstep(0.9993, 0.9997, toward);
-        col = mix(col, vec3(1.0, 0.98, 0.92), disc);
 
         // Thin upper air reads as deep blue, not grey.
         col = mix(vec3(0.02, 0.07, 0.24) * (0.3 + 0.7 * day), col, smoothstep(0.0, 0.8, uDensity));
 
         float alpha = uDensity * (0.12 + 0.88 * day);
-        alpha = max(alpha, disc * uDensity);
         // Authored as display colours; the post-processing pipeline expects linear light.
         gl_FragColor = vec4(pow(col, vec3(2.2)), alpha);
       }`,
@@ -240,15 +267,18 @@ export default function Sky() {
   const sunLight = useRef();
   const moonLight = useRef();
   const skyMaterial = useMemo(makeSkyMaterial, []);
+  const sunMaterial = useMemo(makeSunMaterial, []);
   const fog = useMemo(() => new THREE.FogExp2('#a9c8e8', 0.003), []);
-  const tmp = useMemo(() => ({ up: new THREE.Vector3(), haze: new THREE.Color(), moonDir: new THREE.Vector3() }), []);
+  const tmp = useMemo(() => ({ up: new THREE.Vector3(), haze: new THREE.Color(), moonDir: new THREE.Vector3(), v: new THREE.Vector3(), c: new THREE.Color() }), []);
 
   useFrame(({ camera }) => {
     scene.fog = fog;
     // Move the sun along its orbit; the sky, light and day/night all follow it.
     sunDirectionAt(WORLD_TIME.t);
     skyMaterial.uniforms.uSun.value.copy(SUN_DIR);
-    sun.current.position.copy(SUN_DIR).multiplyScalar(SUN_DISTANCE);
+    sun.current.position.copy(camera.position).addScaledVector(SUN_DIR, SUN_DRAW_DISTANCE);
+    sun.current.quaternion.copy(camera.quaternion); // face the camera
+    sun.current.scale.setScalar(2 * SUN_DRAW_DISTANCE * Math.tan((SUN_RADIUS_DEG * Math.PI) / 180) * SUN_HALO);
     sunLight.current.position.copy(SUN_DIR).multiplyScalar(200);
     const { up, haze } = tmp;
     up.copy(camera.position).normalize();
@@ -284,6 +314,8 @@ export default function Sky() {
     // Sunlight: warm gold near sunrise/sunset, soft white at midday, fading through twilight.
     const sunUp = smoothstep(-0.12, 0.25, sunH);
     sunLight.current.color.copy(SUN_NOON).lerp(SUN_GOLDEN, sunset * 0.85);
+    sunMaterial.uniforms.uTint.value.copy(SUN_NOON).lerp(SUN_GOLDEN, sunset * 0.7);
+    sunMaterial.uniforms.uAir.value = 0.35 + 0.65 * density; // the halo is the air: faint from space
     sunLight.current.intensity = THREE.MathUtils.lerp(2.6, 2.6 * (0.35 + 0.65 * sunUp), density);
     // Moonlight at night: cool light from wherever the moon is, stronger the fuller it is (lit
     // side toward the planet when it's opposite the sun) and the higher it stands in the sky.
@@ -305,6 +337,21 @@ export default function Sky() {
     // with light bouncing up from the ground below.
     hemi.current.position.copy(up);
     hemi.current.groundColor.copy(GROUND_BOUNCE).multiplyScalar(0.15 + 0.85 * day).lerp(SUN_GOLDEN, sunset * 0.15);
+
+    // On the island moon: it keeps its own air, so it gets daylight's sky light whenever the sun
+    // reaches it (whenever it's out of the planet's shadow), whatever the time of day below.
+    const atMoon = 1 - smoothstep(MOON_REACH, MOON_REACH + 70, camera.position.distanceTo(MOON.center));
+    if (atMoon > 0) {
+      const along = MOON.center.dot(SUN_DIR);
+      const off = tmp.v.copy(MOON.center).addScaledVector(SUN_DIR, -along).length();
+      const lit = along > 0 ? 1 : smoothstep(PLANET_RADIUS + 40, PLANET_RADIUS + 90, off);
+      hemi.current.intensity = THREE.MathUtils.lerp(hemi.current.intensity, 0.06 + 0.5 * lit, atMoon);
+      hemi.current.color.lerp(tmp.c.copy(DAY_HAZE).lerp(WHITE, 0.3), atMoon * lit);
+      hemi.current.groundColor.lerp(GROUND_BOUNCE, atMoon * lit);
+      hemi.current.position.lerp(tmp.v.copy(ISLAND_Y).applyQuaternion(MOON.quat), atMoon).normalize(); // sky above its planted top
+      moonLight.current.intensity *= 1 - atMoon; // (not its own moonlight, shining up out of it)
+      GLOW.night *= 1 - atMoon * lit;
+    }
   });
 
   return (
@@ -316,9 +363,8 @@ export default function Sky() {
         <sphereGeometry args={[DOME_RADIUS, 48, 32]} />
       </mesh>
       {/* The sun itself, visible from space */}
-      <mesh ref={sun}>
-        <sphereGeometry args={[45, 24, 16]} />
-        <meshBasicMaterial color="#fff6dc" fog={false} />
+      <mesh ref={sun} material={sunMaterial} renderOrder={0} frustumCulled={false}>
+        <planeGeometry args={[1, 1]} />
       </mesh>
       <hemisphereLight ref={hemi} args={['#bcd7ff', '#3a2f28', 0.5]} />
       <directionalLight ref={sunLight} intensity={2.4} color="#fff2dd" />
