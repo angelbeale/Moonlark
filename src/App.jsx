@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Canvas } from '@react-three/fiber';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import Sky from './Sky.jsx';
 import Planet from './Planet.jsx';
 import Player from './Player.jsx';
 import Effects from './Effects.jsx';
+import Rain from './Rain.jsx';
 import { TOUCH } from './touch.js';
 import Bench, { BENCH } from './Bench.jsx';
 
@@ -90,12 +91,39 @@ function FlightGuide({ started, paused }) {
   );
 }
 
+/**
+ * Holds a cover over the canvas until the whole scene is ready: every material compiled (which
+ * the graphics driver can finish one by one, so the first frames drew the bird before the
+ * world), then a few frames drawn. Then the cover fades away.
+ */
+function Ready({ onReady }) {
+  const { gl, scene, camera } = useThree();
+  const state = useRef({ compiled: false, frames: 0, done: false });
+  useEffect(() => {
+    let live = true;
+    const done = () => { if (live) state.current.compiled = true; };
+    (gl.compileAsync ? gl.compileAsync(scene, camera) : Promise.resolve(gl.compile(scene, camera))).then(done, done);
+    const fallback = setTimeout(done, 8000);
+    return () => { live = false; clearTimeout(fallback); };
+  }, [gl, scene, camera]);
+  useFrame((_, dt) => {
+    const s = state.current;
+    if (s.done || !s.compiled) return;
+    // A few quick frames in a row: everything is drawing.
+    s.frames = dt < 0.1 ? s.frames + 1 : 0;
+    if (s.frames >= 4) { s.done = true; onReady(); }
+  });
+  return null;
+}
+
 export default function App() {
   const hudRef = useRef();
   const chargeRef = useRef();
   const warnRef = useRef();
   const [paused, setPausedState] = useState(true); // starts paused, behind "Click to play"
   const [started, setStarted] = useState(false); // play has begun (the first time it's unpaused)
+  const [ready, setReady] = useState(false); // the scene has been prepared and drawn (see Ready)
+  const onReady = useCallback(() => setReady(true), []);
   const onPauseChange = useCallback((v) => {
     setPausedState(v);
     if (!v) setStarted(true);
@@ -107,10 +135,13 @@ export default function App() {
         <color attach="background" args={['#05070d']} />
         <Sky />
         <Planet />
+        <Rain />
         <Effects />
         <Player hudRef={hudRef} chargeRef={chargeRef} warnRef={warnRef} onPauseChange={onPauseChange} />
         {BENCH && <Bench />}
+        <Ready onReady={onReady} />
       </Canvas>
+      <div className={'cover' + (ready ? ' gone' : '')} />
 
       <div className="hud" ref={hudRef} />
       <div className="warning" ref={warnRef} />

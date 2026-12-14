@@ -6,6 +6,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOON, MOON_REACH, ISLAND_Y, rng, randomUnit } from './world.js';
 import { GLOW } from './glow.js';
+import { WEATHER, rainAt } from './weather.js';
 
 const DOME_RADIUS = 2000;
 const STAR_RADIUS = 2500;
@@ -72,6 +73,7 @@ const NIGHT_SKY_LIGHT = new THREE.Color('#2a3d6b'); // moonlit blue
 const SUN_NOON = new THREE.Color('#fff4e2');
 const SUN_GOLDEN = new THREE.Color('#ff9548');
 const WHITE = new THREE.Color('#ffffff');
+const OVERCAST = new THREE.Color('#8b9298'); // rain cloud grey (the north pole: weather.js)
 const MOON_SKY_LIGHT = new THREE.Color('#8ea4d6'); // ambient under a bright moon
 const GROUND_BOUNCE = new THREE.Color('#8a9478');
 const UNDERWATER = new THREE.Color('#0f4a6b');
@@ -237,6 +239,7 @@ function makeSkyMaterial() {
       uUp: { value: new THREE.Vector3(0, 1, 0) },
       uSun: { value: SUN_DIR.clone() },
       uDensity: { value: 1 },
+      uOvercast: { value: 0 }, uGrey: { value: new THREE.Color() },
     },
     vertexShader: `
       varying vec3 vWorld;
@@ -246,7 +249,7 @@ function makeSkyMaterial() {
         gl_Position = projectionMatrix * viewMatrix * w;
       }`,
     fragmentShader: `
-      uniform vec3 uUp; uniform vec3 uSun; uniform float uDensity;
+      uniform vec3 uUp; uniform vec3 uSun; uniform float uDensity; uniform float uOvercast; uniform vec3 uGrey;
       varying vec3 vWorld;
       void main() {
         vec3 dir = normalize(vWorld - cameraPosition);
@@ -264,6 +267,9 @@ function makeSkyMaterial() {
 
         // Sun glow and disc as seen through the air.
         col += vec3(1.0, 0.85, 0.6) * pow(toward, 48.0) * 0.55 * (day + sunset);
+
+        // Overcast (the rain at the north pole): a low grey lid over everything.
+        col = mix(col, uGrey, uOvercast);
 
         // Thin upper air reads as deep blue, not grey.
         col = mix(vec3(0.02, 0.07, 0.24) * (0.3 + 0.7 * day), col, smoothstep(0.0, 0.8, uDensity));
@@ -318,8 +324,15 @@ export default function Sky() {
 
     // Haze: sky-coloured, thick near the ground, gone in space.
     haze.copy(NIGHT_HAZE).lerp(DAY_HAZE, day).lerp(SUNSET_HAZE, sunset * 0.45);
+    // The north pole's rain: overcast, grey and thick with haze.
+    const rain = (WEATHER.rain = rainAt(camera.position));
+    WEATHER.light = 0.25 + 0.75 * day;
+    if (rain > 0) haze.lerp(tmp.c.copy(OVERCAST).multiplyScalar(0.2 + 0.8 * day), rain * 0.85);
+    skyMaterial.uniforms.uOvercast.value = rain * 0.9;
+    skyMaterial.uniforms.uGrey.value.copy(OVERCAST).multiplyScalar(0.15 + 0.75 * day);
+    starOpacity.value *= 1 - rain;
     fog.color.copy(haze);
-    fog.density = 0.0085 * density;
+    fog.density = 0.0085 * density * (1 + 2.5 * rain);
     // Under the sea surface (and above the seabed): murky blue water.
     const camR = camera.position.length();
     if (camR < PLANET_RADIUS + SEA && camR > PLANET_RADIUS + PLANET.height(up) - 0.5) {
@@ -335,7 +348,10 @@ export default function Sky() {
     sunLight.current.color.copy(SUN_NOON).lerp(SUN_GOLDEN, sunset * 0.85);
     sunMaterial.uniforms.uTint.value.copy(SUN_NOON).lerp(SUN_GOLDEN, sunset * 0.7);
     sunMaterial.uniforms.uAir.value = 0.35 + 0.65 * density; // the halo is the air: faint from space
-    sunLight.current.intensity = THREE.MathUtils.lerp(2.6, 2.6 * (0.35 + 0.65 * sunUp), density);
+    sunLight.current.intensity = THREE.MathUtils.lerp(2.6, 2.6 * (0.35 + 0.65 * sunUp), density) * (1 - 0.8 * rain);
+    // Behind the cloud: no disc, no glare.
+    sunMaterial.uniforms.uTint.value.multiplyScalar(1 - rain);
+    sunMaterial.uniforms.uLook.value *= 1 - rain;
     // Moonlight at night: cool light from wherever the moon is, stronger the fuller it is (lit
     // side toward the planet when it's opposite the sun) and the higher it stands in the sky.
     const { moonDir } = tmp;
@@ -356,6 +372,7 @@ export default function Sky() {
     // with light bouncing up from the ground below.
     hemi.current.position.copy(up);
     hemi.current.groundColor.copy(GROUND_BOUNCE).multiplyScalar(0.15 + 0.85 * day).lerp(SUN_GOLDEN, sunset * 0.15);
+    if (rain > 0) hemi.current.color.lerp(tmp.c.copy(OVERCAST).lerp(WHITE, 0.2), rain * 0.7); // flat grey daylight
 
     // On the island moon: it keeps its own air, so it gets daylight's sky light whenever the sun
     // reaches it (whenever it's out of the planet's shadow), whatever the time of day below.

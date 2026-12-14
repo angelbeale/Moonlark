@@ -243,6 +243,12 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     window.moonCentre = () => MOON.center.clone();
     window.islandPoint = (x, y, z) => islandToWorld(new THREE.Vector3(x, y, z), new THREE.Vector3(), true); // island-frame metres to world
     window.pondCentre = () => islandToWorld(new THREE.Vector3(T.pond.x * ISLAND_SCALE, POND_WATER_Y, T.pond.z * ISLAND_SCALE), new THREE.Vector3(), true);
+    // Stand near the north pole, in the rain (weather.js).
+    window.toPole = () => {
+      const s = st.current, d = new THREE.Vector3(0, 1, 0).applyAxisAngle(new THREE.Vector3(1, 0, 0), 0.1);
+      s.pos.copy(d).multiplyScalar(groundRadius(PLANET, d));
+      s.vel.set(0, 0, 0); s.up.copy(d); s.fwd.copy(tangentize(new THREE.Vector3(0, 0, 1), d)); s.face.copy(s.fwd); s.ground = PLANET;
+    };
     window.groundNow = () => { const gf = groundFrame(st.current.ground ?? MOON, st.current.pos, newGroundFrame()); return { water: gf.water, gap: +(gf.r - gf.ground).toFixed(2) }; };
   }
 

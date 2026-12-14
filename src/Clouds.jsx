@@ -8,6 +8,7 @@ import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { PLANET, SUN_DIR, rng } from './world.js';
+import { WEATHER } from './weather.js';
 
 const INNER = PLANET.radius + 45;
 const OUTER = PLANET.radius + 100;
@@ -81,6 +82,7 @@ function makeMaterial(uniforms, side) {
       uniform vec3 uSun;
       uniform float uTime;
       uniform float uCamDay;
+      uniform float uRain;
       varying vec3 vWorld;
       const float INNER = ${INNER.toFixed(1)};
       const float OUTER = ${OUTER.toFixed(1)};
@@ -185,6 +187,8 @@ function makeMaterial(uniforms, side) {
           alpha *= fade;
         }
         if (alpha < 0.003) discard;
+        // In the north pole's rain (weather.js): heavy grey rain cloud.
+        col = mix(col, vec3(0.36, 0.39, 0.42) * (0.25 + 0.75 * uCamDay), uRain * 0.85);
         gl_FragColor = vec4(col, alpha);
       }`,
   });
@@ -194,12 +198,13 @@ export default function Clouds() {
   const below = useRef();
   const outer = useRef();
   const { uniforms, belowMat, outerMat } = useMemo(() => {
-    const uniforms = { uNoise: { value: bakeNoise() }, uSun: { value: SUN_DIR }, uTime: { value: 0 }, uCamDay: { value: 1 } };
+    const uniforms = { uNoise: { value: bakeNoise() }, uSun: { value: SUN_DIR }, uTime: { value: 0 }, uCamDay: { value: 1 }, uRain: { value: 0 } };
     return { uniforms, belowMat: makeMaterial(uniforms, THREE.BackSide), outerMat: makeMaterial(uniforms, THREE.BackSide) };
   }, []);
   useFrame(({ camera }, dt) => {
     uniforms.uTime.value += dt;
     const r = camera.position.length();
+    uniforms.uRain.value = WEATHER.rain;
     uniforms.uCamDay.value = THREE.MathUtils.smoothstep(camera.position.dot(SUN_DIR) / r, -0.25, 0.15);
     // Draw the shell surface the view enters the clouds through, so nearer objects hide them.
     below.current.visible = r < INNER;
