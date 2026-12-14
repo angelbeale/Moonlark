@@ -301,8 +301,9 @@ function Atmosphere() {
       }),
     [],
   );
+  // (Before the clouds too, which cover it.)
   return (
-    <mesh material={material}>
+    <mesh material={material} renderOrder={0.5}>
       <sphereGeometry args={[PLANET.radius + ATMOSPHERE_THICKNESS, 96, 64]} />
     </mesh>
   );
@@ -363,8 +364,10 @@ function HorizonGlow() {
     [],
   );
   useFrame(() => { material.uniforms.uNight.value = GLOW.night; });
+  // Drawn after the sea (0) but before the clouds (1), so the clouds cover it: it is the air near
+  // the ground, below them (drawn after them, its blue washed the clouds out near the horizon).
   return (
-    <mesh material={material} renderOrder={1}>
+    <mesh material={material} renderOrder={0.5}>
       <sphereGeometry args={[PLANET.radius + EDGE_SHELL, 96, 64]} />
     </mesh>
   );
