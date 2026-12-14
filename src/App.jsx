@@ -124,6 +124,16 @@ export default function App() {
   const [started, setStarted] = useState(false); // play has begun (the first time it's unpaused)
   const [ready, setReady] = useState(false); // the scene has been prepared and drawn (see Ready)
   const onReady = useCallback(() => setReady(true), []);
+  // If the browser drops the 3D context (the graphics driver reset, e.g. a frame took too long),
+  // say so and offer a reload, instead of leaving a black screen.
+  const [lost, setLost] = useState(false);
+  const onCreated = useCallback(({ gl }) => {
+    gl.domElement.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      console.warn('WebGL context lost');
+      setLost(true);
+    });
+  }, []);
   const onPauseChange = useCallback((v) => {
     setPausedState(v);
     if (!v) setStarted(true);
@@ -131,7 +141,7 @@ export default function App() {
 
   return (
     <div className="app">
-      <Canvas camera={{ fov: 60, near: 0.1, far: 3000 }} dpr={[1, 1.25]}>
+      <Canvas camera={{ fov: 60, near: 0.1, far: 3000 }} dpr={[1, 1.25]} onCreated={onCreated}>
         <color attach="background" args={['#05070d']} />
         <Sky />
         <Planet />
@@ -142,6 +152,11 @@ export default function App() {
         <Ready onReady={onReady} />
       </Canvas>
       <div className={'cover' + (ready ? ' gone' : '')} />
+      {lost && (
+        <div className="lost" onClick={() => location.reload()}>
+          The graphics were reset by the browser. Click to reload.
+        </div>
+      )}
 
       <div className="hud" ref={hudRef} />
       <div className="warning" ref={warnRef} />

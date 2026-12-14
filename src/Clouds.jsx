@@ -143,13 +143,14 @@ function makeMaterial(uniforms, side) {
       // Steps fine close by, growing with distance: t = t0 + span·f² for f from 0 to 1.
       void march(vec3 ro, vec3 rd, float t0, float t1, int n, float jitter, float phase, inout vec3 col, inout float T) {
         float span = t1 - t0;
-      for (int k = 0; k < 44; k++) {
+      for (int k = 0; k < 24; k++) {
         if (k >= n) break;
         float f = (float(k) + jitter) / float(n);
         float tk = t0 + span * f * f;
         float stepLen = max(span * 2.0 * f / float(n), span / float(n * n));
         vec3 p = ro + rd * tk;
-        float d = density(p, tk < 220.0); // far off, the fine detail wouldn't show
+        bool near = tk < 160.0;
+        float d = density(p, near); // far off, the fine detail wouldn't show
         float hazeK = 1.0 - smoothstep(350.0, 700.0, tk); // the farthest melt into the sky
         if (d < 0.004) continue;
         vec3 up = normalize(p);
@@ -158,7 +159,8 @@ function makeMaterial(uniforms, side) {
         float day = smoothstep(-0.06, 0.22, sunH);
         if (day < 0.01) continue;
         // Light toward the sun, with a softer second term for light scattered deep inside.
-        float ld = density(p + uSun * 3.0, false) + density(p + uSun * 9.0, false) * 1.3;
+        // (Far off, one light sample is enough.)
+        float ld = near ? density(p + uSun * 3.0, false) + density(p + uSun * 9.0, false) * 1.3 : density(p + uSun * 6.0, false) * 2.3;
         float sunT = exp(-ld * 2.4) * 0.75 + exp(-ld * 0.6) * 0.25;
         float powder = 1.0 - exp(-d * 4.0);
         vec3 sunCol = mix(vec3(1.0, 0.55, 0.3), vec3(1.0, 0.97, 0.92), smoothstep(0.0, 0.4, sunH)) * 2.2;
@@ -197,12 +199,12 @@ function makeMaterial(uniforms, side) {
         float phase = 0.6 + 0.8 * pow(max(cosSun, 0.0), 5.0) + 0.3 * pow(max(cosSun, 0.0), 32.0);
         vec3 col = vec3(0.0);
         float T = 1.0;
-        march(ro, rd, t0, t1, 32, jitter, phase, col, T);
+        march(ro, rd, t0, t1, 22, jitter, phase, col, T);
         // From in or above the layer, a view that dips under the layer's bottom past the planet's
         // edge comes back up into it on the far side: march that stretch too (unless the ground or
         // its hills are in the way).
         if (camR >= INNER && i.x > 0.0 && T > 0.03 && sphere(ro, rd, HILLS).x <= 0.0) {
-          march(ro, rd, i.y, min(o.y, i.y + 700.0), 24, jitter, phase, col, T);
+          march(ro, rd, i.y, min(o.y, i.y + 700.0), 10, jitter, phase, col, T);
         }
         float alpha = 1.0 - T;
         // Far-off clouds melt into the haze near the horizon (seen from the ground; from higher up
