@@ -167,9 +167,7 @@ function generatePlanet() {
     const forest = THREE.MathUtils.smoothstep(f, 0.35, 0.8);
     const treeDensity = (lowland ? 0.05 + 0.3 * forest : 0.03 + 0.14 * forest) * (1 - slope);
     if (u < treeDensity && count.tree < MAX.tree) {
-      const species = lowland
-        ? pick([['broadleaf', 0.36], ['spreader', 0.2], ['birch', 0.24], ['pine', 0.2]])
-        : pick([['pine', 0.66], ['birch', 0.26], ['dead', 0.08]]);
+      const species = 'broadleaf'; // the island's one leafy tree kind
       const scale = { spreader: 0.7 + r() * 0.55, broadleaf: 0.7 + r() * 0.6, birch: 0.7 + r() * 0.5, pine: 0.7 + r() * 0.6, dead: 0.7 + r() * 0.4 }[species];
       out.push(makeItem(species, PLANET, d, r, scale));
       count.tree++;
@@ -183,11 +181,14 @@ function generatePlanet() {
   }
   zonedPasses(out, makeItem, addRock);
 
-  // No bare dead trees. They are still placed above (so every other plant keeps its spot) and
-  // dropped here.
-  return out.filter((item) => item.species !== 'dead');
+  // Only the island's kinds of plant: no palms, kelp, coral, pines, birches, spreaders or dead
+  // trees (still placed above, so every other plant keeps its spot), and one tree in five thinned out.
+  const thin = rng(5150);
+  return out.filter((item) => ISLAND_KINDS.has(item.species) && !(TREE_KINDS.has(item.species) && thin() < 0.2));
 }
 
+const ISLAND_KINDS = new Set(['broadleaf', 'savanna', 'twig', 'bush', 'flowerBush', 'boulder', 'shard', 'desertBoulder', 'desertShard', 'moonRock']);
+const TREE_KINDS = new Set(['broadleaf', 'savanna']);
 const ZONE_TOP = 8; // zones apply below this height (above it: pines and alpine rock)
 
 /**
@@ -217,9 +218,7 @@ function zonedPasses(out, makeItem, addRock) {
       const g = z.green;
       const tree = 0.1 * g * (1 - slope), shrub = 0.5 * g;
       if (u < tree) {
-        const species = h < 4.8
-          ? pick([['broadleaf', 0.4], ['spreader', 0.2], ['birch', 0.25], ['pine', 0.15]])
-          : pick([['pine', 0.55], ['birch', 0.35], ['broadleaf', 0.1]]);
+        const species = 'broadleaf';
         out.push(makeItem(species, PLANET, d, r, 0.7 + r() * 0.55));
       } else if (u < tree + shrub) {
         out.push(makeItem(r() < 0.25 ? 'flowerBush' : 'bush', PLANET, d, r, 1.0 + r() * 0.8));
@@ -269,7 +268,7 @@ function generateCanopyTrees() {
   return out;
 }
 
-export const FLORA = [...generatePlanet(), ...generateMoon(), ...generateCanopyTrees()];
+export const FLORA = [...generatePlanet(), ...generateMoon()]; // no giant canopy trees: not on the island
 export { forestNoise, slopeAt };
 
 /** Things you bump into: tree trunks and sizeable rocks. */

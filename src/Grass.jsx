@@ -158,7 +158,10 @@ function GrassPatch({ geometry, material, tufts, patchRef }) {
   return <instancedMesh ref={ref} args={[geometry, material, tufts.length]} raycast={() => null} />;
 }
 
+const NO_GRASS = new URLSearchParams(location.search).has('nograss'); // for measuring its cost
+
 export default function Grass() {
+  if (NO_GRASS) return null;
   const geometry = useMemo(tuftGeometry, []);
   const material = useMemo(makeMaterial, []);
   // Group the tufts into patches by direction.

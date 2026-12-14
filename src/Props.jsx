@@ -473,10 +473,11 @@ function visibleItems(items, mesh, camera) {
   let c = CULL.get(items);
   if (!c) CULL.set(items, (c = { key: null, idx: new Int32Array(items.length), count: 0, frame: -1 }));
   const e = camera.matrixWorld.elements, w = mesh.matrixWorld.elements;
-  // Redo only when the camera (or the body) moved more than ~0.3 m or turned more than ~2°.
+  // Redo only when the camera (or the body) moved more than ~2 m or turned more than ~6°; the
+  // view test below has a margin wide enough to cover that much movement.
   const key = [e[12], e[13], e[14], e[8], e[9], e[10], w[12], w[13], w[14]];
-  if (c.key && Math.abs(key[0] - c.key[0]) + Math.abs(key[1] - c.key[1]) + Math.abs(key[2] - c.key[2]) < 0.3 &&
-      Math.abs(key[3] - c.key[3]) + Math.abs(key[4] - c.key[4]) + Math.abs(key[5] - c.key[5]) < 0.035 &&
+  if (c.key && Math.abs(key[0] - c.key[0]) + Math.abs(key[1] - c.key[1]) + Math.abs(key[2] - c.key[2]) < 2 &&
+      Math.abs(key[3] - c.key[3]) + Math.abs(key[4] - c.key[4]) + Math.abs(key[5] - c.key[5]) < 0.1 &&
       Math.abs(key[6] - c.key[6]) + Math.abs(key[7] - c.key[7]) + Math.abs(key[8] - c.key[8]) < 0.3) return c;
   c.key = key;
   cullCam.copy(camera.position).applyMatrix4(cullInverse.copy(mesh.matrixWorld).invert());
@@ -488,7 +489,7 @@ function visibleItems(items, mesh, camera) {
     // Horizon: the camera must be above the plant's ground plane, lowered by the plant's height.
     if (cullCam.dot(it.dir) < it.base.length() - reach) continue;
     cullSphere.center.copy(it.base).addScaledVector(cullDir.copy(it.dir), it.height * 0.5);
-    cullSphere.radius = reach;
+    cullSphere.radius = reach + 2 + 0.12 * cullSphere.center.distanceTo(cullCam);
     if (!cullFrustum.intersectsSphere(cullSphere)) continue;
     c.idx[n++] = i;
   }

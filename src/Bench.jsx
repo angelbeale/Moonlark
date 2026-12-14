@@ -61,6 +61,9 @@ function zoneView(kind) {
   return { pos: ground.clone().addScaledVector(up, 2), look: ground.clone().addScaledVector(up, 1.2).addScaledVector(best, 20), up };
 }
 
+const FLY_A = new THREE.Vector3(0.3, 0.2, 0.93).normalize();
+const FLY_B = new THREE.Vector3().crossVectors(FLY_A, new THREE.Vector3(0, 1, 0)).normalize();
+
 export default function Bench() {
   const { camera, gl } = useThree();
   const view = useMemo(() => {
@@ -88,11 +91,21 @@ export default function Bench() {
     return { pos: ground.clone().addScaledVector(up, 4), look: ground.clone().addScaledVector(up, 3).addScaledVector(ahead, 30), up };
   }, []);
   // Runs after the player's camera update (mounted later), so it has the last word.
-  useFrame(() => {
+  useFrame(({ clock }) => {
     // Last frame's work over all its render passes, for the bench script: draw calls and triangles.
     gl.info.autoReset = false;
     window.benchInfo = { calls: gl.info.render.calls, triangles: gl.info.render.triangles };
     gl.info.reset();
+    if (BENCH === 'fly') {
+      // Fly a great circle 14 m above sea level at 20 m/s, looking ahead and a little down.
+      const R = PLANET.radius + 14, a = (clock.elapsedTime * 20) / R;
+      const p = FLY_A.clone().multiplyScalar(Math.cos(a)).addScaledVector(FLY_B, Math.sin(a));
+      const ahead = FLY_B.clone().multiplyScalar(Math.cos(a)).addScaledVector(FLY_A, -Math.sin(a));
+      camera.position.copy(p).multiplyScalar(R);
+      camera.up.copy(p);
+      camera.lookAt(camera.position.clone().addScaledVector(ahead, 30).addScaledVector(p, -8));
+      return;
+    }
     camera.position.copy(view.pos);
     camera.up.copy(view.up);
     camera.lookAt(view.look);

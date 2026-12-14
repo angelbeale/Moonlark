@@ -51,6 +51,7 @@ float cnpForest( vec3 d ) {
   return clamp( 0.5 + n * 0.45, 0.0, 1.0 );
 }
 float cnpMask( vec3 d, float h ) {
+  return 0.0; // no high canopy: its giant trees are gone (as on the island)
   return smoothstep( 0.55, 0.72, cnpForest( d ) ) * smoothstep( ${f(SEA + 1.4)}, ${f(SEA + 2.2)}, h ) * ( 1.0 - smoothstep( 7.5, 8.5, h ) );
 }
 float cnpHash( vec3 p ) { return fract( sin( dot( p, vec3( 127.1, 311.7, 74.7 ) ) ) * 43758.5453 ); }
