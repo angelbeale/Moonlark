@@ -5,7 +5,8 @@ import { useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { FLORA } from './flora.js';
-import { SUN_DIR, PLANET, MOON, SEA, ISLAND_X, ISLAND_Y, groundFrame, newGroundFrame, rng, randomUnit, shoreType } from './world.js';
+import { T, ISLAND_SCALE, POND_WATER_Y } from './island.js';
+import { SUN_DIR, PLANET, MOON, SEA, ISLAND_X, ISLAND_Y, ISLAND_Z, groundFrame, newGroundFrame, rng, randomUnit, shoreType } from './world.js';
 import { zones, forestNoise } from './canopy.js';
 
 const TREES = new Set(['tall', 'broadleaf', 'spreader', 'birch', 'pine', 'giant']);
@@ -94,11 +95,18 @@ function shoreView(kind) {
 }
 
 // ?bench=islandtop: the island moon's planted top (it faces the planet) from above it;
-// islandwalk: standing on it. (Add &t=92 for the time it's in full sun.)
-const ISLAND_VIEW = BENCH === 'islandtop' || BENCH === 'islandwalk';
+// islandwalk: standing on it; pond: on the bank looking over the pond. (Add &t=68 for a time
+// it's in full sun.)
+const ISLAND_VIEW = BENCH === 'islandtop' || BENCH === 'islandwalk' || BENCH === 'pond';
 function islandView() {
   const top = ISLAND_Y.clone().applyQuaternion(MOON.quat);
   const along = ISLAND_X.clone().applyQuaternion(MOON.quat);
+  if (BENCH === 'pond') {
+    const side = ISLAND_Z.clone().applyQuaternion(MOON.quat);
+    const centre = MOON.center.clone().addScaledVector(along, T.pond.x * ISLAND_SCALE).addScaledVector(side, T.pond.z * ISLAND_SCALE).addScaledVector(top, POND_WATER_Y);
+    const pos = centre.clone().addScaledVector(along, -4).addScaledVector(side, -10).addScaledVector(top, 55);
+    return { pos, look: centre.clone().addScaledVector(top, -1.5), up: top };
+  }
   if (BENCH === 'islandtop') {
     const pos = MOON.center.clone().addScaledVector(top, 75).addScaledVector(along, -95);
     return { pos, look: MOON.center.clone().addScaledVector(along, 5), up: top };

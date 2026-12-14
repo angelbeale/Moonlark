@@ -2,7 +2,7 @@
 // Each body's terrain mesh, the player's ground collision and prop placement all use the
 // same height function, so what you see is exactly what you walk on.
 import * as THREE from 'three';
-import { core, exitDistance, overTop, topPull, ISLAND_REACH } from './island.js';
+import { core, exitDistance, overTop, topPull, overPond, POND_WATER_Y, ISLAND_REACH } from './island.js';
 
 /* ---------- Bodies ---------- */
 export const SEA = 0; // planet sea level, relative to its radius
@@ -232,7 +232,7 @@ const mi = new THREE.Vector3();
 const mc = new THREE.Vector3();
 const mu = new THREE.Vector3();
 const mUnspin = new THREE.Quaternion();
-const islandToWorld = (v, out, point) => {
+export const islandToWorld = (v, out, point) => {
   out.copy(ISLAND_X).multiplyScalar(v.x).addScaledVector(ISLAND_Y, v.y).addScaledVector(ISLAND_Z, v.z).applyQuaternion(MOON.quat);
   return point ? out.add(MOON.center) : out;
 };
@@ -250,6 +250,7 @@ export function groundFrame(body, p, out) {
     out.r = out.dir.length();
     out.dir.divideScalar(out.r || 1);
     out.ground = groundRadius(body, out.dir);
+    out.water = false;
     return out;
   }
   mUnspin.copy(MOON.quat).invert();
@@ -263,6 +264,12 @@ export function groundFrame(body, p, out) {
   if (out.r < 1e-6) mu.set(0, 1, 0);
   else mu.divideScalar(out.r);
   out.ground = far > 2 ? out.r - far : exitDistance(mc, mu);
+  // The pond: its water is ground you float on.
+  out.water = false;
+  if (far <= 2 && mu.y > 0.3 && overPond(mi)) {
+    const w = (POND_WATER_Y - mc.y) / mu.y;
+    if (w > out.ground) { out.ground = w; out.water = true; }
+  }
   islandToWorld(mc, out.origin, true);
   islandToWorld(mu, out.dir, false);
   return out;
@@ -289,7 +296,7 @@ export function islandOverTop(p) {
 /** The island's "up" (out of its planted top) in the world right now. Writes into out. */
 export const islandUp = (out) => out.copy(ISLAND_Y).applyQuaternion(MOON.quat);
 
-export const newGroundFrame = () => ({ origin: new THREE.Vector3(), dir: new THREE.Vector3(), r: 0, ground: 0 });
+export const newGroundFrame = () => ({ origin: new THREE.Vector3(), dir: new THREE.Vector3(), r: 0, ground: 0, water: false });
 
 const gfA = newGroundFrame(), gfB = newGroundFrame(), gfC = newGroundFrame();
 const nT1 = new THREE.Vector3(), nT2 = new THREE.Vector3(), nP = new THREE.Vector3();

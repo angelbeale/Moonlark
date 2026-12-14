@@ -2,8 +2,7 @@
 // broadleaf/birch/pine forest in the lowlands (denser in forest patches), pines, birches and
 // dead snags higher up, bare rock on steep and alpine ground, and boulders on the moon.
 import * as THREE from 'three';
-import { PLANET, MOON, SEA, rng, randomUnit, shoreType, ISLAND_TO_MOON, ISLAND_Y } from './world.js';
-import { islandPlanting } from './island.js';
+import { PLANET, SEA, rng, randomUnit, shoreType } from './world.js';
 import { forestNoise, canopyMask, zones } from './canopy.js';
 
 /** variants: how many distinct shapes are generated; collide: trunk/rock radius at scale 1 (0 = walk through). */
@@ -257,24 +256,6 @@ function zonedPasses(out, makeItem, addRock) {
   }
 }
 
-/*
- * The moon: the BLDG study island's planting (see island.js): a grove on the planting mound over
- * a carpet of leafy and flowering shrubs, airy trees and twiggy bushes on the dry hill, a boulder.
- * Placed in the moon's own (unturned) frame, standing straight up out of the planted top. The
- * moon turns, so its plants are not solid to bump into.
- */
-const FLAT = { radius: 0, height: () => 0 };
-function generateMoon() {
-  const r = rng(6161);
-  return islandPlanting().items.map(({ kind, p, scale }) => {
-    const it = makeItem(kind, FLAT, ISLAND_Y.clone(), r, scale);
-    it.body = MOON;
-    it.base = p.clone().applyMatrix4(ISLAND_TO_MOON);
-    it.radius = 0;
-    return it;
-  });
-}
-
 /** Canopy trees: the forest's giants, 22–34 m tall, at least ~8 m apart. */
 function generateCanopyTrees() {
   const r = rng(777);
@@ -291,7 +272,7 @@ function generateCanopyTrees() {
   return out;
 }
 
-export const FLORA = [...generatePlanet(), ...generateMoon()]; // no giant canopy trees: not on the island
+export const FLORA = generatePlanet(); // the island moon's plants are its own (see IslandPlants.jsx)
 export { forestNoise, slopeAt };
 
 /** Things you bump into: tree trunks and sizeable rocks. */

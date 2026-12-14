@@ -8,10 +8,11 @@ import Feathers, { emitImpact, emitCrash } from './Feathers.jsx';
 import Craters, { addCrater } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import {
-  groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, moonSpinAt, MOON_REACH, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
+  islandToWorld, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, moonSpinAt, MOON_REACH, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
+import { T, ISLAND_SCALE, POND_WATER_Y } from './island.js';
 
 const V = () => new THREE.Vector3();
 
@@ -204,6 +205,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     window.zoneInfo = () => islandOverTop(st.current.pos);
     window.islandUpNow = () => islandUp(new THREE.Vector3());
     window.moonCentre = () => MOON.center.clone();
+    window.pondCentre = () => islandToWorld(new THREE.Vector3(T.pond.x * ISLAND_SCALE, POND_WATER_Y, T.pond.z * ISLAND_SCALE), new THREE.Vector3(), true);
+    window.groundNow = () => { const gf = groundFrame(st.current.ground ?? MOON, st.current.pos, newGroundFrame()); return { water: gf.water, gap: +(gf.r - gf.ground).toFixed(2) }; };
   }
 
   /* ---------- Input ---------- */
@@ -793,7 +796,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
           addCrater(s.pos); // a small crater and a patch of dirt where it hit
         } else if (prevGround !== b && vn < 0 && !s.broken && !s.under) {
           // A hard landing knocks feathers loose (not on water, and not a gentle touchdown).
-          const onWater = b === PLANET && SEA - PLANET.height(rel) > FLOAT_DEPTH;
+          const onWater = (b === PLANET && SEA - PLANET.height(rel) > FLOAT_DEPTH) || hitGF.water;
           if (!onWater) knock(s, -vn + 0.2 * Math.sqrt(Math.max(0, s.vel.lengthSq() - vn * vn)), rel);
         }
         if (vn < 0) s.vel.addScaledVector(rel, -vn);
@@ -917,7 +920,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       refs,
       {
         grounded,
-        floating: s.ground === PLANET && !s.under && SEA - PLANET.height(rel.copy(s.pos).sub(PLANET.center).normalize()) > FLOAT_DEPTH,
+        floating: (s.ground === PLANET && !s.under && SEA - PLANET.height(rel.copy(s.pos).sub(PLANET.center).normalize()) > FLOAT_DEPTH)
+          || (s.ground === MOON && groundFrame(MOON, s.pos, moonGF).water), // on the island's pond
         under: s.under,
         speed: hSpeed,
         vUp: s.vel.dot(up),

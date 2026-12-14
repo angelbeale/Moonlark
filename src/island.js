@@ -18,7 +18,7 @@ import { createNoise2D, createNoise3D } from './vendor/simplex-noise.js';
 export const ISLAND_SCALE = 5.5; // the study's island is about 22 m long; the moon is about 120 m
 const S = ISLAND_SCALE;
 
-function rng(seed) {
+export function rng(seed) {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;
@@ -57,12 +57,33 @@ function makeTerrain(seed = 7) {
     const g = smooth(0.25, 0.5, mound + 0.35 * fbm(x * 0.18 + 5, z * 0.18));
     return g * smooth(9, 5.5, x) * (1 - path(x, z));
   };
-  const height = (x, z) => {
+  // The ground as the study made it (the pond is cut into it below).
+  const ground = (x, z) => {
     const h = 5.2 * smooth(-3, 13, x)
       + 0.7 * Math.exp(-((x + 0.5) ** 2 + (z - 0.6) ** 2) / 12)
       + 0.55 * fbm(x * 0.11, z * 0.11)
       + 0.06 * fbm(x * 0.9, z * 0.9, 2);
     return h - 0.1 * path(x, z);
+  };
+  // The pond: deep and steep-sided, with a ragged shore, near the middle of the island where the
+  // path ends: the path runs down into it. It sits on a terrace levelled into the slope so its
+  // water lies flat. `pondD` is a plan point's distance from the pond's centre as a fraction of
+  // its (lumpy) shoreline: < 1 is in the pond.
+  const POND_X = 1.8, POND_Z = pathZ(POND_X), POND_R = 1.7, POND_DEPTH = 1.15;
+  const pondD = (x, z) => {
+    const dx = x - POND_X, dz = z - POND_Z, d = Math.hypot(dx, dz);
+    if (d > 3 * POND_R) return d / POND_R;
+    const c = dx / (d || 1), s = dz / (d || 1);
+    return d / (POND_R * (1 + 0.2 * n2(c * 1.3 + 20, s * 1.3 - 20) + 0.09 * n2(c * 3 + 30, s * 3 - 30) + 0.035 * n2(c * 7 - 40, s * 7 + 40)));
+  };
+  const POND_LEVEL = ground(POND_X, POND_Z);
+  const pond = { x: POND_X, z: POND_Z, r: POND_R, depth: POND_DEPTH, level: POND_LEVEL, water: POND_LEVEL - 0.06 };
+  const height = (x, z) => {
+    const h = ground(x, z);
+    const d = pondD(x, z);
+    if (d > 1.7) return h;
+    const level = h + (POND_LEVEL - h) * smooth(1.7, 1.08, d);
+    return level - POND_DEPTH * smooth(1.0, 0.55, d);
   };
   const normal = (x, z) => {
     const e = 0.05;
@@ -84,7 +105,7 @@ function makeTerrain(seed = 7) {
     const zz = z / WIDTH, xx = (x - SHEAR * z) / LENGTH;
     return [Math.atan2(zz, xx), Math.hypot(xx, zz)];
   };
-  return { n2, n3, fbm, radius, plan, unplan, path, green, height, normal, thickness, bottom, top, randomTop };
+  return { n2, n3, fbm, smooth, radius, plan, unplan, path, green, ground, height, pond, pondD, normal, thickness, bottom, top, randomTop };
 }
 
 export const T = makeTerrain(7);
@@ -99,15 +120,19 @@ function underside(t, g) {
   const [x, z] = T.plan(t, r);
   // The edge's jagged depth evens out quickly inward (at moon size it would run in as ridges).
   const thick = T.thickness(t) + (THICK_AVG - T.thickness(t)) * smooth(0, 0.3, g);
-  return [r, T.height(x, z) - thick - 0.5 * (1 - (1 - g) ** 2) + 0.2 * T.n2(x * 0.4, z * 0.4)];
+  return [r, T.ground(x, z) - thick - 0.5 * (1 - (1 - g) ** 2) + 0.2 * T.n2(x * 0.4, z * 0.4)];
 }
 
 /* ---------- Cross-sections: the outline of the slab in each plan direction ---------- */
 const NT = 480; // plan directions round the island
-const TOPN = 56, SIDE = 14, BOT = 18; // points across the top, down the cliff, under the bottom
+const TOPN = 110, SIDE = 14, BOT = 18; // points across the top, down the cliff, under the bottom
+// Plan fraction of each point across the top: close together over the middle (where the pond is),
+// spaced as before out toward the rim.
+const TOP_V = new Float32Array(TOPN + 1);
+for (let r = 0; r <= TOPN; r++) TOP_V[r] = r <= 80 ? (0.6 * r) / 80 : 0.6 + (0.4 * (r - 80)) / (TOPN - 80);
 const NP = TOPN + 1 + SIDE + BOT; // points per cross-section
 // The moon's centre: halfway between the top and the bottom under the middle of the island.
-const Y_TOP0 = T.height(0, 0);
+const Y_TOP0 = T.ground(0, 0);
 const Y_BOT0 = underside(0, 1)[1];
 const CY = (S * (Y_TOP0 + Y_BOT0)) / 2;
 // Per cross-section: plan fraction r (study units) and height y (metres from the centre) of each
@@ -119,7 +144,7 @@ for (let i = 0; i < NT; i++) {
   const t = (i / NT) * Math.PI * 2;
   let k = i * NP;
   for (let r = 0; r <= TOPN; r++, k++) {
-    const v = r / TOPN;
+    const v = TOP_V[r];
     const [x, z] = T.plan(t, v * T.radius(t));
     SEC_R[k] = v * T.radius(t);
     SEC_Y[k] = S * T.height(x, z) - CY;
@@ -203,7 +228,9 @@ export function core(q, out) {
   const [t, r] = T.unplan(x, z);
   const rc = Math.min(r, 0.8 * T.radius(t));
   const [cx, cz] = r > 1e-9 ? T.plan(t, rc) : [0, 0];
-  return out.set(S * cx, S * (T.height(cx, cz) - 0.5 * THICK_AVG) - CY, S * cz);
+  // Under the pond the top dips deep into the slab: keep the core between its bed and the underside.
+  const top = T.height(cx, cz);
+  return out.set(S * cx, S * (top - 0.5 * THICK_AVG + 0.35 * Math.max(0, T.ground(cx, cz) - top)) - CY, S * cz);
 }
 
 /** A point on the planted top, in metres from the centre, for a plan point (study units). */
@@ -215,6 +242,7 @@ export function topPoint(x, z, out = new THREE.Vector3()) {
 const C = (hex) => new THREE.Color(hex);
 const STRAW = C('#c9a663'), STRAW_LIGHT = C('#e0c98f'), DIRT = C('#d8c6a0');
 const MEADOW = C('#76803f'), PATH = C('#e6d9bb'), RIM = C('#8a6a45');
+const WET = C('#4a4a2c'), MUD = C('#2e2a22');
 const TOPSOIL = C('#4e3a2a'), SOIL = C('#866547'), CLAY = C('#a88560'), DEEP = C('#5a4431');
 
 export function islandGeometry() {
@@ -230,13 +258,16 @@ export function islandGeometry() {
       const y = (SEC_Y[j] + CY) / S; // study units, for the colours
       pos[j * 3] = S * x; pos[j * 3 + 1] = SEC_Y[j]; pos[j * 3 + 2] = S * z;
       if (SEC_KIND[k] === 0) {
-        const v = k / TOPN;
+        const v = TOP_V[k];
+        const pd = T.pondD(x, z);
         const n = T.fbm(x * 0.35, z * 0.35, 3);
         c.copy(STRAW).lerp(STRAW_LIGHT, 0.5 + 0.5 * n);
         c.lerp(DIRT, smooth(0.25, 0.55, T.fbm(x * 0.2 + 9, z * 0.2, 3)) * 0.7);
         c.lerp(MEADOW, T.green(x, z) * 0.85);
         c.lerp(PATH, T.path(x, z));
         c.lerp(RIM, smooth(0.965, 1, v) * 0.6);
+        // The pond: a dark, wet shore, then mud down its sides.
+        if (pd < 1.25) c.lerp(WET, smooth(1.25, 1.0, pd) * 0.7).lerp(MUD, smooth(1.0, 0.85, pd));
       } else if (SEC_KIND[k] === 1) {
         const f = (k - TOPN) / SIDE;
         const depth = edgeY - y;
@@ -267,91 +298,13 @@ export function islandGeometry() {
   return g;
 }
 
-/* ---------- Planting: laid out like the study's island, with plants at their real size ---------- */
-const AREA = S * S; // the moon has this many times the study's ground to fill
-const SHRUB_GREENS = ['#5d7d34', '#71903c', '#4b6a30', '#8ea04c', '#64793f', '#98a866', '#557035'];
-
-/**
- * Where everything grows, in metres from the centre (island frame, +Y up):
- *   trees:  { kind, p, scale }   kind: tall | broadleaf | savanna | twig | bush | flowerBush | boulder | desertBoulder
- *   tufts:  { p, n, scale, rot, color }
- */
-let PLANTING = null;
-export function islandPlanting() {
-  return (PLANTING ??= plant());
-}
-function plant() {
-  const rand = rng(7 * 31 + 5);
-  const items = [], tufts = [];
-  const at = (p) => topPoint(p.x, p.z);
-  const add = (kind, p, scale, extra = {}) => items.push({ kind, p: at(p), scale, ...extra });
-
-  // The grove: a close group of trees on the planting mound.
-  const grove = [];
-  for (let tries = 0; grove.length < 16 && tries < 6000; tries++) {
-    const p = T.randomTop(rand, 0.2);
-    if (T.green(p.x, p.z) < 0.75) continue;
-    const m = at(p);
-    if (grove.some((q) => q.distanceTo(m) < 7.5) || (grove.length && grove[0].distanceTo(m) > 30)) continue;
-    grove.push(m);
-    add(rand() < 0.4 ? 'tall' : 'broadleaf', p, 0.6 + rand() * 0.35);
-  }
-  // A few airy trees on the dry hill.
-  const savanna = [];
-  for (let tries = 0; savanna.length < 4 && tries < 3000; tries++) {
-    const p = T.randomTop(rand, 0.15);
-    if (p.x < 5.5 || T.green(p.x, p.z) > 0.05 || T.path(p.x, p.z) > 0.05) continue;
-    const m = at(p);
-    if (savanna.some((q) => q.distanceTo(m) < 16)) continue;
-    savanna.push(m);
-    add('savanna', p, 0.85 + rand() * 0.35);
-  }
-  // Twiggy bushes on the dry grass.
-  for (let n = 0, tries = 0; n < 70 && tries < 6000; tries++) {
-    const p = T.randomTop(rand, 0.06);
-    if (T.green(p.x, p.z) < 0.1 && T.path(p.x, p.z) < 0.05) { add('twig', p, 0.8 + rand() * 0.6); n++; }
-  }
-  // Shrubs fill the planting zone (some flowering); a few strays out on the grass.
-  for (let n = 0, tries = 0; n < 900 && tries < 60000; tries++) {
-    const p = T.randomTop(rand, 0.03);
-    const g = T.green(p.x, p.z);
-    if (rand() < g * g || (rand() < 0.012 && T.path(p.x, p.z) < 0.05)) {
-      const m = at(p);
-      if (grove.some((q) => q.distanceTo(m) < 1.6)) continue; // not right inside a trunk
-      add(rand() < 0.15 ? 'flowerBush' : 'bush', p, 0.9 + rand() * 0.9, { tint: new THREE.Color(SHRUB_GREENS[Math.floor(rand() * SHRUB_GREENS.length)]) });
-      n++;
-    }
-  }
-  // A boulder in among the shrubs, and a few stones in the grass.
-  for (let tries = 0; tries < 600; tries++) {
-    const p = T.randomTop(rand, 0.3);
-    if (T.green(p.x, p.z) > 0.6 && grove.every((q) => q.distanceTo(at(p)) > 6)) { add('boulder', p, 2.4); break; }
-  }
-  for (let n = 0, tries = 0; n < 8 && tries < 2000; tries++) {
-    const p = T.randomTop(rand, 0.1);
-    if (T.green(p.x, p.z) < 0.1 && T.path(p.x, p.z) < 0.05) { add('desertBoulder', p, 0.3 + rand() * 0.6); n++; }
-  }
-
-  // Grass tufts everywhere but the path: dry straw on the open ground, greener in the planting.
-  const DRY = ['#ffffff', '#f3e9d6', '#e9dcc0', '#fff4dc'], GREEN = ['#b7c48a', '#a4b47a', '#c5c98e'];
-  const WANT = 26000;
-  for (let tries = 0; tufts.length < WANT && tries < WANT * 6; tries++) {
-    const p = T.randomTop(rand, 0.005);
-    if (rand() < T.path(p.x, p.z) * 1.3) continue;
-    const g = T.green(p.x, p.z);
-    if (g > 0.5 && rand() < 0.6) continue; // shrubs take over the planting zone
-    const s = (g > 0.5 ? 0.25 : 0.45) + rand() * (g > 0.5 ? 0.25 : 0.4) + 0.15 * smooth(4, 11, p.x);
-    const list = g > 0.5 ? GREEN : DRY;
-    tufts.push({
-      p: at(p),
-      n: T.normal(p.x, p.z),
-      scale: 0.7 + (s - 0.25) * 1.6, // the study's tuft sizes, at real size
-      rot: rand() * Math.PI * 2,
-      color: new THREE.Color(list[Math.floor(rand() * list.length)]),
-    });
-  }
-  return { items, tufts, area: AREA };
-}
+/* ---------- The pond's water ---------- */
+/** Height of the pond's water (metres from the centre, island frame). */
+export const POND_WATER_Y = S * T.pond.water - CY;
+/** Is island point q (metres) over the pond's water? */
+export const overPond = (q) => T.pondD(q.x / S, q.z / S) < 0.97;
+/** The centre of the island's own (study-unit) frame, in metres from the moon's centre: plants are placed in study units under this. */
+export const ISLAND_OFFSET_Y = -CY;
 
 /**
  * Where island point q (metres) is over the planted top: `edge` is how far out toward the rim it

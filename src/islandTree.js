@@ -1,0 +1,347 @@
+// The BLDG study island's own tree generator (BLDG src/island/ezTree.js), copied unchanged so the
+// moon's plants match the study's exactly. The game's planet trees use ezTree.js.
+//
+// Procedural trees in the spirit of EZ-Tree ("Fractals to Forests", Codrops 2025), ported from the
+// bird project: a trunk grows in sections, and branches sprout from it level by level. Each section
+// tapers, curls a little at random (gnarliness, stronger on thin wood), twists, and bends toward a
+// growth force. The last level of branches carries leaf cards: painted quads cut out by an alpha test.
+//
+// growTree(preset, r) returns { wood, leaves }: two BufferGeometries in the tree's own space
+// (+Y up, base at the origin). The leaves' normals point out from the crown's centre, so a whole
+// crown shades as one soft volume.
+import * as THREE from 'three';
+
+const Y = new THREE.Vector3(0, 1, 0);
+const X = new THREE.Vector3(1, 0, 0);
+
+/** Per-level option: a number applies to every level. */
+const at = (v, level) => (Array.isArray(v) ? v[Math.min(level, v.length - 1)] : v);
+
+export function growTree(o, r) {
+  const rand = (a, b) => a + (b - a) * r();
+  const wood = { pos: [], nor: [], col: [], idx: [] };
+  const leaves = { pos: [], nor: [], uv: [], col: [] };
+  const force = new THREE.Quaternion().setFromUnitVectors(Y, o.force.direction.clone().normalize());
+  const barkA = new THREE.Color(o.bark[0]);
+  const barkB = new THREE.Color(o.bark[1]);
+
+  const queue = [{ origin: new THREE.Vector3(), q: new THREE.Quaternion(), length: at(o.length, 0), radius: at(o.radius, 0), level: 0 }];
+
+  const v = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  const c = new THREE.Color();
+  const twistQ = new THREE.Quaternion();
+  const jitter = new THREE.Quaternion();
+  const e = new THREE.Euler();
+
+  /** Grow one branch: rings of vertices, section by section. Returns its sections for children. */
+  function grow(b) {
+    const sectionsN = at(o.sections, b.level);
+    const segs = at(o.segments, b.level);
+    const taper = at(o.taper, b.level);
+    const gnarl = at(o.gnarliness, b.level);
+    twistQ.setFromAxisAngle(Y, at(o.twist, b.level));
+    const step = b.length / sectionsN;
+    const origin = b.origin.clone();
+    const q = b.q.clone();
+    const sections = [];
+    const first = wood.pos.length / 3;
+    for (let i = 0; i <= sectionsN; i++) {
+      const radius = i === sectionsN ? 0.002 : b.radius * (1 - taper * (i / sectionsN));
+      for (let j = 0; j <= segs; j++) {
+        const a = (j / segs) * Math.PI * 2;
+        n.set(Math.cos(a), 0, Math.sin(a)).applyQuaternion(q);
+        v.copy(n).multiplyScalar(radius).add(origin);
+        wood.pos.push(v.x, v.y, v.z);
+        wood.nor.push(n.x, n.y, n.z);
+        // Bark: streaky between two tones, a touch darker toward the ground.
+        const k = 0.5 + 0.5 * Math.sin(a * 3 + v.y * 2.3 + b.level * 1.7) * Math.sin(v.y * 7.1 + a);
+        c.copy(barkA).lerp(barkB, k).multiplyScalar(0.8 + 0.2 * Math.min(1, v.y / 4));
+        if (o.barkMarks && Math.sin(v.y * 5.3 + a * 2) * Math.sin(v.y * 1.7 - a * 3) > 0.55) c.setRGB(0.12, 0.11, 0.1);
+        wood.col.push(c.r, c.g, c.b);
+      }
+      sections.push({ origin: origin.clone(), q: q.clone(), radius });
+      if (i === sectionsN) break;
+      // Gnarliness: random curl, stronger on thin wood.
+      const g = Math.max(1, 1 / Math.sqrt(Math.max(radius, 0.01))) * gnarl;
+      jitter.setFromEuler(e.set(rand(-g, g), 0, rand(-g, g)));
+      q.multiply(jitter).multiply(twistQ);
+      // Growth force: lean toward the light (or sag), more on thin wood.
+      q.rotateTowards(force, o.force.strength / Math.max(radius, 0.02));
+      origin.addScaledVector(n.copy(Y).applyQuaternion(q), step);
+    }
+    const ring = segs + 1;
+    for (let i = 0; i < sectionsN; i++) {
+      for (let j = 0; j < segs; j++) {
+        const a = first + i * ring + j;
+        const b2 = a + ring;
+        wood.idx.push(a, b2, a + 1, a + 1, b2, b2 + 1);
+      }
+    }
+    return sections;
+  }
+
+  /** A point, its radius and the branch's frame at fraction t along its sections. */
+  function along(sections, t) {
+    const N = sections.length;
+    const f = t * (N - 1);
+    const i = Math.min(Math.floor(f), N - 2);
+    const alpha = f - i;
+    const A = sections[i];
+    const B = sections[i + 1];
+    return {
+      origin: A.origin.clone().lerp(B.origin, alpha),
+      q: A.q.clone().slerp(B.q, alpha),
+      radius: THREE.MathUtils.lerp(A.radius, B.radius, alpha),
+    };
+  }
+
+  /** Orientation of something sprouting from frame q: tilted out by angle, turned around the axis. */
+  const sprout = (q, angleDeg, turn) =>
+    q.clone().multiply(new THREE.Quaternion().setFromAxisAngle(Y, turn)).multiply(new THREE.Quaternion().setFromAxisAngle(X, THREE.MathUtils.degToRad(angleDeg)));
+
+  function addLeaf(origin, q, size) {
+    // A card standing out from the twig along its local +Y, rolled at random.
+    const roll = new THREE.Quaternion().setFromAxisAngle(Y, rand(0, Math.PI));
+    const qq = q.clone().multiply(roll);
+    const w = size * 0.5;
+    const corners = [[-w, 0], [w, 0], [w, size], [-w, size]];
+    const pts = corners.map(([x, y]) => new THREE.Vector3(x, y, 0).applyQuaternion(qq).add(origin));
+    const tint = c.set(o.leafColor).offsetHSL(rand(-0.03, 0.03), rand(-0.05, 0.05), rand(-0.07, 0.07)).clone();
+    for (const k of [0, 1, 2, 0, 2, 3]) {
+      leaves.pos.push(pts[k].x, pts[k].y, pts[k].z);
+      leaves.uv.push(corners[k][0] / size + 0.5, corners[k][1] / size);
+      leaves.col.push(tint.r, tint.g, tint.b);
+    }
+  }
+
+  while (queue.length) {
+    const b = queue.shift();
+    const sections = grow(b);
+    if (b.level === o.levels) {
+      // Leaves along the outer part of the last twigs.
+      const count = o.leaves.count;
+      const turn0 = rand(0, Math.PI * 2);
+      for (let i = 0; i < count; i++) {
+        const p = along(sections, rand(o.leaves.start, 1));
+        addLeaf(p.origin, sprout(p.q, o.leaves.angle * rand(0.6, 1.3), turn0 + (i / count) * Math.PI * 2), o.leaves.size * rand(0.75, 1.25));
+      }
+      continue;
+    }
+    const level = b.level + 1;
+    const count = at(o.children, b.level);
+    const turn0 = rand(0, Math.PI * 2);
+    for (let i = 0; i < count; i++) {
+      const t = rand(at(o.start, level), 1);
+      const p = along(sections, t);
+      // Shorter branches higher up: rounded crowns instead of brooms.
+      const length = at(o.length, level) * rand(0.75, 1.2) * (1 - at(o.falloff ?? 0, level) * t);
+      queue.push({
+        origin: p.origin,
+        q: sprout(p.q, at(o.angle, level) * rand(0.8, 1.2), turn0 + (i / count) * Math.PI * 2 + rand(-0.4, 0.4)),
+        length,
+        radius: Math.max(0.03, at(o.radius, level) * p.radius),
+        level,
+      });
+    }
+  }
+
+  // Wood: non-indexed to merge with the other parts.
+  let woodGeo = new THREE.BufferGeometry();
+  woodGeo.setAttribute('position', new THREE.Float32BufferAttribute(wood.pos, 3));
+  woodGeo.setAttribute('normal', new THREE.Float32BufferAttribute(wood.nor, 3));
+  woodGeo.setAttribute('color', new THREE.Float32BufferAttribute(wood.col, 3));
+  woodGeo.setIndex(wood.idx);
+  woodGeo = woodGeo.toNonIndexed();
+  woodGeo.setAttribute('foliage', new THREE.BufferAttribute(new Float32Array(woodGeo.attributes.position.count), 1));
+
+  // Leaves: normals point out from the crown's centre so the whole crown shades as one soft mass.
+  const centre = new THREE.Vector3();
+  const cnt = leaves.pos.length / 3;
+  for (let i = 0; i < cnt; i++) centre.add(v.fromArray(leaves.pos, i * 3));
+  centre.divideScalar(Math.max(1, cnt));
+  const spread = new THREE.Vector3();
+  for (let i = 0; i < cnt; i++) {
+    v.fromArray(leaves.pos, i * 3).sub(centre);
+    spread.set(Math.max(spread.x, Math.abs(v.x)), Math.max(spread.y, Math.abs(v.y)), Math.max(spread.z, Math.abs(v.z)));
+  }
+  const nor = [];
+  const shade = [];
+  for (let i = 0; i < cnt; i++) {
+    v.fromArray(leaves.pos, i * 3).sub(centre).divide(spread);
+    const outer = Math.min(1, v.length());
+    n.copy(v).normalize().lerp(Y, 0.25).normalize();
+    nor.push(n.x, n.y, n.z);
+    // Darker in the heart and underside of the crown.
+    const k = 0.55 + 0.35 * outer + 0.15 * n.y;
+    shade.push(leaves.col[i * 3] * k, leaves.col[i * 3 + 1] * k, leaves.col[i * 3 + 2] * k);
+  }
+  const leafGeo = new THREE.BufferGeometry();
+  leafGeo.setAttribute('position', new THREE.Float32BufferAttribute(leaves.pos, 3));
+  leafGeo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  leafGeo.setAttribute('uv', new THREE.Float32BufferAttribute(leaves.uv, 2));
+  leafGeo.setAttribute('color', new THREE.Float32BufferAttribute(shade, 3));
+  leafGeo.setAttribute('foliage', new THREE.BufferAttribute(new Float32Array(cnt).fill(1), 1));
+  return { wood: woodGeo, leaves: leafGeo };
+}
+
+const UP = new THREE.Vector3(0, 1, 0);
+
+/**
+ * A one-off variation of a preset, so no two plants are alike: trunk height, branch reach,
+ * angles, branch counts, gnarliness, leaf size, density and colour wander around the preset.
+ */
+export function varyPreset(base, r) {
+  const rand = (a, b) => a + (b - a) * r();
+  const o = JSON.parse(JSON.stringify({ ...base, force: { ...base.force, direction: undefined } }));
+  o.force.direction = base.force.direction;
+  const trunk = rand(0.8, 1.25);
+  const reach = rand(0.8, 1.3);
+  o.length = o.length.map((l, i) => l * (i === 0 ? trunk : i === 1 ? reach : rand(0.8, 1.2)));
+  o.radius[0] *= Math.sqrt(trunk) * rand(0.9, 1.15);
+  o.angle = o.angle.map((a, i) => (i === 0 ? 0 : THREE.MathUtils.clamp(a + rand(-12, 12), 15, 88)));
+  o.children = o.children.map((c) => Math.max(2, Math.round(c * rand(0.8, 1.25))));
+  o.gnarliness = o.gnarliness.map((g) => g * rand(0.6, 1.6));
+  o.twist = o.twist.map((t) => t * rand(-1.5, 1.5));
+  o.leaves.size *= rand(0.85, 1.2);
+  o.leaves.count = Math.max(2, Math.round(o.leaves.count * rand(0.85, 1.2)));
+  o.leafColor = '#' + new THREE.Color(base.leafColor).offsetHSL(rand(-0.03, 0.03), rand(-0.06, 0.05), rand(-0.05, 0.05)).getHexString();
+  return o;
+}
+
+/** Island plants, in metres at scale 1. */
+export const PRESETS = {
+  // Dense, rounded broadleaf trees for the grove (about 4–5 m tall, crowns reaching low).
+  grove: {
+    levels: 3,
+    length: [1.6, 1.9, 1.0, 0.55],
+    radius: [0.15, 0.55, 0.6, 0.6],
+    taper: 0.7,
+    sections: [7, 5, 4, 3],
+    segments: [8, 5, 4, 3],
+    angle: [0, 42, 45, 45],
+    children: [7, 4, 3],
+    start: [0, 0.3, 0.2, 0.2],
+    falloff: [0, 0.3, 0.2, 0.1],
+    twist: [0.03, 0.08, 0, 0],
+    gnarliness: [0.03, 0.12, 0.12, 0.1],
+    force: { direction: UP, strength: 0.002 },
+    bark: ['#5e4a38', '#3a2c20'],
+    leafColor: '#5b7b35',
+    leaves: { count: 10, size: 0.75, angle: 38, start: 0.05 },
+    texture: 'broad',
+  },
+  // The wide, airy tree on the dry slope: a leaning trunk, long limbs, a flat olive crown.
+  savanna: {
+    levels: 2,
+    length: [1.7, 2.4, 0.9],
+    radius: [0.15, 0.5, 0.55],
+    taper: 0.7,
+    sections: [7, 6, 3],
+    segments: [8, 5, 3],
+    angle: [0, 68, 45],
+    children: [5, 7],
+    start: [0, 0.55, 0.15],
+    falloff: [0, 0.2, 0.1],
+    twist: [0.02, 0.05, 0],
+    gnarliness: [0.05, 0.1, 0.1],
+    force: { direction: UP, strength: 0.004 },
+    bark: ['#6a5848', '#40342a'],
+    leafColor: '#8e9b78',
+    leaves: { count: 10, size: 0.75, angle: 45, start: 0.1 },
+    texture: 'small',
+  },
+  // Twiggy dry bush: many thin grey stems, a few small grey-green leaves.
+  twig: {
+    levels: 3,
+    length: [0.25, 0.7, 0.4, 0.22],
+    radius: [0.045, 0.7, 0.7, 0.7],
+    taper: 0.8,
+    sections: [3, 5, 4, 3],
+    segments: [5, 4, 3, 3],
+    angle: [0, 32, 38, 40],
+    children: [6, 3, 3],
+    start: [0, 0.3, 0.3, 0.3],
+    falloff: [0, 0.2, 0.2, 0.1],
+    twist: [0, 0.05, 0, 0],
+    gnarliness: [0.05, 0.18, 0.2, 0.2],
+    force: { direction: UP, strength: 0.0006 },
+    bark: ['#8a7e74', '#5f544c'],
+    leafColor: '#a0998c',
+    leaves: { count: 3, size: 0.2, angle: 40, start: 0.4 },
+    texture: 'small',
+  },
+};
+
+/* ---------- Leaf textures, painted once on a canvas (grey: tinted by vertex colour) ---------- */
+function paintLeaves(kind) {
+  const S = 256;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = S;
+  const g = cv.getContext('2d');
+  let seed = { broad: 3, small: 5, flower: 9 }[kind] ?? 1;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  g.lineCap = 'round';
+
+  const leaf = (x, y, angle, len, wid, l) => {
+    g.save();
+    g.translate(x, y);
+    g.rotate(angle);
+    g.fillStyle = `rgb(${l | 0},${l | 0},${l | 0})`;
+    g.beginPath();
+    g.moveTo(0, 0);
+    g.quadraticCurveTo(wid, -len * 0.45, 0, -len);
+    g.quadraticCurveTo(-wid, -len * 0.45, 0, 0);
+    g.fill();
+    g.strokeStyle = 'rgba(0,0,0,0.22)'; // midrib
+    g.lineWidth = Math.max(0.8, wid * 0.12);
+    g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -len * 0.9); g.stroke();
+    g.restore();
+  };
+
+  if (kind === 'flower') {
+    // A loose cluster of small round blossoms with darker centres.
+    for (let i = 0; i < 26; i++) {
+      const a = rnd() * Math.PI * 2, d = Math.sqrt(rnd()) * S * 0.36;
+      const x = S / 2 + Math.cos(a) * d, y = S / 2 + Math.sin(a) * d, r = S * (0.045 + 0.04 * rnd());
+      for (let p = 0; p < 5; p++) {
+        const pa = (p / 5) * Math.PI * 2 + rnd();
+        const l = 200 + rnd() * 55;
+        g.fillStyle = `rgb(${l | 0},${l | 0},${l | 0})`;
+        g.beginPath(); g.arc(x + Math.cos(pa) * r * 0.6, y + Math.sin(pa) * r * 0.6, r * 0.55, 0, Math.PI * 2); g.fill();
+      }
+      g.fillStyle = 'rgb(120,100,70)';
+      g.beginPath(); g.arc(x, y, r * 0.3, 0, Math.PI * 2); g.fill();
+    }
+  } else if (kind === 'small') {
+    // Many small narrow leaves on fine twigs: shrubs, olive and grey foliage.
+    g.strokeStyle = '#8a7660';
+    g.lineWidth = 2;
+    for (let s = 0; s < 3; s++) {
+      g.beginPath(); g.moveTo(S / 2, S); g.quadraticCurveTo(S * (0.3 + 0.2 * s), S * 0.5, S * (0.25 + 0.25 * s), S * 0.1); g.stroke();
+    }
+    // Dense enough that a card reads as a clump of leaves, ragged at its edge.
+    for (let i = 0; i < 150; i++) {
+      const a = rnd() * Math.PI * 2, d = Math.pow(rnd(), 0.7) * S * 0.44;
+      const len = S * (0.08 + 0.07 * rnd());
+      leaf(S / 2 + Math.cos(a) * d, S / 2 + Math.sin(a) * d, a + Math.PI / 2 + (rnd() - 0.5) * 1.2, len, len * 0.38, 120 + rnd() * 135);
+    }
+  } else {
+    // A spray of broad leaves on short stalks off a central twig.
+    g.strokeStyle = '#8a7660';
+    g.lineWidth = 3;
+    g.beginPath(); g.moveTo(S / 2, S); g.quadraticCurveTo(S * 0.47, S * 0.5, S / 2, S * 0.12); g.stroke();
+    for (let i = 0; i < 40; i++) {
+      const t = rnd();
+      const len = S * (0.12 + 0.12 * rnd());
+      leaf(S / 2 + (rnd() - 0.5) * 24, S * (0.15 + 0.8 * t), (rnd() - 0.5) * 2.8, len, len * (0.32 + 0.12 * rnd()), 140 + rnd() * 115);
+    }
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+const textures = {};
+export const leafTexture = (kind) => (textures[kind] ??= paintLeaves(kind));

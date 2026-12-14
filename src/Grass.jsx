@@ -4,8 +4,7 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { PLANET, MOON, SEA, CRATERS, ISLAND_TO_MOON, rng, randomUnit } from './world.js';
-import { islandPlanting } from './island.js';
+import { PLANET, SEA, CRATERS, rng, randomUnit } from './world.js';
 import { slopeAt, forestNoise } from './flora.js';
 import { zones } from './canopy.js';
 
@@ -193,67 +192,4 @@ export default function Grass() {
   });
 
   return patches.map((p, i) => <GrassPatch key={i} geometry={geometry} material={material} tufts={p.tufts} patchRef={setters[i]} />);
-}
-
-/* ---------- The island moon's grass (see island.js), in the moon's own frame ---------- */
-const MOON_GRASS_CELL = 12; // m: patch size
-const MOON_GRASS_DISTANCE = 50; // m: only patches this close to the camera are drawn
-
-function MoonGrassPatch({ geometry, material, tufts, patchRef }) {
-  const ref = useRef();
-  useLayoutEffect(() => {
-    const mesh = ref.current;
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const twist = new THREE.Quaternion();
-    const Y = new THREE.Vector3(0, 1, 0);
-    const n = new THREE.Vector3();
-    const sc = new THREE.Vector3();
-    tufts.forEach((t, i) => {
-      // Stand on the slope, half following it (grass grows mostly upright), as on the island.
-      n.copy(Y).lerp(t.n, 0.5).normalize().transformDirection(ISLAND_TO_MOON);
-      q.setFromUnitVectors(Y, n).multiply(twist.setFromAxisAngle(Y, t.rot));
-      sc.set(t.scale * 0.8, t.scale, t.scale * 0.8);
-      mesh.setMatrixAt(i, m.compose(t.local, q, sc));
-      mesh.setColorAt(i, t.color);
-    });
-    mesh.instanceMatrix.needsUpdate = true;
-    mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    patchRef(mesh);
-  }, [tufts, patchRef]);
-  return <instancedMesh ref={ref} args={[geometry, material, tufts.length]} raycast={() => null} />;
-}
-
-/** Grass on the island moon: the study island's tufts, dry straw on the open ground. Goes inside the moon's group. */
-export function MoonGrass() {
-  if (NO_GRASS) return null;
-  const geometry = useMemo(tuftGeometry, []);
-  const material = useMemo(makeMaterial, []);
-  const patches = useMemo(() => {
-    const map = new Map();
-    for (const t of islandPlanting().tufts) {
-      t.local = t.p.clone().applyMatrix4(ISLAND_TO_MOON);
-      const key = `${Math.floor(t.p.x / MOON_GRASS_CELL)},${Math.floor(t.p.z / MOON_GRASS_CELL)}`;
-      if (!map.has(key)) map.set(key, []);
-      map.get(key).push(t);
-    }
-    return [...map.values()].map((tufts) => {
-      const centre = new THREE.Vector3();
-      for (const t of tufts) centre.add(t.local);
-      return { tufts, centre: centre.divideScalar(tufts.length) };
-    });
-  }, []);
-  const meshes = useRef([]);
-  const setters = useMemo(() => patches.map((_, i) => (m) => (meshes.current[i] = m)), [patches]);
-  const w = useMemo(() => new THREE.Vector3(), []);
-  useFrame(({ clock, camera }) => {
-    material.userData.time.value = clock.elapsedTime;
-    const max = MOON_GRASS_DISTANCE * MOON_GRASS_DISTANCE;
-    patches.forEach((p, i) => {
-      const mesh = meshes.current[i];
-      if (mesh) mesh.visible = camera.position.distanceToSquared(w.copy(p.centre).applyQuaternion(MOON.quat).add(MOON.center)) < max;
-    });
-  });
-  return patches.map((p, i) => <MoonGrassPatch key={i} geometry={geometry} material={material} tufts={p.tufts} patchRef={setters[i]} />);
 }

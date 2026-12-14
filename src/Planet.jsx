@@ -5,7 +5,8 @@ import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import Flora from './Props.jsx';
 import { SATELLITES, SATELLITE_SHAPES, SATELLITE_GEOMETRIES } from './satellites.js';
 import Glow from './Glow.jsx';
-import Grass, { MoonGrass } from './Grass.jsx';
+import Grass from './Grass.jsx';
+import IslandPlants from './IslandPlants.jsx';
 import Clouds from './Clouds.jsx';
 import { GLOW } from './glow.js';
 import { zones } from './canopy.js';
@@ -386,8 +387,7 @@ function Moon() {
   return (
     <group ref={ref}>
       <IslandGround />
-      <Flora body={MOON} />
-      <MoonGrass />
+      <IslandPlants />
     </group>
   );
 }

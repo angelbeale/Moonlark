@@ -5,7 +5,7 @@
 import { useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { BODIES, PLANET, SEA, SUN_DIR, ATMOSPHERE_RADIUS, gravityAt, groundRadius } from './world.js';
+import { BODIES, PLANET, SEA, SUN_DIR, ATMOSPHERE_RADIUS, gravityAt, groundFrame, newGroundFrame } from './world.js';
 
 const MAX_FEATHERS = 700;
 const MAX_DUST = 90;
@@ -187,16 +187,16 @@ const dummy = new THREE.Object3D();
 const flutterQ = new THREE.Quaternion();
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 
-function groundAt(p, out) {
+const featherGF = newGroundFrame();
+function groundAt(p) {
   // Highest ground under p over all bodies (the sea counts as ground for a feather: it floats).
+  // Measured the way each body's ground is (the island moon isn't a ball: see groundFrame).
   let best = null;
   for (const b of BODIES) {
-    out.copy(p).sub(b.center);
-    const r = out.length();
-    out.divideScalar(r);
-    let gr = groundRadius(b, out);
+    const gf = groundFrame(b, p, featherGF);
+    let gr = gf.ground;
     if (b === PLANET) gr = Math.max(gr, PLANET.radius + SEA);
-    if (r < gr + 0.03) best = { b, gr, n: out.clone() };
+    if (gf.r < gr + 0.03) best = { o: gf.origin.clone(), gr, n: gf.dir.clone() };
   }
   return best;
 }
@@ -260,10 +260,10 @@ export default function Feathers() {
         f.pos.addScaledVector(f.vel, dt);
         const w = f.spin.length();
         if (w > 1e-3) f.q.premultiply(flutterQ.setFromAxisAngle(tmpB.copy(f.spin).divideScalar(w), w * dt));
-        const hit = groundAt(f.pos, tmpB);
+        const hit = groundAt(f.pos);
         if (hit) {
           // Land and lie flat on the ground (or float on the sea).
-          f.pos.copy(hit.b.center).addScaledVector(hit.n, hit.gr + 0.02);
+          f.pos.copy(hit.o).addScaledVector(hit.n, hit.gr + 0.02);
           f.resting = true;
           f.vel.set(0, 0, 0);
           f.q.setFromUnitVectors(tmpA.set(0, 0, 1), hit.n).multiply(flutterQ.setFromAxisAngle(tmpA.set(0, 0, 1), f.phase));
