@@ -9,8 +9,8 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { PLANET, SUN_DIR, rng } from './world.js';
 
-const INNER = PLANET.radius + 35;
-const OUTER = PLANET.radius + 150; // a thick layer: clouds sit at many different heights
+const INNER = PLANET.radius + 45;
+const OUTER = PLANET.radius + 100;
 const N = 64; // noise volume resolution (tileable)
 
 /** Bake tileable cloud noise: inverted Worley (puffs) blended with value-noise fbm (wisps). */
@@ -111,27 +111,20 @@ function makeMaterial(uniforms, side) {
         // Cloud type across the sky: 0 = low, flat, small fair-weather puffs; 1 = big towering heaps.
         float kind = smoothstep(0.25, 0.75, tex3(dir * 1.4 + vec3(0.37, 0.11, 0.73) + wind * 0.5).r);
         // Flat bases at a shared height in each area; tops rounded, taller for heaps and denser cover.
-        // Bases at many heights (low decks, mid-level puffs, high wisps), varying on two scales.
-        float base = 0.6 * tex3(dir * 1.1 + vec3(0.61, 0.23, 0.42)).r + 0.25 * tex3(dir * 3.7 + vec3(0.19, 0.83, 0.05)).r - 0.12;
-        base = clamp(base, 0.0, 0.7);
-        float top = min(1.0, base + mix(0.1, 0.5, kind) * (0.4 + 0.6 * cov));
+        float base = 0.06 + 0.22 * tex3(dir * 1.1 + vec3(0.61, 0.23, 0.42)).r;
+        float top = base + mix(0.16, 0.72, kind) * (0.45 + 0.55 * cov);
         float y = (hn - base) / (top - base);
         if (y < 0.0 || y > 1.0) return 0.0;
-        float prof = smoothstep(0.0, 0.1, y);
+        float prof = smoothstep(0.0, 0.05, y);
         // Billows: three octaves of puffy noise, moving with the wind.
         // Two fixed sizes blended by type. (Blending the frequency itself made the noise
         // coordinates race wherever the type changed: that was the cause of the streaks.)
         // (Light samples, which only need the rough shape, take one lookup per size; sizes a
         // cloud doesn't use are skipped.)
-        // Size: its own pattern across the sky, from tiny puffs to huge heaps (four fixed noise
-        // sizes; only the two either side of this spot's size are sampled).
-        float sz = clamp(tex3(dir * 2.3 + vec3(0.47, 0.91, 0.29) + wind * 0.3).r * 1.6 - 0.3 + 0.5 * (kind - 0.5), 0.0, 1.0) * 3.0;
-        float lo = floor(min(sz, 2.999));
-        float fq0 = lo < 0.5 ? 0.1 : lo < 1.5 ? 0.05 : lo < 2.5 ? 0.026 : 0.014;
-        float fq1 = lo < 0.5 ? 0.05 : lo < 1.5 ? 0.026 : 0.014;
-        float s0 = detailed ? tex3(q * fq0 + 0.13).r * 0.62 + tex3(q * fq0 * 2.17 + 0.67).r * 0.38 : tex3(q * fq0 + 0.13).r * 0.62 + 0.19;
-        float s1 = detailed ? tex3(q * fq1 + 0.41).r * 0.62 + tex3(q * fq1 * 2.17 + 0.29).r * 0.38 : tex3(q * fq1 + 0.41).r * 0.62 + 0.19;
-        float shape = mix(s0, s1, smoothstep(0.0, 1.0, sz - lo));
+        float big = 0.0, small = 0.0;
+        if (kind > 0.02) big = detailed ? tex3(q * 0.024).r * 0.62 + tex3(q * 0.052 + 0.31).r * 0.38 : tex3(q * 0.024).r * 0.62 + 0.19;
+        if (kind < 0.98) small = detailed ? tex3(q * 0.05 + 0.13).r * 0.62 + tex3(q * 0.11 + 0.67).r * 0.38 : tex3(q * 0.05 + 0.13).r * 0.62 + 0.19;
+        float shape = mix(small, big, kind);
         // Domes: higher up, only the strongest billows reach, so each heap narrows to a rounded top.
         float d = shape * prof - (1.0 - cov) * 0.5 - 0.2 - 0.42 * y * y;
         if (d <= 0.0) return 0.0;

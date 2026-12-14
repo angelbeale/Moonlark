@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Character, useCharacterRefs, animateCharacter } from './Bird.jsx';
-import { COLLIDERS } from './flora.js';
+import { COLLIDERS, FLORA } from './flora.js';
 import { SATELLITES, updateSatellites, satelliteContact } from './satellites.js';
 import * as THREE from 'three';
 import Feathers, { emitImpact, emitCrash } from './Feathers.jsx';
@@ -61,6 +61,22 @@ function wingAir(r) {
   const w = 1 - x * x * x * x;
   return w * w;
 }
+// The moon keeps its own thin air: wings work up to MOON_AIR m above its ground, fading the same way
+// (it sits mostly outside the planet's atmosphere, where they would otherwise be dead).
+const MOON_AIR = 70;
+const moonRel = new THREE.Vector3();
+function moonAir(p) {
+  moonRel.copy(p).sub(MOON.center);
+  const r = moonRel.length();
+  const x = Math.max(0, r - MOON.radius - 12) / MOON_AIR;
+  if (x >= 1) return 0;
+  const w = 1 - x * x * x * x;
+  return w * w;
+}
+/** Wing air at p: the planet's atmosphere or the moon's, whichever holds up more. */
+function airAt(p) {
+  return Math.max(wingAir(p.length()), moonAir(p));
+}
 const AIR_TURN = 2.2; // rad/s: how fast the heading turns toward WASD in the air
 const FLOAT_DEPTH = 0.5; // water deeper than this, you float on it
 const PLUNGE_SPEED = 9; // hit deep water faster than this from the air and you go under
@@ -76,7 +92,7 @@ function tangentize(v, up) {
 }
 
 function spawnState() {
-  const d = startDirection(COLLIDERS);
+  const d = startDirection(FLORA); // in the open: clear of every tree, bush and rock
   const fwd = tangentize(new THREE.Vector3(0, 0, 1), d);
   return {
     pos: d.clone().multiplyScalar(groundRadius(PLANET, d)), // feet on the ground (a drop would crash you)
@@ -142,6 +158,23 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
   const st = useRef(null);
   const paused = useRef(true); // the game starts paused, behind "Click to play"
   if (!st.current) st.current = spawnState();
+  // Testing: ?spawn=moonfar / ?spawn=moonnear starts on that side of the moon; ?debug exposes the state.
+  const q = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
+  if (q?.get('spawn')?.startsWith('moon') && !st.current.moonTest) {
+    const s = st.current;
+    const out = MOON.center.clone().normalize();
+    const d = out.clone().multiplyScalar(q.get('spawn') === 'moonnear' ? -1 : 1).applyAxisAngle(MOON_AXIS, 0.3);
+    s.pos.copy(MOON.center).addScaledVector(d, groundRadius(MOON, d));
+    s.up.copy(d);
+    s.fwd.copy(tangentize(new THREE.Vector3(0, 0, 1), d));
+    s.face.copy(s.fwd);
+    s.ground = MOON;
+    s.moonTest = true;
+  }
+  if (q?.has('debug')) {
+    window.playerState = st.current;
+    window.moonAlt = () => { const d = st.current.pos.clone().sub(MOON.center); const r = d.length(); return +(r - groundRadius(MOON, d.divideScalar(r))).toFixed(2); };
+  }
 
   /* ---------- Input ---------- */
   useEffect(() => {
@@ -412,7 +445,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const jumpPressed = space && !s.spaceHeld;
     s.spaceHeld = space;
     if (!space) s.jumpHold = false;
-    const spaceMult = spaceGravityFactor(s.pos.length()); // ×3 out in space beyond the atmosphere
+    // ×3 out in space beyond the atmosphere, but not within the moon's air: there it's plain gravity.
+    const moonA = moonAir(s.pos);
+    const spaceMult = 1 + (spaceGravityFactor(s.pos.length()) - 1) * (1 - Math.min(1, moonA * 4));
     // Passed out in space: you always fall back. Extra pull while beyond the atmosphere.
     const gMult = spaceMult * (s.limp && spaceMult > 1.01 ? LIMP_PULL : 1);
     wish.set(0, 0, 0).addScaledVector(s.fwd, iz).addScaledVector(right, ix);
@@ -452,11 +487,11 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     } else {
       // Airborne: keep momentum. Air resistance from the planet's atmosphere, thinning with altitude.
       const planetAlt = Math.max(0, s.pos.length() - groundRadius(PLANET, planetDir));
-      const air = Math.exp(-planetAlt / ATMOSPHERE_HEIGHT) * wingAir(s.pos.length()); // 0 in space: pure inertia
+      const air = Math.exp(-planetAlt / ATMOSPHERE_HEIGHT) * Math.max(wingAir(s.pos.length()), moonA); // 0 in space: pure inertia
       // Hands off (no WASD, not flapping): the bird tucks its wings and noses over into a dive.
       // Its forward speed bends round into speed straight down, and nothing slows the fall.
       // Beyond the atmosphere there is nothing to fly on: the bird always noses over toward the planet.
-      s.inSpace = s.pos.length() > ATMOSPHERE_RADIUS;
+      s.inSpace = s.pos.length() > ATMOSPHERE_RADIUS && moonA <= 0;
       // Letting go doesn't dive at once: the bird glides on for DIVE_DELAY first (a swipe down dives now).
       s.handsOff = hasInput || space ? 0 : (s.handsOff || 0) + dt;
       s.diving = !s.limp && !s.under && (s.inSpace || (air > 1e-4 && (s.touchDive || s.handsOff >= DIVE_DELAY)));
@@ -591,7 +626,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // No flying with your head under water.
     const headUnder = rel.copy(s.pos).addScaledVector(up, HEAD_HEIGHT).length() < PLANET.radius + SEA;
     // Wings need air: both pushes fade with the dying-light curve and are gone beyond the atmosphere.
-    const wing = wingAir(s.pos.length());
+    const wing = airAt(s.pos);
     const jetOn = airborne && hasInput && !headUnder && wing > 0.01;
     const liftOn = airborne && space && !s.jumpHold && !headUnder && wing > 0.01;
     const thrust = tmp.thrust.set(0, 0, 0);

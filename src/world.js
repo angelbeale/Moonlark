@@ -286,12 +286,24 @@ export function surfaceMatrix(body, d, sink, scale, twist) {
 
 /** A dry, grassy spot near the point under the moon, so the moon is in view from the start. */
 export function startDirection(avoid = []) {
+  // On dry land near the moon side, in the most open spot found: as far as possible from every
+  // plant and rock (taller ones need more room), so the bird starts in plain view.
   const r = rng(3);
-  for (let i = 0; i < 20000; i++) {
+  const near = avoid.filter((t) => t.body === PLANET);
+  let best = null;
+  let bestRoom = -Infinity;
+  for (let i = 0; i < 4000; i++) {
     const d = randomUnit(r);
     const h = planetHeight(d);
     const angle = d.angleTo(MOON_DIR);
-    if (angle > 0.2 && angle < 0.5 && h > 1.5 && h < 4 && avoid.every((t) => t.body !== PLANET || t.dir.distanceTo(d) > 0.08)) return d;
+    if (angle < 0.2 || angle > 0.6 || h < 1 || h > 8) continue;
+    let room = Infinity;
+    for (const t of near) {
+      const m = t.dir.distanceTo(d) * PLANET_RADIUS - (t.height || 0) * 0.4;
+      if (m < room) room = m;
+    }
+    if (room > bestRoom) { bestRoom = room; best = d; }
+    if (room > 8) break;
   }
-  return MOON_DIR.clone();
+  return best || MOON_DIR.clone();
 }
