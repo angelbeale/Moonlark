@@ -104,9 +104,7 @@ function makeMaterial(uniforms, side) {
         if (hn < 0.0 || hn > 1.0) return 0.0;
         vec3 wind = vec3(uTime * 0.0035, uTime * 0.0012, uTime * 0.0025);
         vec3 q = p + wind * 900.0;
-        // Warp the footprint in 3D so cloud sides are not straight vertical walls.
-        vec3 warp = vec3(tex3(q * 0.012).r, tex3(q * 0.012 + 0.43).r, tex3(q * 0.012 + 0.77).r) - 0.5;
-        vec3 dir = normalize(p / r + warp * 0.05);
+        vec3 dir = p / r;
         // Weather: where cloud forms at all; clear sky between the banks.
         float cov = smoothstep(0.38, 0.72, tex3(dir * 0.85 + wind).r);
         if (cov < 0.01) return 0.0;
@@ -121,8 +119,11 @@ function makeMaterial(uniforms, side) {
         // Billows: three octaves of puffy noise, moving with the wind.
         // Two fixed sizes blended by type. (Blending the frequency itself made the noise
         // coordinates race wherever the type changed: that was the cause of the streaks.)
-        float big = tex3(q * 0.024).r * 0.62 + tex3(q * 0.052 + 0.31).r * 0.38;
-        float small = tex3(q * 0.05 + 0.13).r * 0.62 + tex3(q * 0.11 + 0.67).r * 0.38;
+        // (Light samples, which only need the rough shape, take one lookup per size; sizes a
+        // cloud doesn't use are skipped.)
+        float big = 0.0, small = 0.0;
+        if (kind > 0.02) big = detailed ? tex3(q * 0.024).r * 0.62 + tex3(q * 0.052 + 0.31).r * 0.38 : tex3(q * 0.024).r * 0.62 + 0.19;
+        if (kind < 0.98) small = detailed ? tex3(q * 0.05 + 0.13).r * 0.62 + tex3(q * 0.11 + 0.67).r * 0.38 : tex3(q * 0.05 + 0.13).r * 0.62 + 0.19;
         float shape = mix(small, big, kind);
         // Domes: higher up, only the strongest billows reach, so each heap narrows to a rounded top.
         float d = shape * prof - (1.0 - cov) * 0.5 - 0.2 - 0.42 * y * y;
@@ -147,8 +148,8 @@ function makeMaterial(uniforms, side) {
         if (t1 <= t0) discard;
 
         // Finer steps than before, for smooth edges.
-        const int STEPS = 40;
-        float stepLen = min((t1 - t0) / float(STEPS), 2.6);
+        const int STEPS = 28;
+        float stepLen = min((t1 - t0) / float(STEPS), 3.4);
         float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
         float cosSun = dot(rd, uSun);
         float phase = 0.6 + 0.8 * pow(max(cosSun, 0.0), 5.0) + 0.3 * pow(max(cosSun, 0.0), 32.0);
