@@ -265,6 +265,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     window.zoneInfo = () => islandOverTop(st.current.pos);
     window.islandUpNow = () => islandUp(new THREE.Vector3());
     window.moonCentre = () => MOON.center.clone();
+    window.cameraNow = () => camera.position.clone();
     window.moonColliders = () => getMoonColliders().map((c) => ({ at: islandToWorld(c.base, new THREE.Vector3(), true), radius: c.radius, height: c.height }));
     window.islandPoint = (x, y, z) => islandToWorld(new THREE.Vector3(x, y, z), new THREE.Vector3(), true); // island-frame metres to world
     window.pondCentre = () => islandToWorld(new THREE.Vector3(T.pond.x * ISLAND_SCALE, POND_WATER_Y, T.pond.z * ISLAND_SCALE), new THREE.Vector3(), true);
@@ -507,13 +508,20 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // (The island's air carries you along with it: coming near, you don't keep your speed relative
     // to the planet, so it doesn't slide away from under you as you come in to land.)
     s.inMoonFrame = nearMoon;
-    if (nearMoon) s.pos.add(moonStep);
+    // The camera is carried along too: left behind, it eased after the bird across the moon's whole
+    // orbital speed, trailing by an amount that changed with every frame's length, so the island
+    // shook in view while the sky held still.
+    if (nearMoon) {
+      s.pos.add(moonStep);
+      camera.position.add(moonStep);
+    }
     // Standing on the moon: turned with it as it turns.
     // In its landing zone too, so the island doesn't turn away under a bird in the air over it.
     if (s.ground === MOON || s.overIsland) {
       moonSpin.copy(MOON.quat).multiply(moonPrevQ.invert());
       s.pos.sub(MOON.center).applyQuaternion(moonSpin).add(MOON.center);
       s.vel.applyQuaternion(moonSpin);
+      camera.position.sub(MOON.center).applyQuaternion(moonSpin).add(MOON.center);
     }
 
     // Gravity: every body pulls, weaker with distance (inverse square).
@@ -1170,7 +1178,12 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     }
   };
 
-  // Run the simulation in small fixed steps so movement is the same at any frame rate.
+  // Run the simulation in small fixed steps so movement is the same at any frame rate. First in the
+  // frame (priority -1): it moves the moon, and everything that rides on the moon (the island, its
+  // plants, the light curtain) must take the new place in the same frame. Run after them, the island
+  // was drawn where the moon had been a step before, while the bird and camera were where it is
+  // now: a gap of the moon's movement in a frame, changing with each frame's length, so the island
+  // shook in view while the sky held still.
   useFrame((_, rawDt) => {
     // Paused: everything holds still (a microsecond step keeps the view and the bird drawn).
     if (paused.current) {
@@ -1183,7 +1196,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       tick(h);
       remaining -= h;
     }
-  });
+  }, -1);
 
   return (
     <>

@@ -393,6 +393,7 @@ function Moon() {
   useFrame(() => {
     ref.current.position.copy(MOON.center);
     ref.current.quaternion.copy(MOON.quat);
+    if (window.__moonGroup !== ref.current && new URLSearchParams(location.search).has('debug')) window.__moonGroup = ref.current; // (for tests)
   });
   return (
     <group ref={ref}>
