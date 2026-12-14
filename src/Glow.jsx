@@ -6,8 +6,8 @@ import { PLANET, SEA, rng, randomUnit } from './world.js';
 import { forestNoise } from './flora.js';
 import { GLOW, FIREFLY_COLOR, LEAF_LIFT } from './glow.js';
 
-const SWARMS = 70;
-const PER_SWARM = 24;
+const SWARMS = 160;
+const PER_SWARM = 32;
 
 function buildPoints() {
   const pos = [];
@@ -28,10 +28,10 @@ function buildPoints() {
 
   // Firefly swarms over forest and meadow, a little above the ground.
   let swarms = 0;
-  for (let i = 0; i < 20000 && swarms < SWARMS; i++) {
+  for (let i = 0; i < 40000 && swarms < SWARMS; i++) {
     const c = randomUnit(r);
     const h = PLANET.height(c);
-    if (h < SEA + 1 || h > 7 || forestNoise(c) < 0.35) continue;
+    if (h < SEA + 1 || h > 7 || forestNoise(c) < 0.25) continue;
     swarms++;
     for (let j = 0; j < PER_SWARM; j++) {
       const d = c.clone().add(new THREE.Vector3(r() - 0.5, r() - 0.5, r() - 0.5).multiplyScalar(0.12)).normalize();
