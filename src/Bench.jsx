@@ -1,0 +1,44 @@
+// Benchmark views (?bench=forest | canopy | orbit): hold the camera at a fixed spot so frame
+// rates can be compared between versions. forest = 4 m up inside the densest stand of trees,
+// looking along the ground; canopy = 35 m up looking down across it; orbit = the whole planet.
+import { useMemo } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
+import * as THREE from 'three';
+import { FLORA } from './flora.js';
+
+const TREES = new Set(['broadleaf', 'spreader', 'birch', 'pine', 'giant']);
+export const BENCH = new URLSearchParams(location.search).get('bench');
+
+/** The tree with the most other trees within ~12 m. */
+function densestForest() {
+  const trees = FLORA.filter((it) => TREES.has(it.species) && it.body.name === 'Planet');
+  let best = trees[0], most = -1;
+  for (const t of trees) {
+    let n = 0;
+    for (const o of trees) if (t.dir.angleTo(o.dir) < 0.12) n++;
+    if (n > most) { most = n; best = t; }
+  }
+  return best;
+}
+
+export default function Bench() {
+  const { camera } = useThree();
+  const view = useMemo(() => {
+    const spot = densestForest();
+    const up = spot.dir.clone();
+    const side = new THREE.Vector3().crossVectors(up, Math.abs(up.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)).normalize();
+    const ahead = new THREE.Vector3().crossVectors(side, up);
+    // Stand a little off the trunk so the view isn't blocked by it.
+    const ground = spot.base.clone().addScaledVector(side, 3);
+    if (BENCH === 'orbit') return { pos: up.clone().multiplyScalar(320), look: new THREE.Vector3(), up: ahead };
+    if (BENCH === 'canopy') return { pos: ground.clone().addScaledVector(up, 35).addScaledVector(ahead, -25), look: ground.clone().addScaledVector(ahead, 20), up };
+    return { pos: ground.clone().addScaledVector(up, 4), look: ground.clone().addScaledVector(up, 3).addScaledVector(ahead, 30), up };
+  }, []);
+  // Runs after the player's camera update (mounted later), so it has the last word.
+  useFrame(() => {
+    camera.position.copy(view.pos);
+    camera.up.copy(view.up);
+    camera.lookAt(view.look);
+  });
+  return null;
+}

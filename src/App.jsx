@@ -5,6 +5,7 @@ import Planet from './Planet.jsx';
 import Player from './Player.jsx';
 import Effects from './Effects.jsx';
 import { TOUCH } from './touch.js';
+import Bench, { BENCH } from './Bench.jsx';
 
 const HINT_TIME = 10000; // ms the controls stay up at the start, unless used sooner
 const HINTS = TOUCH.device
@@ -108,6 +109,7 @@ export default function App() {
         <Planet />
         <Effects />
         <Player hudRef={hudRef} chargeRef={chargeRef} warnRef={warnRef} onPauseChange={onPauseChange} />
+        {BENCH && <Bench />}
       </Canvas>
 
       <div className="hud" ref={hudRef} />
