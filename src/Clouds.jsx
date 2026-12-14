@@ -7,7 +7,7 @@
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { PLANET, SUN_DIR, rng } from './world.js';
+import { PLANET, SUN_DIR, VIEW, rng } from './world.js';
 import { WEATHER } from './weather.js';
 
 const INNER = PLANET.radius + 45;
@@ -85,6 +85,7 @@ function makeMaterial(uniforms, side) {
       uniform float uRain;
       uniform vec3 uMist;
       uniform float uFade; // m: far-off clouds start to melt into the haze here (further the higher you are)
+      uniform float uClear; // m from the camera: no cloud this close (the way to the bird stays clear)
       uniform float uRole; // 0 the usual; inside the cloud layer: 1 the top (views that leave upward), 2 the bottom (views down)
       varying vec3 vWorld;
       const float INNER = ${INNER.toFixed(1)};
@@ -150,7 +151,7 @@ function makeMaterial(uniforms, side) {
         float stepLen = max(span * 2.0 * f / float(n), span / float(n * n));
         vec3 p = ro + rd * tk;
         bool near = tk < 160.0;
-        float d = density(p, near); // far off, the fine detail wouldn't show
+        float d = density(p, near) * smoothstep(uClear - 6.0, uClear, tk); // far off, the fine detail wouldn't show
         float hazeK = 1.0 - smoothstep(350.0, 700.0, tk); // the farthest melt into the sky
         if (d < 0.004) continue;
         vec3 up = normalize(p);
@@ -227,7 +228,7 @@ export default function Clouds() {
   const below = useRef();
   const outer = useRef();
   const { uniforms, belowMat, outerMat } = useMemo(() => {
-    const uniforms = { uNoise: { value: bakeNoise() }, uSun: { value: SUN_DIR }, uTime: { value: 0 }, uCamDay: { value: 1 }, uRain: { value: 0 }, uMist: { value: WEATHER.mist }, uFade: { value: 220 } };
+    const uniforms = { uNoise: { value: bakeNoise() }, uSun: { value: SUN_DIR }, uTime: { value: 0 }, uCamDay: { value: 1 }, uRain: { value: 0 }, uMist: { value: WEATHER.mist }, uFade: { value: 220 }, uClear: { value: 0 } };
     return {
       uniforms,
       belowMat: makeMaterial({ ...uniforms, uRole: { value: 0 } }, THREE.BackSide),
@@ -238,6 +239,9 @@ export default function Clouds() {
     uniforms.uTime.value += dt;
     const r = camera.position.length();
     uniforms.uRain.value = WEATHER.rain;
+    // Between the camera and the bird there is never cloud: flying under the clouds, the camera
+    // (which trails behind and above) could sit in their base, hiding the bird and the trees by it.
+    uniforms.uClear.value = camera.position.distanceTo(VIEW.target) + 3;
     uniforms.uFade.value = 220 + Math.max(0, r - PLANET.radius) * 12;
     uniforms.uCamDay.value = THREE.MathUtils.smoothstep(camera.position.dot(SUN_DIR) / r, -0.25, 0.15);
     // Draw the shell surface the view enters the clouds through, so nearer objects hide them.

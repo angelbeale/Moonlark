@@ -30,6 +30,8 @@ sunDirectionAt(0);
 
 /** Shared game clock (seconds), advanced by the player's fixed-step simulation. Sun and moon both follow it. */
 export const WORLD_TIME = { t: 0 };
+/** What the camera is looking at: the bird (set by the player each frame; the clouds keep the way to it clear). */
+export const VIEW = { target: new THREE.Vector3() };
 
 // The moon circles the planet at half the sun's speed: one revolution every 2 × SUN_PERIOD seconds.
 export const MOON_PERIOD = SUN_PERIOD * 2;
