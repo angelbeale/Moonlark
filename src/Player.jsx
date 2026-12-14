@@ -1,4 +1,4 @@
-import { RAIN_CENTRE, startInRain } from './weather.js';
+import { RAIN_CENTRE, RAIN_BASE, startInRain } from './weather.js';
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Character, useCharacterRefs, animateCharacter } from './Bird.jsx';
@@ -1123,6 +1123,17 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       .copy(target)
       .addScaledVector(s.fwd, -Math.cos(L.pitch) * dist)
       .addScaledVector(up, Math.sin(L.pitch) * dist);
+    // Under the clouds, the camera stays under them too. It trails higher the higher the bird flies,
+    // so with the bird at 30 m it sat up in the cloud base (45 m) and looked down through it: cloud
+    // drawn over the trees right by the bird. (Once the bird climbs into the clouds, so may it.)
+    {
+      const camCap = PLANET.radius + RAIN_BASE - 1.5;
+      const birdR = rel.copy(s.pos).sub(PLANET.center).length();
+      rel.copy(desired).sub(PLANET.center);
+      // (Bird below the base: the camera no higher than just under it, and never below the bird.)
+      const cap = Math.max(camCap, birdR + 0.5);
+      if (birdR < camCap + 1 && rel.length() > cap) desired.copy(PLANET.center).add(rel.setLength(cap));
+    }
     // If a hill is between the character and the camera, pull the camera in in front of it.
     if (near.alt < 60) {
       const steps = 14;
