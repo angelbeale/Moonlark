@@ -341,20 +341,20 @@ export default function Feathers() {
     const g = new THREE.PlaneGeometry(1, 1);
     g.setAttribute('aAlpha', new THREE.InstancedBufferAttribute(new Float32Array(MAX_SPLASH), 1));
     g.setAttribute('aSeed', new THREE.InstancedBufferAttribute(Float32Array.from(splash, (p) => p.seed), 1));
+    g.setAttribute('aLight', new THREE.InstancedBufferAttribute(new Float32Array(MAX_SPLASH), 1)); // sunlit 0 … 1 (set per patch)
     const mat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
-      uniforms: { uSun: { value: SUN_DIR }, uMap: { value: frothTexture() } },
+      uniforms: { uMap: { value: frothTexture() } },
       vertexShader: `
-        attribute float aAlpha; attribute float aSeed;
-        uniform vec3 uSun;
+        attribute float aAlpha; attribute float aSeed; attribute float aLight;
         varying vec2 vUv; varying float vAlpha; varying float vLight;
         void main() {
           float a = aSeed * 1.7;
           vUv = mat2(cos(a), -sin(a), sin(a), cos(a)) * (uv - 0.5) + 0.5; // each patch turned its own way
           vAlpha = aAlpha;
           vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.0);
-          vLight = smoothstep(-0.25, 0.2, dot(normalize(w.xyz), uSun));
+          vLight = aLight;
           gl_Position = projectionMatrix * viewMatrix * w;
         }`,
       fragmentShader: `
@@ -469,6 +469,9 @@ export default function Feathers() {
       const sz = splashGeo.attributes.aSize.array;
       const al = splashGeo.attributes.aAlpha.array;
       const seaR = PLANET.radius + SEA;
+      // The island moon is lit unless it is in the planet's shadow (as in Sky.jsx).
+      const along = MOON.center.dot(SUN_DIR);
+      const moonLit = along > 0 ? 1 : THREE.MathUtils.smoothstep(tmpB.copy(MOON.center).addScaledVector(SUN_DIR, -along).length(), PLANET.radius + 40, PLANET.radius + 90);
       // The moon's move and turn since last frame: froth on its pond is carried along.
       moonTurn.copy(MOON.quat).multiply(moonLastQ.invert());
       const moonMoved = moonSeen;
@@ -515,6 +518,8 @@ export default function Feathers() {
           dummy.updateMatrix();
           froth.setMatrixAt(i, dummy.matrix);
           fa[i] = 0.9 * p.strength * Math.min(1, t * 8) * (1 - t) ** 1.3;
+          // Sunlit? On the planet, by where it is; on the island moon, whether the moon is in sunlight.
+          froth.geometry.attributes.aLight.array[i] = p.onMoon ? moonLit : THREE.MathUtils.smoothstep(tmpA.copy(p.pos).normalize().dot(SUN_DIR), -0.25, 0.2);
           continue;
         }
         froth.setMatrixAt(i, ZERO);
@@ -532,6 +537,7 @@ export default function Feathers() {
       splashGeo.attributes.aAlpha.needsUpdate = true;
       froth.instanceMatrix.needsUpdate = true;
       froth.geometry.attributes.aAlpha.needsUpdate = true;
+      froth.geometry.attributes.aLight.needsUpdate = true;
     }
     // Point size in pixels for a puff 1 m across at 1 m: half the screen height over tan(fov/2).
     dustMat.uniforms.uScale.value = size.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
