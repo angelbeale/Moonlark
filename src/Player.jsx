@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Character, useCharacterRefs, animateCharacter } from './Bird.jsx';
 import { COLLIDERS, FLORA } from './flora.js';
-import { SATELLITES, updateSatellites, satelliteContact } from './satellites.js';
+import { SATELLITES, SAT_SPEED, updateSatellites, satelliteContact } from './satellites.js';
 import * as THREE from 'three';
 import Feathers, { emitImpact, emitCrash, emitSplash, emitWake } from './Feathers.jsx';
 import Craters, { addCrater } from './Craters.jsx';
@@ -56,7 +56,7 @@ const bodyPoint = new THREE.Vector3();
 const FOOT_GAP = 0.04; // how far the feet rest above a satellite's surface
 const BODY_RADIUS = 0.35; // keeps the torso out of satellite rock
 const BODY_HEIGHT = 0.95; // feet → middle of the body
-const SAT_ORBIT_RATE = (Math.PI * 2) / MOON_PERIOD; // rad/s: satellites orbit with the moon
+const SAT_ORBIT_RATE = ((Math.PI * 2) / MOON_PERIOD) * SAT_SPEED; // rad/s: satellites orbit faster than the moon
 
 const NO_KEYS = {}; // limp or crashed: no controls
 const HEAD_HEIGHT = 1.8; // feet to head: when this point is below sea level, you're under water

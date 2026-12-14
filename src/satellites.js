@@ -1,5 +1,5 @@
 // Rock satellites: 200 irregular rocks spread evenly around the planet, 50–200 m above the
-// surface, every one wholly above the cloud base (in among the clouds or beyond them). They orbit with the moon (same axis, same period) and each tumbles slowly.
+// surface, every one wholly above the cloud base (in among the clouds or beyond them). They orbit about the moon's axis, SAT_SPEED times as fast as it (so they overtake it) and each tumbles slowly.
 import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { rock } from './Props.jsx';
@@ -10,6 +10,7 @@ export const SATELLITE_SHAPES = 12; // distinct rock shapes, each drawn as one i
 const CLOUD_BASE = 45; // m above the planet's radius (Clouds.jsx)
 const MIN_ALT = 50; // m: the lowest a rock's underside comes (just above the cloud base)
 const MAX_ALT = 200;
+export const SAT_SPEED = 1.5; // orbit rate, as a multiple of the moon's
 const MAX_RADIUS = 10; // m: the largest rock's radius
 const ROCK_BULGE = 1.32; // the rock mesh reaches up to 1.32 × its scale
 
@@ -17,7 +18,6 @@ function generate() {
   const r = rng(909);
   // Even spread: a Fibonacci sphere, randomly turned so no rock sits exactly on a pole.
   const turn = new THREE.Quaternion().setFromEuler(new THREE.Euler(r() * 6.3, r() * 6.3, r() * 6.3));
-  const moon = MOON_DIR.clone().multiplyScalar(MOON_DISTANCE);
   const golden = Math.PI * (3 - Math.sqrt(5));
   const out = [];
   for (let i = 0; i < COUNT; i++) {
@@ -29,15 +29,16 @@ function generate() {
     const maxScale = MAX_RADIUS / (ROCK_BULGE * Math.max(stretch.x, stretch.y, stretch.z));
     const size = maxScale * (0.25 + 0.75 * r() * r());
     const scale = stretch.multiplyScalar(size);
-    // Altitude up to 200 m with the underside never below MIN_ALT, kept clear of the moon (they orbit
-    // together, so clear now means clear always).
+    // Altitude up to 200 m with the underside never below MIN_ALT, kept clear of the moon's whole
+    // orbit (they go round faster than it, so each one passes it): both turn about MOON_AXIS, so the
+    // closest a rock's circle comes to the moon's is its distance from that circle in the plane.
     const reach = ROCK_BULGE * Math.max(scale.x, scale.y, scale.z);
     const low = MIN_ALT + reach;
     let alt = low + r() * (MAX_ALT - low);
     const home = new THREE.Vector3();
     for (;;) {
       home.copy(dir).multiplyScalar(PLANET_RADIUS + alt);
-      if (home.distanceTo(moon) > MOON_REACH + MAX_RADIUS * ROCK_BULGE + 15 || alt <= low) break;
+      if (Math.hypot(Math.hypot(home.x - MOON_AXIS.x * home.dot(MOON_AXIS), home.y - MOON_AXIS.y * home.dot(MOON_AXIS), home.z - MOON_AXIS.z * home.dot(MOON_AXIS)) - MOON_DISTANCE, home.dot(MOON_AXIS)) > MOON_REACH + MAX_RADIUS * ROCK_BULGE + 15 || alt <= low) break;
       alt = Math.max(low, alt - 5);
     }
     out.push({
@@ -60,7 +61,7 @@ if (typeof window !== 'undefined') window.satellites = SATELLITES; // (for tests
 
 /** Move every satellite to where it is at time t. */
 export function updateSatellites(t) {
-  const a = orbitAngle(t);
+  const a = orbitAngle(t) * SAT_SPEED;
   for (const s of SATELLITES) {
     s.pos.copy(s.home).applyAxisAngle(MOON_AXIS, a);
     s.quat.setFromAxisAngle(s.spinAxis, s.spin0 + s.spinRate * t);
