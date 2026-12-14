@@ -365,3 +365,23 @@ export function overTop(q) {
   const [cx, cz] = r > 1e-9 ? T.plan(t, Math.min(r, R)) : [0, 0];
   return { edge: r / R, h: q.y - (S * T.height(cx, cz) - CY) };
 }
+
+/**
+ * The island's pull at island point q (metres), on its planted side only: toward the nearest
+ * part of the garden (aimed a little below it, so right over the top it's straight down, and
+ * from out past the rim it draws you in over the garden). Writes the direction into out (island
+ * frame, unit length) and returns { h, dist, beyond }: height above the top (over the rim's edge
+ * beyond it), distance to the garden, and how far out past the rim (0 over the top).
+ */
+export function topPull(q, out) {
+  const x = q.x / S, z = q.z / S;
+  const [t, r] = T.unplan(x, z);
+  const R = T.radius(t);
+  const [cx, cz] = r > 1e-9 ? T.plan(t, Math.min(r, 0.92 * R)) : [0, 0];
+  out.set(S * cx - q.x, S * T.height(cx, cz) - CY - 4 - q.y, S * cz - q.z);
+  const dist = Math.max(0, out.length() - 4);
+  out.normalize();
+  const [ex, ez] = r > 1e-9 ? T.plan(t, Math.min(r, R)) : [0, 0];
+  const beyond = r > R ? Math.hypot(q.x - S * ex, q.z - S * ez) : 0;
+  return { h: q.y - (S * T.height(ex, ez) - CY), dist, beyond };
+}

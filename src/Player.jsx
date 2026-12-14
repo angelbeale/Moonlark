@@ -8,7 +8,7 @@ import Feathers, { emitImpact, emitCrash } from './Feathers.jsx';
 import Craters, { addCrater } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import {
-  groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ZONE_ENTER, ZONE_STAY, ISLAND_Y, BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, moonSpinAt, MOON_REACH, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
+  groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, moonSpinAt, MOON_REACH, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
@@ -67,6 +67,10 @@ function wingAir(r) {
 // (it sits mostly outside the planet's atmosphere, where they would otherwise be dead).
 const MOON_AIR = 90;
 const RIM_LEAP = 7; // m/s: the push off the island's rim, toward the planet
+const ISLAND_DRAG = 0.4; // per second, in the island's air: a fall onto it levels off near 15 m/s
+const RETURN_RADIUS = 340; // m from the planet's centre (just past the island's far side)
+const RETURN_BRAKE = 2; // per second: outward speed lost beyond it
+const RETURN_PULL = 6; // m/s²: extra pull home beyond it
 const moonGF = newGroundFrame();
 function moonAir(p) {
   groundFrame(MOON, p, moonGF);
@@ -387,42 +391,40 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     }
     moonStep.subVectors(MOON.center, moonPrev);
     const nearMoon = s.ground === MOON || s.pos.distanceTo(MOON.center) < MOON_FRAME_RADIUS;
-    if (nearMoon !== !!s.inMoonFrame) s.vel.addScaledVector(moonStep, (nearMoon ? -1 : 1) / dt);
+    // (The island's air carries you along with it: coming near, you don't keep your speed relative
+    // to the planet, so it doesn't slide away from under you as you come in to land.)
     s.inMoonFrame = nearMoon;
     if (nearMoon) s.pos.add(moonStep);
     // Standing on the moon: turned with it as it turns.
     // In its landing zone too, so the island doesn't turn away under a bird in the air over it.
-    if (s.ground === MOON || s.onIsland) {
+    if (s.ground === MOON || s.overIsland) {
       moonSpin.copy(MOON.quat).multiply(moonPrevQ.invert());
       s.pos.sub(MOON.center).applyQuaternion(moonSpin).add(MOON.center);
       s.vel.applyQuaternion(moonSpin);
     }
 
     // Gravity: every body pulls, weaker with distance (inverse square).
-    // Over the island's planted top (its landing zone) its gravity takes over (see world.js).
+    // The island: over its planted top you can stand on it (its underside and cliffs only bounce
+    // you off), and low over it you turn with it. Its pull is in gravityAt (see world.js).
     {
       const o = islandOverTop(s.pos);
-      const wasIn = s.onIsland || s.ground === MOON;
-      const z = wasIn ? ZONE_STAY : ZONE_ENTER;
-      s.zoneCool = Math.max(0, (s.zoneCool || 0) - dt);
-      const inZone = !!o && s.zoneCool <= 0 && o.edge <= z.edge && o.h >= z.low && o.h <= z.high;
-      if (wasIn && !inZone && o && o.edge > z.edge && o.h < 15) {
-        // Off the rim: leap away, out and toward the planet, and fly home. The zone lets you go
-        // for a moment so the turning island doesn't catch you straight back.
+      s.onIsland = !!o && o.edge <= 1.02 && o.h >= -1.5;
+      s.overIsland = s.onIsland && o.h < 90; // the whole way in: it doesn't turn away under you
+      if (s.ground === MOON && o && o.edge > 1.0) {
+        // Stepping off the rim: a leap out and toward the planet, to fly home.
         const iu = islandUp(tmp.islandUp);
         const out = tmp.upAxis.copy(s.pos).sub(MOON.center).projectOnPlane(iu).normalize();
         s.vel.addScaledVector(iu, RIM_LEAP).addScaledVector(out, RIM_LEAP * 0.5);
         s.ground = null;
-        s.zoneCool = 2.5;
       }
-      s.onIsland = inZone;
     }
-    gravityAt(s.pos, g, s.onIsland);
+    gravityAt(s.pos, g);
     const gMag = g.length();
 
     // Local "up": the surface normal when standing, otherwise away from the net pull.
-    // (On the moon, which is far from round, "up" is the ground's real slope, not away from its centre.)
-    if (s.ground === MOON) moonNormal(s.pos, d);
+    // On the island: one "up" for the whole garden (straight out of the planted top), not the
+    // slope underfoot, so the bird stands and the view sits level as it walks over the bumps.
+    if (s.ground === MOON) islandUp(d);
     else if (s.ground) d.copy(s.pos).sub(s.ground.center).normalize();
     else if (gMag > 1e-4) d.copy(g).divideScalar(-gMag);
     else d.copy(s.up);
@@ -684,8 +686,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     if (liftOn) {
       // Flapping: strong enough to climb, easing off as the climb nears a bird's top climb rate.
       const lift = LIFT_THRUST * wing * THREE.MathUtils.clamp((MAX_CLIMB - vUp) / 4, 0, 1);
-      const liftDir = tmp.liftDir.copy(g).multiplyScalar(gMag > 1e-4 ? -1 / gMag : 0);
-      if (gMag <= 1e-4) liftDir.copy(up);
+      // Along the bird's own "up" (which turns smoothly), not straight against the raw pull: where
+      // the planet's and the island's pulls nearly cancel, that swings about and would fling it sideways.
+      const liftDir = tmp.liftDir.copy(up);
       // Beating out of a fast, steep dive: the wings push partly across the flight path, not
       // straight up, so the dive bends round into level flight along an arc instead of stopping
       // dead. Only at dive speeds: a slow fall (after a jump, between beats) flaps straight up.
@@ -704,6 +707,20 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     }
 
     s.vel.copy(vTan).addScaledVector(up, vUp).addScaledVector(g, dt * gMult).addScaledVector(thrust, dt);
+    if (!standing) {
+      // The island's thick air: a fall toward it levels off at a gentle speed (no slingshot past it).
+      if (moonA > 0) s.vel.multiplyScalar(Math.exp(-ISLAND_DRAG * moonA * dt));
+      // A soft edge to the world, past the island's far side: speed away from the planet bleeds
+      // off out there, and its pull brings you home. Nothing flies off for good.
+      const rOut = s.pos.length();
+      if (rOut > RETURN_RADIUS) {
+        rel.copy(s.pos).divideScalar(rOut);
+        const away = s.vel.dot(rel);
+        const k = Math.min(1, (rOut - RETURN_RADIUS) / 40);
+        if (away > 0) s.vel.addScaledVector(rel, -away * (1 - Math.exp(-RETURN_BRAKE * k * dt)));
+        s.vel.addScaledVector(rel, -RETURN_PULL * k * dt);
+      }
+    }
     if (s.limp) {
       // ...and any speed carrying you away from the planet bleeds off, so you can't drift away forever.
       rel.copy(s.pos).normalize();
