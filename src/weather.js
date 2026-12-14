@@ -7,7 +7,8 @@ import { PLANET_RADIUS, SEA } from './world.js';
 export const RAIN_CENTRE = new THREE.Vector3(0, 1, 0); // where the rain is now (unit direction; see rainCentreAt)
 export const RAIN_INNER = 0.3; // rad from its centre: full rain inside this (about 30 m of ground)
 export const RAIN_OUTER = 0.44; // rad: none beyond this
-export const RAIN_TOP = 140; // m above the sea: fading from about half this, gone by it
+export const RAIN_TOP = 100; // m above the sea: the cloud tops. Overcast fades from the cloud base (45 m) to here
+export const RAIN_BASE = 45; // m above the sea: the cloud base, where the drops start (none above it)
 
 export const WEATHER = { rain: 0, light: 1, mist: new THREE.Color() }; // mist: the haze colour there (linear), set by the sky
 

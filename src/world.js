@@ -73,7 +73,7 @@ export const JET_THRUST = 2.5; // m/s², WASD in the air: along the ground
 export const LIFT_THRUST = 19; // m/s², Space in the air (flapping): straight up against gravity, about twice surface gravity
 export const SPACE_TIME_LIMIT = 20; // seconds you can stay beyond the atmosphere before going limp
 export const SPACE_RESPAWN_TIME = 60; // seconds beyond the atmosphere before you're respawned
-export const CRASH_SPEED = 20; // m/s: hitting the planet's ground faster than this shatters you
+export const CRASH_SPEED = 30; // m/s: hitting the planet's ground faster than this shatters you
 
 /* ---------- Ground movement: speed builds the longer you hold a direction ---------- */
 export const START_SPEED = 4;

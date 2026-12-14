@@ -5,7 +5,8 @@
 import { useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { WEATHER } from './weather.js';
+import { WEATHER, RAIN_BASE } from './weather.js';
+import { PLANET_RADIUS, SEA } from './world.js';
 
 const DROPS = 18000;
 const BOX = 32; // m: the cube of rain round the camera
@@ -58,7 +59,10 @@ function makeMaterial() {
         rel += (uUp + uSide * 0.12) * aEnd * ${LENGTH.toFixed(2)}; // the streak's top end, a little slanted by the wind
         // Fewer drops in light rain; thinning out toward the cube's sides so it has no edge.
         float edge = 1.0 - smoothstep(${(BOX * 0.3).toFixed(1)}, ${(BOX * 0.5).toFixed(1)}, length(rel));
-        vAlpha = step(aSeed.y, uRain) * edge * (1.0 - 0.7 * aEnd);
+        // Rain falls from the cloud base: no drops above it (so none above the clouds or in space).
+        float alt = length(uCam + rel) - ${(PLANET_RADIUS + SEA).toFixed(1)};
+        float below = 1.0 - smoothstep(${(RAIN_BASE - 6).toFixed(1)}, ${RAIN_BASE.toFixed(1)}, alt);
+        vAlpha = step(aSeed.y, uRain) * edge * below * (1.0 - 0.7 * aEnd);
         gl_Position = projectionMatrix * viewMatrix * vec4(uCam + rel, 1.0);
       }`,
     fragmentShader: /* glsl */ `
