@@ -202,7 +202,42 @@ function pondGeometry() {
   return g;
 }
 
+// The pond rock's outline at the water line, as its radius (metres) at ROCK_BINS angles round its
+// centre, so the water can foam round it as it does at the shore. (The rock as Rocks draws it:
+// the boulder geometry, placed as islandPlants places T.pond.rock.)
+const ROCK_BINS = 64;
+function pondRockOutline() {
+  const pr = T.pond.rock;
+  const level = T.pond.waterAt(pr.x, pr.z);
+  const g = rock(rng(5), { angular: false, moss: false, base: new THREE.Color('#8a857c'), detailLevel: 3 }).clone();
+  g.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(pr.x, level + 0.02, pr.z), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 2.6, 0.1)), new THREE.Vector3(0.34, 0.34, 0.34)));
+  const P = g.attributes.position, idx = g.index;
+  const radii = new Array(ROCK_BINS).fill(0);
+  const a = new THREE.Vector3(), b = new THREE.Vector3();
+  const corner = (k) => (idx ? idx.getX(k) : k);
+  const count = idx ? idx.count : P.count;
+  for (let t = 0; t < count; t += 3) {
+    for (let e = 0; e < 3; e++) {
+      a.fromBufferAttribute(P, corner(t + e));
+      b.fromBufferAttribute(P, corner(t + ((e + 1) % 3)));
+      if ((a.y - level) * (b.y - level) > 0 || a.y === b.y) continue;
+      const f = (level - a.y) / (b.y - a.y);
+      const x = a.x + (b.x - a.x) * f - pr.x, z = a.z + (b.z - a.z) * f - pr.z;
+      const bin = Math.floor(((Math.atan2(z, x) / (Math.PI * 2) + 1) % 1) * ROCK_BINS) % ROCK_BINS;
+      radii[bin] = Math.max(radii[bin], Math.hypot(x, z) * ISLAND_SCALE);
+    }
+  }
+  // Fill any bin no edge landed in from its neighbours.
+  for (let pass = 0; pass < ROCK_BINS && radii.some((v) => v === 0); pass++)
+    for (let i = 0; i < ROCK_BINS; i++) if (radii[i] === 0) radii[i] = Math.max(radii[(i + ROCK_BINS - 1) % ROCK_BINS], radii[(i + 1) % ROCK_BINS]);
+  return { centre: new THREE.Vector2(pr.x * ISLAND_SCALE, pr.z * ISLAND_SCALE), radii };
+}
+const ROCK_OUTLINE = pondRockOutline();
+if (typeof window !== 'undefined') window.pondRockOutline = ROCK_OUTLINE; // (for tests)
+
 const pondUniforms = {
+  uRockC: { value: ROCK_OUTLINE.centre },
+  uRockR: { value: ROCK_OUTLINE.radii },
   uTime: { value: 0 },
   uSky: { value: new THREE.Color('#9cc3e0') },
   uUp: { value: new THREE.Vector3(-T.pond.gx, 1, -T.pond.gz).normalize() }, // the water's up (study frame)
@@ -218,6 +253,8 @@ varying vec3 vLocal;
       vDepth = aDepth;
       vLocal = position * ${ISLAND_SCALE.toFixed(4)}; // metres`);
     shader.fragmentShader = `uniform float uTime;
+uniform vec2 uRockC;
+uniform float uRockR[${ROCK_BINS}];
 uniform vec3 uSky;
 uniform vec3 uUp;
 uniform mat3 normalMatrix;
@@ -246,10 +283,17 @@ float pRipple( vec3 p ) {
           diffuseColor.rgb = mix( diffuseColor.rgb, deep, smoothstep( 2.0, 9.0, wPath ) * 0.6 );
           diffuseColor.a = mix( 0.22, 0.95, smoothstep( 0.0, 3.5, wPath ) );
           if ( wCosV > 0.0 ) diffuseColor.a = max( diffuseColor.a, 1.0 - smoothstep( 0.06, 0.32, wCosV ) );
-          // Foam lapping at the shore.
-          float surf = sin( wDepth * 22.0 - uTime * 1.6 + cnpNoise( vLocal * 0.8 ) * 6.0 ) * 0.5 + 0.5;
-          float foam = ( 1.0 - smoothstep( 0.02, 0.45, wDepth ) ) * smoothstep( 0.5, 0.85, surf * cnpNoise( vLocal * 2.5 + uTime * 0.2 ) * 1.7 );
-          foam = max( foam, 1.0 - smoothstep( 0.0, 0.08, wDepth ) );
+          // Foam lapping at the shore, and round the rock standing in the pond (its distance out from
+          // the rock's water line counts as shallows).
+          vec2 rd = vLocal.xz - uRockC;
+          float rBin = ( atan( rd.y, rd.x ) / 6.28318 + 1.0 ) * ${ROCK_BINS.toFixed(1)};
+          int rI = int( mod( floor( rBin ), ${ROCK_BINS.toFixed(1)} ) );
+          int rJ = int( mod( float( rI + 1 ), ${ROCK_BINS.toFixed(1)} ) );
+          float rockOut = length( rd ) - mix( uRockR[rI], uRockR[rJ], fract( rBin ) );
+          float fDepth = min( wDepth, max( rockOut, 0.0 ) * 0.5 );
+          float surf = sin( fDepth * 22.0 - uTime * 1.6 + cnpNoise( vLocal * 0.8 ) * 6.0 ) * 0.5 + 0.5;
+          float foam = ( 1.0 - smoothstep( 0.02, 0.45, fDepth ) ) * smoothstep( 0.5, 0.85, surf * cnpNoise( vLocal * 2.5 + uTime * 0.2 ) * 1.7 );
+          foam = max( foam, 1.0 - smoothstep( 0.0, 0.08, fDepth ) );
           diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.93, 0.96, 0.96 ), foam * 0.75 );
           diffuseColor.a = max( diffuseColor.a, foam * 0.9 );
         }`)

@@ -149,12 +149,12 @@ export function emitSplash(at, up, speed) {
 const wake = { collar: 0, trail: 0 };
 // onMoon: on the island's pond, where the froth must ride along with the moon (vel is then relative to it).
 export function emitWake(at, up, vel, dt, onMoon = false) {
-  wake.collar += dt * 7;
+  wake.collar += dt * 14; // (also while still: a froth ring round the floating bird)
   for (; wake.collar >= 1; wake.collar--) {
-    const p = spawnFroth(at, up, 0.25, 0.4, 1.6, 0.3);
+    const p = spawnFroth(at, up, 0.25, 0.55, 1.6, 0.7);
     p.onMoon = onMoon;
     randomUnit(tmpA).projectOnPlane(up).normalize();
-    p.pos.copy(at).addScaledVector(tmpA, rand(0.25, 0.45)).addScaledVector(up, 0.05); // round the body, not under it
+    p.pos.copy(at).addScaledVector(tmpA, rand(0.3, 0.45)).addScaledVector(up, 0.05); // round the body, not under it
     p.vel.copy(tmpA).multiplyScalar(rand(0.05, 0.2));
   }
   const speed = tmpB.copy(vel).projectOnPlane(up).length();
@@ -349,14 +349,14 @@ export default function Feathers() {
                      mix(mix(fHash(i + vec3(0, 0, 1)), fHash(i + vec3(1, 0, 1)), f.x), mix(fHash(i + vec3(0, 1, 1)), fHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
         }
         void main() {
-          // Like the foam line at the shore (Planet.jsx): a soft, pale, translucent wash, faintly
-          // broken by the same drifting noise (fixed to the water, so overlapping wisps run together
-          // into one smooth streak that thins and trails off as they fade).
+          // Like the foam line at the shore (Planet.jsx): solid white with a crisp, ragged edge (the
+          // same drifting noise, fixed to the water, so overlapping wisps run together into one
+          // streak). As a wisp fades its solid core shrinks, so the trail thins and trails off
+          // instead of turning to haze.
           float r = length(vUv - 0.5) * 2.0;
-          float soft = 1.0 - smoothstep(0.0, 1.0, r);
-          soft *= soft * soft; // no visible rim on any one wisp
           float n = fNoise(vQ * 2.5 + uTime * 0.2) * 0.6 + fNoise(vQ * 0.8 - uTime * 0.1) * 0.4;
-          float a = min(0.85, soft * vAlpha * (0.6 + 1.6 * n));
+          float v = (1.0 - r) * clamp(vAlpha * 3.5, 0.0, 1.0) + (n - 0.5) * 0.6;
+          float a = smoothstep(0.42, 0.5, v) * 0.9;
           if (a < 0.01) discard;
           vec3 col = mix(vec3(0.1, 0.12, 0.15), vec3(0.93, 0.96, 0.96), vLight);
           gl_FragColor = vec4(pow(col, vec3(2.2)), a);
