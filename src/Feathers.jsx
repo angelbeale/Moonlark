@@ -163,10 +163,10 @@ export function emitWake(at, up, vel, dt, onMoon = false) {
   for (; wake.trail >= 1; wake.trail--) {
     const back = tmpB.copy(vel).projectOnPlane(up).normalize().negate();
     const side = tmpC.copy(back).cross(up);
-    const p = spawnFroth(at, up, 0, 0.42, 1.1, 0.5); // short-lived: a few metres of trail
+    const p = spawnFroth(at, up, 0, 0.3, 0.6, 0.32); // short-lived and faint: a metre or two of trail
     p.onMoon = onMoon;
-    p.pos.copy(at).addScaledVector(back, rand(0.2, 0.45)).addScaledVector(side, rand(-0.25, 0.25)).addScaledVector(up, 0.05);
-    p.vel.copy(side).multiplyScalar(rand(-0.3, 0.3)); // spreading out a little behind
+    p.pos.copy(at).addScaledVector(back, rand(0.2, 0.45)).addScaledVector(side, rand(-0.06, 0.06)).addScaledVector(up, 0.05); // a narrow, straight stream
+    p.vel.copy(side).multiplyScalar(rand(-0.06, 0.06)); // hardly spreading
   }
 }
 
