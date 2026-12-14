@@ -12,7 +12,7 @@ import {
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
-import { T, ISLAND_SCALE, POND_WATER_Y } from './island.js';
+import { T, ISLAND_SCALE, POND_WATER_Y, topPoint } from './island.js';
 
 const V = () => new THREE.Vector3();
 
@@ -150,6 +150,31 @@ function spawnState() {
   };
 }
 
+/** For reviewing the moon (the M key): a fresh start on the island's path, just short of the
+ * pond and facing it. */
+function moonSpawnState() {
+  const s = spawnState();
+  const P = T.pond;
+  // Round the pond, a little out from its bank, where the path is: the angle on the most path.
+  let best = -1, bx = P.x, bz = P.z;
+  for (let i = 0; i < 72; i++) {
+    const a = (i / 72) * Math.PI * 2, c = Math.cos(a), sn = Math.sin(a);
+    const d = 1.6 * P.shore(c, sn), x = P.x + c * d, z = P.z + sn * d;
+    const on = T.path(x, z);
+    if (on > best) { best = on; bx = x; bz = z; }
+  }
+  const p = islandToWorld(topPoint(bx, bz), new THREE.Vector3(), true);
+  const gf = groundFrame(MOON, p, newGroundFrame());
+  s.pos.copy(gf.origin).addScaledVector(gf.dir, gf.ground);
+  s.up.copy(gf.dir);
+  const toPond = islandToWorld(new THREE.Vector3(P.x * ISLAND_SCALE, POND_WATER_Y, P.z * ISLAND_SCALE), new THREE.Vector3(), true).sub(s.pos);
+  s.fwd.copy(tangentize(toPond, gf.dir));
+  s.face.copy(s.fwd);
+  s.ground = MOON;
+  s.onIsland = true;
+  return s;
+}
+
 /** Altitude above the nearest body's surface, and which body that is. */
 const nearGF = newGroundFrame();
 function nearestSurface(p) {
@@ -211,7 +236,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     s.moonTest = true;
   }
   if (q?.has('debug')) {
-    window.playerState = st.current;
+    Object.defineProperty(window, 'playerState', { get: () => st.current, configurable: true }); // follows respawns
     window.moonAlt = () => { const gf = groundFrame(MOON, st.current.pos, newGroundFrame()); return +(gf.r - gf.ground).toFixed(2); };
     window.zoneInfo = () => islandOverTop(st.current.pos);
     window.islandUpNow = () => islandUp(new THREE.Vector3());
@@ -249,6 +274,11 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
           setPaused(false);
           capture(); // browsers may insist on a click for this; until then the mouse is free
         } else setPaused(true);
+        return;
+      }
+      // M: start again on the moon, by the pond (for looking the island over).
+      if (e.code === 'KeyM' && !paused.current && !e.repeat) {
+        st.current = moonSpawnState();
         return;
       }
       keys.current[e.code] = true;
@@ -474,7 +504,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       const iu = islandUp(tmp.islandUp);
       const into = -g.dot(iu);
       if (into > 1e-3) {
-        const k = THREE.MathUtils.smoothstep(s.islandH, GARDEN_GRAVITY_TOP, GARDEN_GRAVITY_TOP - 4);
+        const k = 1 - THREE.MathUtils.smoothstep(s.islandH, GARDEN_GRAVITY_TOP - 4, GARDEN_GRAVITY_TOP); // (smoothstep needs min < max)
         g.multiplyScalar(1 + (GARDEN_GRAVITY / g.length() - 1) * k);
       }
     }
@@ -801,7 +831,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       const flare = h < FLARE_HEIGHT;
       s.landing = flare ? 'flare' : 'dive';
       const f = flare ? h / FLARE_HEIGHT : 1; // 1 at the top of the flare … 0 at the ground
-      const kk = 1 - Math.exp(-(flare ? 8 : 3) * dt);
+      const kk = 1 - Math.exp(-(flare ? 14 : 3) * dt);
       // Down: a steady dive, easing off through the flare to a soft touchdown.
       const down = -s.vel.dot(iu);
       const downGoal = TOUCH_SPEED + (LAND_DIVE_SPEED - TOUCH_SPEED) * f;

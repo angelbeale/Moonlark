@@ -159,13 +159,16 @@ function Rocks({ rocks }) {
 // The pond's water: a sheet at the water line (tilted with the slope it lies in), dark with depth (its bed is a deep bowl), a
 // little lighter where it shoals at the shore. The ground hides whatever of it lies under the bank.
 function pondGeometry() {
-  const { x, z, r } = T.pond;
-  const RINGS = 20, SEGS = 72, R = r * 1.25;
+  const { x, z } = T.pond;
+  // Rings follow the ragged shoreline out to just past it (EDGE of the way), well inside the bank
+  // that stays level with the water, so the sheet's edge never shows above the ground.
+  const RINGS = 20, SEGS = 96, EDGE = 1.1;
   const pos = [], col = [], idx = [];
-  const shallow = new THREE.Color(0.11, 0.14, 0.1), deep = new THREE.Color(0.02, 0.05, 0.055), c = new THREE.Color();
+  const shallow = new THREE.Color(0.2, 0.27, 0.22), deep = new THREE.Color(0.06, 0.13, 0.15), c = new THREE.Color();
   for (let i = 0; i <= RINGS; i++) {
     for (let j = 0; j < SEGS; j++) {
-      const a = (j / SEGS) * Math.PI * 2, d = (R * i) / RINGS;
+      const a = (j / SEGS) * Math.PI * 2;
+      const d = (EDGE * T.pond.shore(Math.cos(a), Math.sin(a)) * i) / RINGS;
       const px = x + Math.cos(a) * d, pz = z + Math.sin(a) * d;
       const wy = T.pond.waterAt(px, pz);
       pos.push(px, wy, pz);
@@ -194,7 +197,9 @@ function Pond() {
   const geometry = useMemo(pondGeometry, []);
   return (
     <mesh geometry={geometry}>
-      <meshStandardMaterial vertexColors roughness={0.12} metalness={0} />
+      {/* No environment map, so a glossy dark sheet reads as black: a little sky-blue glow stands
+          in for the sky it would reflect. */}
+      <meshStandardMaterial vertexColors roughness={0.3} metalness={0} emissive="#22363c" emissiveIntensity={0.6} />
     </mesh>
   );
 }

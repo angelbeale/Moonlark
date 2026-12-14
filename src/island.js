@@ -66,15 +66,19 @@ function makeTerrain(seed = 7) {
     return h - 0.1 * path(x, z);
   };
   // The pond: deep and steep-sided, with a ragged shore, near the middle of the island where the
-  // path ends: the path runs down into it. It lies along the lie of the land: its water is a plane
-  // tilted with the ground round it, so it sits into the hillside with no step. `pondD` is a plan point's distance from the pond's centre as a fraction of
-  // its (lumpy) shoreline: < 1 is in the pond.
+  // path ends: the path runs down into it. Its water is a plane tilted part of the way with the
+  // ground round it (POND_TILT of the hillside's slope), set in a bank that stays on that plane
+  // out to RIM_FLAT before the ground eases back to the hillside by RIM_OUT. `pondD` is a plan
+  // point's distance from the pond's centre as a fraction of its (lumpy) shoreline: < 1 is in the pond.
   const POND_X = 1.8, POND_Z = pathZ(POND_X), POND_R = 1.7, POND_DEPTH = 1.15;
+  const POND_TILT = 0.5, RIM_FLAT = 1.3, RIM_OUT = 1.95;
+  /** The shoreline's distance from the pond's centre along plan direction (c, s). */
+  const pondShore = (c, s) =>
+    POND_R * (1 + 0.2 * n2(c * 1.3 + 20, s * 1.3 - 20) + 0.09 * n2(c * 3 + 30, s * 3 - 30) + 0.035 * n2(c * 7 - 40, s * 7 + 40));
   const pondD = (x, z) => {
     const dx = x - POND_X, dz = z - POND_Z, d = Math.hypot(dx, dz);
     if (d > 3 * POND_R) return d / POND_R;
-    const c = dx / (d || 1), s = dz / (d || 1);
-    return d / (POND_R * (1 + 0.2 * n2(c * 1.3 + 20, s * 1.3 - 20) + 0.09 * n2(c * 3 + 30, s * 3 - 30) + 0.035 * n2(c * 7 - 40, s * 7 + 40)));
+    return d / pondShore(dx / (d || 1), dz / (d || 1));
   };
   // The plane of the ground round the pond: a least-squares fit over rings about its shore (the
   // rings are symmetric, so the fit comes apart into a mean and two slopes).
@@ -84,15 +88,15 @@ function makeTerrain(seed = 7) {
     const y = ground(POND_X + dx, POND_Z + dz);
     sy += y; sxy += dx * y; szy += dz * y; sxx += dx * dx; szz += dz * dz; sn++;
   }
-  const POND_LEVEL = sy / sn, POND_GX = sxy / sxx, POND_GZ = szy / szz;
+  const POND_LEVEL = sy / sn, POND_GX = POND_TILT * sxy / sxx, POND_GZ = POND_TILT * szy / szz;
   const pondPlane = (x, z) => POND_LEVEL + POND_GX * (x - POND_X) + POND_GZ * (z - POND_Z);
   // water: the surface, a little below the bank; gx, gz: its tilt (rise per unit along x and z).
-  const pond = { x: POND_X, z: POND_Z, r: POND_R, depth: POND_DEPTH, level: POND_LEVEL, gx: POND_GX, gz: POND_GZ, water: POND_LEVEL - 0.06, waterAt: (x, z) => pondPlane(x, z) - 0.06 };
+  const pond = { x: POND_X, z: POND_Z, r: POND_R, depth: POND_DEPTH, level: POND_LEVEL, gx: POND_GX, gz: POND_GZ, water: POND_LEVEL - 0.06, waterAt: (x, z) => pondPlane(x, z) - 0.06, shore: pondShore };
   const height = (x, z) => {
     const h = ground(x, z);
     const d = pondD(x, z);
-    if (d > 1.7) return h;
-    const level = h + (pondPlane(x, z) - h) * smooth(1.7, 1.08, d);
+    if (d > RIM_OUT) return h;
+    const level = h + (pondPlane(x, z) - h) * smooth(RIM_OUT, RIM_FLAT, d);
     return level - POND_DEPTH * smooth(1.0, 0.55, d);
   };
   const normal = (x, z) => {
