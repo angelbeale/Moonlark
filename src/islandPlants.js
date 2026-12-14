@@ -27,8 +27,11 @@ export const PLANT_SIZE = 0.6;
 const K = PLANT_SIZE, MORE = 1 / (K * K);
 // The trees (grove and savanna) are drawn larger than the rest of the planting.
 const TREE = 1.6;
+// The trees' leaves are smaller than the study's, and more of them, so the crowns keep their
+// fullness (LEAF_SIZE² × count stays about the same).
+const LEAF_SIZE = 0.7;
 // ...and so are the shrubs, a little (their leaf cards too: see IslandPlants.jsx).
-export const SHRUB = 1.25;
+export const SHRUB = 1.25 * 1.3;
 // Clear of the pond by at least `margin` (study units) out from its shore.
 const dry = (x, z, margin) => (T.pondD(x, z) - 1) * T.pond.r > margin;
 
@@ -195,7 +198,12 @@ export function buildTrees(trees) {
   for (const t of trees) {
     const r = rng(t.seed);
     const preset = PRESETS[t.kind];
-    const g = growTree(varyPreset(preset, r), r);
+    const o = varyPreset(preset, r);
+    if (t.kind !== 'twig') {
+      o.leaves.size *= LEAF_SIZE;
+      o.leaves.count = Math.round(o.leaves.count / (LEAF_SIZE * LEAF_SIZE));
+    }
+    const g = growTree(o, r);
     m.compose(t.p, q.setFromAxisAngle(Y, t.rot), s.setScalar(t.scale));
     wood.push(g.wood.applyMatrix4(m));
     (leaves[preset.texture] ??= []).push(g.leaves.applyMatrix4(m));
