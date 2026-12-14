@@ -166,7 +166,7 @@ export default function Bench() {
         const d = randomUnit(r);
         const s = d.dot(SUN_DIR);
         if (s < 0.25 || s > 0.4 || PLANET.height(d) < 1) continue;
-        const ground = d.clone().multiplyScalar(PLANET.radius + PLANET.height(d) + 3);
+        const ground = d.clone().multiplyScalar(PLANET.radius + PLANET.height(d) + 25); // above the treetops
         return { pos: ground, look: ground.clone().addScaledVector(SUN_DIR, 100), up: d };
       }
     }

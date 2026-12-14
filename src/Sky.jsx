@@ -15,7 +15,7 @@ const STAR_RADIUS = 2500;
 // sunlight (the directional light below) is exactly as before.
 const SUN_DRAW_DISTANCE = 1800; // inside the sky dome
 const SUN_RADIUS_DEG = 3.6; // the disc's angular radius
-const SUN_HALO = 10; // the drawn square spans this many disc radii (room for the halo)
+const SUN_HALO = 16; // the drawn square spans this many disc radii (room for the halo)
 const tmpLook = new THREE.Vector3();
 function makeSunMaterial() {
   return new THREE.ShaderMaterial({
@@ -37,10 +37,19 @@ function makeSunMaterial() {
         float halo = (0.22 * exp(-(r - 1.0) * 1.6) + 0.06 * exp(-(r - 1.0) * 0.45)) * step(1.0, r) * uAir;
         // Glare, stronger the more directly you look at it (uLook): a hot core for the bloom to
         // flare, a wider bright halo, and faint streaks fixed to the screen, as a lens sees it.
+        // Glare, as a camera sees the sun (stronger the more directly you look: uLook): the disc
+        // blown out to white and swollen a little, a crown of many fine short spikes round it, a
+        // broad soft blue-white glow washing out the sky near it, and two long faint streaks.
         float a = atan(vUv.y, vUv.x);
-        float rays = (pow(abs(cos(a * 3.0)), 60.0) + 0.6 * pow(abs(cos(a * 3.0 + 0.52)), 90.0)) * exp(-(r - 1.0) * 0.32) * step(1.0, r);
-        float glare = uLook * (0.55 * exp(-(r - 1.0) * 0.9) * step(1.0, r) + 0.35 * rays);
-        vec3 col = uTint * (disc * limb * (1.6 + 2.2 * uLook) + halo * (1.0 + 1.5 * uLook) + glare);
+        float out1 = max(r - 1.0, 0.0);
+        float spikes = 0.5 + 0.5 * sin(a * 23.0 + 1.3) * sin(a * 37.0 + 0.4) * sin(a * 11.0 + 2.1);
+        spikes = pow(spikes, 5.0) * exp(-out1 * 1.1) * step(0.9, r);
+        float wash = 0.32 * exp(-out1 * 0.33) + 0.5 * exp(-out1 * 2.2);
+        float streaks = (pow(max(cos(a - 2.75), 0.0), 500.0) + 0.7 * pow(max(cos(a - 3.55), 0.0), 700.0)) * exp(-out1 * 0.12) * 0.16; // one way only
+        float swell = 1.0 - smoothstep(1.0, 1.35, r); // the blown-out core looks bigger than the disc
+        vec3 glow = mix(vec3(1.0), vec3(0.8, 0.9, 1.0), smoothstep(1.0, 5.0, r)); // white core, bluish wash
+        vec3 col = uTint * (disc * limb * (1.6 + 2.2 * uLook) + halo)
+                 + glow * uLook * (swell * 1.5 + spikes * 0.9 + wash + streaks);
         float fade = 1.0 - smoothstep(0.75, 1.0, length(vUv)); // no square edge
         gl_FragColor = vec4(col * fade, 1.0);
       }`,

@@ -55,6 +55,13 @@ function growVegetation(seed) {
   const plant = (kind, x, z, scale) =>
     trees.push({ kind, p: ground(x, z), scale: scale * K, rot: rand() * Math.PI * 2, seed: Math.floor(rand() * 1e9) });
 
+  // The path keeps a clear walkway down its middle: shrubs may lean in over its edges, but nothing
+  // reaches within WALK of its centre line (all the way to where it runs into the pond).
+  const WALK = 0.5;
+  // (A leafy volume's cards stick out past its radius r by up to about half a card: LEAF_REACH.)
+  const LEAF_REACH = 0.25 * SHRUB;
+  const onWalk = (x, z, r) => T.smooth(3.4, 0.5, x) > 0.1 && Math.abs(z - T.pathZ(x)) - (r > 0 ? r + LEAF_REACH : 0) < WALK;
+
   // A shrub: a mound of leafy volumes; some carry yellow flowers.
   function shrub(x, z, s, palette) {
     const n = 7 + Math.floor(rand() * 10);
@@ -62,14 +69,15 @@ function growVegetation(seed) {
       const a = rand() * Math.PI * 2, d = Math.sqrt(rand()) * s;
       const px = x + Math.cos(a) * d, pz = z + Math.sin(a) * d;
       const r = s * (0.3 + rand() * 0.3);
-      if (!dry(px, pz, r)) continue; // not out over the water
+      if (!dry(px, pz, r) || onWalk(px, pz, r)) continue; // not out over the water, nor across the path
       foliage.push({ p: v3(px, T.height(px, pz) + r * 0.55, pz), r, color: pick(rand, palette) });
     }
     if (rand() < 0.15) {
       const y = T.height(x, z);
       for (let i = 0; i < 10; i++) {
         const a = rand() * Math.PI * 2, d = Math.sqrt(rand()) * s * 1.1;
-        flowers.push({ p: v3(x + Math.cos(a) * d, y + s * (0.6 + rand() * 0.5), z + Math.sin(a) * d), size: (0.22 + rand() * 0.12) * K, color: pick(rand, FLOWER) });
+        const fx = x + Math.cos(a) * d, fz = z + Math.sin(a) * d, fy = y + s * (0.6 + rand() * 0.5), fs = (0.22 + rand() * 0.12) * K, fc = pick(rand, FLOWER);
+        if (!onWalk(fx, fz, 0)) flowers.push({ p: v3(fx, fy, fz), size: fs, color: fc });
       }
     }
   }
