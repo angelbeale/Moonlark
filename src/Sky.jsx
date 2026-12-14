@@ -74,6 +74,9 @@ const SUN_NOON = new THREE.Color('#fff4e2');
 const SUN_GOLDEN = new THREE.Color('#ff9548');
 const WHITE = new THREE.Color('#ffffff');
 const OVERCAST = new THREE.Color('#8b9298'); // rain cloud grey (the north pole: weather.js)
+// The rain's mist: a darker grey, near the tone of the rained-on land, so it thickens the air
+// without bleaching trees and hills white.
+const RAIN_MIST = new THREE.Color('#5c6469');
 const MOON_SKY_LIGHT = new THREE.Color('#8ea4d6'); // ambient under a bright moon
 const GROUND_BOUNCE = new THREE.Color('#8a9478');
 const UNDERWATER = new THREE.Color('#0f4a6b');
@@ -327,12 +330,15 @@ export default function Sky() {
     // The north pole's rain: overcast, grey and thick with haze.
     const rain = (WEATHER.rain = rainAt(camera.position));
     WEATHER.light = 0.25 + 0.75 * day;
-    if (rain > 0) haze.lerp(tmp.c.copy(OVERCAST).multiplyScalar(0.2 + 0.8 * day), rain * 0.85);
-    skyMaterial.uniforms.uOvercast.value = rain * 0.9;
-    skyMaterial.uniforms.uGrey.value.copy(OVERCAST).multiplyScalar(0.15 + 0.75 * day);
+    if (rain > 0) haze.lerp(tmp.c.copy(RAIN_MIST).multiplyScalar(0.2 + 0.8 * day), rain * 0.9);
+    // The sky and clouds go the mist's own colour, so far trees and hills fade into it (the sky
+    // shader works in display colours, the haze in linear light: convert).
+    WEATHER.mist.copy(haze);
+    skyMaterial.uniforms.uOvercast.value = rain * 0.95;
+    skyMaterial.uniforms.uGrey.value.copy(haze).convertLinearToSRGB();
     starOpacity.value *= 1 - rain;
     fog.color.copy(haze);
-    fog.density = 0.0085 * density * (1 + 2.5 * rain);
+    fog.density = 0.0085 * density * (1 + 4 * rain);
     // Under the sea surface (and above the seabed): murky blue water.
     const camR = camera.position.length();
     if (camR < PLANET_RADIUS + SEA && camR > PLANET_RADIUS + PLANET.height(up) - 0.5) {

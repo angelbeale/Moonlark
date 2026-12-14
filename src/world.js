@@ -181,16 +181,35 @@ float shoreCliff( vec3 d ) {
 }
 float shoreShape( float h, vec3 d ) {
   float c = shoreCliff( d );
-  float rise = CLIFF_RISE + 1.3 * sin( d.x * 37.0 + d.z * 23.0 ) * sin( d.y * 31.0 - d.x * 19.0 );
-  return h + c * ( h > 0.0 ? rise * smoothstep( 0.0, CLIFF_STEEP, h ) : -CLIFF_DROP * smoothstep( 0.0, CLIFF_STEEP, -h ) );
+  if ( c <= 0.0 ) return h;
+  float v = 0.5 + 0.5 * sin( d.x * 11.0 + d.y * 7.0 + 1.3 ) * sin( d.z * 9.0 - d.x * 5.0 + 0.4 );
+  float w = 0.5 + 0.5 * sin( d.y * 19.0 + d.z * 13.0 + 2.1 ) * sin( d.x * 17.0 - d.z * 7.0 + 0.9 );
+  float rise = 2.6 + 2.2 * w + 1.0 * sin( d.x * 37.0 + d.z * 23.0 ) * sin( d.y * 31.0 - d.x * 19.0 );
+  float steep = 1.0 + 2.2 * v;
+  if ( h <= 0.0 ) return h - c * 2.5 * smoothstep( 0.0, 0.6 + 0.9 * v, -h );
+  float slope1 = smoothstep( 0.0, steep, h );
+  float tiered = 0.55 * smoothstep( 0.0, 0.4 * steep, h ) + 0.45 * smoothstep( 0.6 * steep, 1.3 * steep, h );
+  float ledge = smoothstep( 0.35, 0.75, 0.5 + 0.5 * sin( d.x * 23.0 - d.y * 17.0 + 0.7 ) * sin( d.z * 21.0 + d.y * 5.0 ) );
+  return h + c * rise * mix( slope1, tiered, ledge );
 }
-`.replace(/CLIFF_RISE/g, '4.2').replace(/CLIFF_DROP/g, '2.5').replace(/CLIFF_STEEP/g, '0.5');
-/** Cliff shores: the land jumps up ~4 m right at the water and the seabed drops away below. */
+`;
+/**
+ * Cliff shores: the land climbs 1.5–6 m from the water and the seabed drops away below. Along the
+ * coast the height, how sharply it climbs and whether it climbs in one slope or two (with a ledge
+ * between) all wander, so it reads as worn rock rather than one even wall. Same as SHORE_GLSL.
+ */
 function shoreShape(h, d) {
   const c = shoreType(d).cliff;
   if (c <= 0) return h;
-  const rise = 4.2 + 1.3 * Math.sin(d.x * 37 + d.z * 23) * Math.sin(d.y * 31 - d.x * 19); // an uneven top
-  return h + c * (h > 0 ? rise * step01(h, 0, 0.5) : -2.5 * step01(-h, 0, 0.5));
+  const v = 0.5 + 0.5 * Math.sin(d.x * 11 + d.y * 7 + 1.3) * Math.sin(d.z * 9 - d.x * 5 + 0.4); // gentle … sharp
+  const w = 0.5 + 0.5 * Math.sin(d.y * 19 + d.z * 13 + 2.1) * Math.sin(d.x * 17 - d.z * 7 + 0.9); // low … high
+  const rise = 2.6 + 2.2 * w + 1.0 * Math.sin(d.x * 37 + d.z * 23) * Math.sin(d.y * 31 - d.x * 19); // an uneven top
+  const steep = 1.0 + 2.2 * v; // how much of the land's own rise the climb is spread over
+  if (h <= 0) return h - c * 2.5 * step01(-h, 0, 0.6 + 0.9 * v);
+  const slope1 = step01(h, 0, steep);
+  const tiered = 0.55 * step01(h, 0, 0.4 * steep) + 0.45 * step01(h, 0.6 * steep, 1.3 * steep); // a ledge partway up
+  const ledge = step01(0.5 + 0.5 * Math.sin(d.x * 23 - d.y * 17 + 0.7) * Math.sin(d.z * 21 + d.y * 5), 0.35, 0.75);
+  return h + c * rise * (slope1 + (tiered - slope1) * ledge);
 }
 const planetHeight = (d) => shoreShape(PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVES, d), d) + (CRATERS.length ? craterHeight(d) : 0);
 

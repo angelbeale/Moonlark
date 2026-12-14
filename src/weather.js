@@ -9,7 +9,7 @@ export const RAIN_INNER = 0.3; // rad from the pole: full rain inside this (abou
 export const RAIN_OUTER = 0.44; // rad: none beyond this
 export const RAIN_TOP = 140; // m above the sea: fading from about half this, gone by it
 
-export const WEATHER = { rain: 0 };
+export const WEATHER = { rain: 0, light: 1, mist: new THREE.Color() }; // mist: the haze colour there (linear), set by the sky
 
 /** How far the camera at `pos` is into the rain (0 … 1). */
 export function rainAt(pos) {

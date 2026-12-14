@@ -22,7 +22,6 @@ const C = {
   seabed: new THREE.Color('#2c2b2a'),
   wetSand: new THREE.Color('#3a3835'),
   sand: new THREE.Color('#827e77'),
-  sandBlack: new THREE.Color('#4a4743'),
   grass: new THREE.Color('#5f8743'),
   grassDry: new THREE.Color('#9b9a64'),
   forest: new THREE.Color('#3e6235'),
@@ -56,10 +55,10 @@ function planetColor(out, h, slope, d) {
   out.lerp(C.desert.clone().lerp(C.desertDark, n2), z.arid * 0.9);
   out.lerp(C.path, z.path * 0.9);
   // Beaches and the seabed.
-  // Grey sand drifting into black in patches (no sand on vegetated shores).
+  // Grey sand (no sand on vegetated shores).
   // Sandy ground near the sea (desert running down to the water too) turns to it.
   const shoreSand = Math.max(1 - sm(SEA + 0.6, SEA + 1.6, h), z.arid * (1 - sm(SEA + 1.5, SEA + 3.5, h)));
-  out.lerp(C.sand.clone().lerp(C.sandBlack, sm(0.35, 0.7, n2)), shoreSand * (1 - 0.85 * z.veg));
+  out.lerp(C.sand.clone().multiplyScalar(0.9 + 0.2 * n2), shoreSand * (1 - 0.85 * z.veg)); // grey sand, a little patchy (no black)
   out.lerp(C.wetSand, 1 - sm(SEA - 0.2, SEA + 0.35, h));
   out.multiplyScalar(1 - 0.22 * (1 - sm(SEA - 0.05, SEA + 0.25, h)) * sm(SEA - 0.6, SEA - 0.05, h)); // damp band at the waterline
   out.lerp(C.seabed, 1 - sm(SEA - 2.5, SEA - 0.3, h));
@@ -67,7 +66,7 @@ function planetColor(out, h, slope, d) {
   const rock = sm(0.12, 0.28, slope) * sm(SEA + 0.2, SEA + 1.2, h);
   out.lerp(C.rock.clone().lerp(C.rockDark, n2), rock);
   // Cliff shores: grey rock from below the water up to the cliff top, in rough bands.
-  const cliff = shoreType(d).cliff * sm(-2.5, -0.5, h) * (1 - sm(3.0, 4.2, h));
+  const cliff = shoreType(d).cliff * sm(-2.5, -0.5, h) * Math.max(sm(0.1, 0.3, slope), 1 - sm(0.8, 2.0, h)); // on the steep faces, grass on ledges and tops
   out.lerp(C.rock.clone().lerp(C.rockDark, 0.3 + 0.5 * n2 + 0.2 * Math.sin(h * 5.3 + n * 4)), cliff);
   // High ground: weathered rock and scree showing through thin grass.
   out.lerp(C.rock.clone().lerp(C.grassDry, 0.35 + 0.3 * n), sm(8, 10.5, h + n * 1.5) * 0.75);
