@@ -6,7 +6,7 @@
 import { useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { BODIES, PLANET, SEA, SUN_DIR, ATMOSPHERE_RADIUS, gravityAt, groundFrame, newGroundFrame } from './world.js';
+import { BODIES, PLANET, MOON, SEA, SUN_DIR, ATMOSPHERE_RADIUS, gravityAt, groundFrame, newGroundFrame } from './world.js';
 
 const MAX_FEATHERS = 700;
 const MAX_DUST = 90;
@@ -30,7 +30,7 @@ for (let i = 0; i < MAX_FEATHERS; i++) {
 const splash = [];
 let nextSplash = 0;
 for (let i = 0; i < MAX_SPLASH; i++) {
-  splash.push({ seed: Math.random() * 100, alive: false, froth: false, strength: 1, age: 0, life: 0, size: 1, grow: 0, pos: new THREE.Vector3(), vel: new THREE.Vector3(), up: new THREE.Vector3() });
+  splash.push({ seed: Math.random() * 100, alive: false, froth: false, strength: 1, onMoon: false, age: 0, life: 0, size: 1, grow: 0, pos: new THREE.Vector3(), vel: new THREE.Vector3(), up: new THREE.Vector3() });
 }
 for (let i = 0; i < MAX_DUST; i++) {
   dust.push({ seed: Math.random() * 100, alive: false, age: 0, life: 0, size: 1, grow: 1, pos: new THREE.Vector3(), vel: new THREE.Vector3() });
@@ -105,6 +105,7 @@ function spawnSplash(at, up, froth) {
   nextSplash = (nextSplash + 1) % MAX_SPLASH;
   p.alive = true;
   p.froth = froth;
+  p.onMoon = false;
   p.age = 0;
   p.pos.copy(at);
   p.up.copy(up);
@@ -146,10 +147,12 @@ export function emitSplash(at, up, speed) {
  * the water; vel: its velocity; dt: the frame time.
  */
 const wake = { collar: 0, trail: 0 };
-export function emitWake(at, up, vel, dt) {
+// onMoon: on the island's pond, where the froth must ride along with the moon (vel is then relative to it).
+export function emitWake(at, up, vel, dt, onMoon = false) {
   wake.collar += dt * 7;
   for (; wake.collar >= 1; wake.collar--) {
     const p = spawnFroth(at, up, 0.25, 0.28, 1.6, 0.55);
+    p.onMoon = onMoon;
     randomUnit(tmpA).projectOnPlane(up).normalize();
     p.pos.copy(at).addScaledVector(tmpA, rand(0.25, 0.45)).addScaledVector(up, 0.05); // round the body, not under it
     p.vel.copy(tmpA).multiplyScalar(rand(0.05, 0.2));
@@ -161,6 +164,7 @@ export function emitWake(at, up, vel, dt) {
     const back = tmpB.copy(vel).projectOnPlane(up).normalize().negate();
     const side = tmpC.copy(back).cross(up);
     const p = spawnFroth(at, up, 0, 0.22, 0.9, 0.5); // short-lived: a few metres of trail
+    p.onMoon = onMoon;
     p.pos.copy(at).addScaledVector(back, rand(0.2, 0.45)).addScaledVector(side, rand(-0.25, 0.25)).addScaledVector(up, 0.05);
     p.vel.copy(side).multiplyScalar(rand(-0.3, 0.3)); // spreading out a little behind
   }
@@ -287,6 +291,10 @@ const flutterQ = new THREE.Quaternion();
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 
 const featherGF = newGroundFrame();
+const moonLast = new THREE.Vector3();
+const moonLastQ = new THREE.Quaternion();
+const moonTurn = new THREE.Quaternion();
+let moonSeen = false;
 function groundAt(p) {
   // Highest ground under p over all bodies (the sea counts as ground for a feather: it floats).
   // Measured the way each body's ground is (the island moon isn't a ball: see groundFrame).
@@ -461,11 +469,20 @@ export default function Feathers() {
       const sz = splashGeo.attributes.aSize.array;
       const al = splashGeo.attributes.aAlpha.array;
       const seaR = PLANET.radius + SEA;
+      // The moon's move and turn since last frame: froth on its pond is carried along.
+      moonTurn.copy(MOON.quat).multiply(moonLastQ.invert());
+      const moonMoved = moonSeen;
+      moonSeen = true;
       for (let i = 0; i < MAX_SPLASH; i++) {
         const p = splash[i];
         if (p.alive) {
           p.age += dt;
           if (p.age > p.life) p.alive = false;
+        }
+        if (p.alive && p.onMoon && moonMoved) {
+          p.pos.sub(moonLast).applyQuaternion(moonTurn).add(MOON.center);
+          p.up.applyQuaternion(moonTurn);
+          p.vel.applyQuaternion(moonTurn);
         }
         if (p.alive && !p.froth) {
           gravityAt(p.pos, tmpA);
@@ -508,6 +525,8 @@ export default function Feathers() {
         sz[i] = p.size;
         al[i] = 0.85 * Math.min(1, (p.life - p.age) * 2);
       }
+      moonLast.copy(MOON.center);
+      moonLastQ.copy(MOON.quat);
       splashGeo.attributes.position.needsUpdate = true;
       splashGeo.attributes.aSize.needsUpdate = true;
       splashGeo.attributes.aAlpha.needsUpdate = true;

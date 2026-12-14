@@ -1033,7 +1033,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const grounded = !!s.ground || !!s.onSatStand;
     const floating = (s.ground === PLANET && !s.under && SEA - PLANET.height(rel.copy(s.pos).sub(PLANET.center).normalize()) > FLOAT_DEPTH)
       || (s.ground === MOON && groundFrame(MOON, s.pos, moonGF).water); // on the island's pond
-    if (floating) emitWake(s.pos, up, s.vel, dt); // froth round the bird and behind it as it swims
+    if (floating) emitWake(s.pos, up, s.vel, dt, s.ground === MOON); // froth round the bird and behind it as it swims
     animateCharacter(
       refs,
       {
