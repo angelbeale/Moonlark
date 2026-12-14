@@ -178,6 +178,7 @@ function growVegetation(seed) {
   for (let tries = 0; tufts.length < TUFTS && tries < 40000 * MORE; tries++) {
     const p = T.randomTop(rand, 0.005);
     if (rand() < T.path(p.x, p.z) * 1.3) continue;
+    if (T.path(p.x, p.z) > 0.05 && !dry(p.x, p.z, 1.0)) continue; // where the path meets the pond, none at all
     if (!clear(p, -0.2)) continue; // grass right up to the boulder
     if (steps.some((s) => Math.hypot(p.x - s.p.x, p.z - s.p.z) < s.scale.z * 1.1)) continue; // not through the steps
     const g = T.green(p.x, p.z);
@@ -205,6 +206,7 @@ function growVegetation(seed) {
     const x = T.pond.x + sx * lo * f, z = T.pond.z + sz * lo * f;
     const p = v3(x, T.height(x, z), z);
     if (!clear(p, -0.2)) continue;
+    if (T.path(x, z) > 0.05 || steps.some((s) => Math.hypot(x - s.p.x, z - s.p.z) < s.scale.z * 1.3)) continue; // not on the path
     const scale = (0.3 + rand() * 0.3) * K;
     if (!inShallows(p, scale)) continue;
     tufts.push({ p, scale, rot: rand() * Math.PI * 2, lean: T.normal(x, z), color: pick(rand, GRASS_GREEN) });
