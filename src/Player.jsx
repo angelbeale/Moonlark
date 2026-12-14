@@ -5,7 +5,7 @@ import { Character, useCharacterRefs, animateCharacter } from './Bird.jsx';
 import { COLLIDERS, FLORA } from './flora.js';
 import { SATELLITES, updateSatellites, satelliteContact } from './satellites.js';
 import * as THREE from 'three';
-import Feathers, { emitImpact, emitCrash } from './Feathers.jsx';
+import Feathers, { emitImpact, emitCrash, emitSplash } from './Feathers.jsx';
 import Craters, { addCrater } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import {
@@ -429,6 +429,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
 
   /* ---------- Simulation ---------- */
   const tmp = useRef({
+    splashAt: new THREE.Vector3(),
     up: V(), upAxis: V(), islandUp: V(), right: V(), wish: V(), vTan: V(), d: V(), g: V(), rel: V(), thrust: V(), heading: V(), vert: V(), vel: V(), liftDir: V(), across: V(), q: new THREE.Quaternion(), tumbleAxis: V(0.6, 0.3, 0.74).normalize(), target: V(), desired: V(), knockAt: V(), knockN: V(), m: new THREE.Matrix4(),
   }).current;
 
@@ -881,7 +882,10 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         const depth = SEA - PLANET.height(rel);
         if (depth > FLOAT_DEPTH) {
           // Into deep water from a height, fast: you plunge under. Otherwise you land on it and float.
-          if (prevGround !== PLANET && r < seaR && -s.vel.dot(rel) > PLUNGE_SPEED && depth > 2) s.under = true;
+          if (prevGround !== PLANET && r < seaR && -s.vel.dot(rel) > PLUNGE_SPEED && depth > 2) {
+            s.under = true;
+            emitSplash(tmp.splashAt.copy(hitGF.origin).addScaledVector(rel, seaR), rel, -s.vel.dot(rel)); // spray and froth
+          }
           else gr = Math.max(gr, seaR);
         }
       }

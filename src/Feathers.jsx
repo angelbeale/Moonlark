@@ -1,7 +1,8 @@
 // Feathers and dust kicked up when the bird hits things. Feathers are small textured cards that
 // burst outward, then tumble and flutter slowly down through the air (in space they just drift on)
 // and come to rest on the ground or float on the sea. Dust is soft puffs that billow out and fade.
-// Call emitImpact() / emitCrash() from the simulation; <Feathers /> draws and moves them.
+// Splashes: water thrown up when the bird plunges into the sea, and froth spreading on the surface.
+// Call emitImpact() / emitCrash() / emitSplash() from the simulation; <Feathers /> draws and moves them.
 import { useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -11,6 +12,7 @@ const MAX_FEATHERS = 700;
 const MAX_DUST = 90;
 const FEATHER_LIFE = 9; // seconds before a feather shrinks away
 const DUST_LIFE = 2.6;
+const MAX_SPLASH = 500;
 
 /* ---------- Pools (plain objects, reused) ---------- */
 const feathers = [];
@@ -24,6 +26,11 @@ for (let i = 0; i < MAX_FEATHERS; i++) {
     q: new THREE.Quaternion(), spin: new THREE.Vector3(),
     phase: 0, flutter: 0, color: new THREE.Color(),
   });
+}
+const splash = [];
+let nextSplash = 0;
+for (let i = 0; i < MAX_SPLASH; i++) {
+  splash.push({ seed: Math.random() * 100, alive: false, froth: false, age: 0, life: 0, size: 1, grow: 0, pos: new THREE.Vector3(), vel: new THREE.Vector3(), up: new THREE.Vector3() });
 }
 for (let i = 0; i < MAX_DUST; i++) {
   dust.push({ seed: Math.random() * 100, alive: false, age: 0, life: 0, size: 1, grow: 1, pos: new THREE.Vector3(), vel: new THREE.Vector3() });
@@ -93,7 +100,70 @@ export function emitCrash(at, normal, vel) {
   for (let i = 0; i < 60; i++) spawnDust(at, normal, impact);
 }
 
+function spawnSplash(at, up, froth) {
+  const p = splash[nextSplash];
+  nextSplash = (nextSplash + 1) % MAX_SPLASH;
+  p.alive = true;
+  p.froth = froth;
+  p.age = 0;
+  p.pos.copy(at);
+  p.up.copy(up);
+  return p;
+}
+function spawnFroth(at, up, spread, size) {
+  const p = spawnSplash(at, up, true);
+  randomUnit(tmpA).projectOnPlane(up).normalize();
+  p.pos.addScaledVector(tmpA, rand(0, 0.5) * spread).addScaledVector(up, 0.06);
+  p.vel.copy(tmpA).multiplyScalar(rand(0.4, 1.8) * spread);
+  p.life = rand(3, 5.5);
+  p.size = size * rand(0.6, 1.2);
+  p.grow = rand(0.6, 1.4);
+}
+
+/**
+ * Plunging into the sea: a crown of spray thrown up and out that rains back down, and froth
+ * spreading on the water. at: the point on the surface; up: out of the water; speed: how fast in (m/s).
+ */
+export function emitSplash(at, up, speed) {
+  const k = Math.min(1.8, 0.45 + speed / 22);
+  for (let i = 0, n = Math.round(90 + 110 * k); i < n; i++) {
+    const p = spawnSplash(at, up, false);
+    randomUnit(tmpA).projectOnPlane(up).normalize();
+    const column = i % 4 === 0; // a share goes nearly straight up, the rest out in a crown
+    p.pos.addScaledVector(tmpA, rand(0, 0.35));
+    p.vel.copy(tmpA).multiplyScalar(rand(0.3, column ? 0.8 : 3.2) * k).addScaledVector(up, rand(column ? 5 : 2.5, column ? 9 : 6) * k);
+    p.life = 4;
+    p.size = rand(0.06, 0.16) * (0.8 + 0.3 * k);
+  }
+  for (let i = 0, n = Math.round(24 + 18 * k); i < n; i++) spawnFroth(at, up, 1 + k, 0.7 + 0.4 * k);
+}
+
 /* ---------- Textures ---------- */
+/** Froth: clusters of small bubbles and lacy foam, white on black (used as alpha). */
+function frothTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const x = c.getContext('2d');
+  x.fillStyle = '#000';
+  x.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 260; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const d = Math.sqrt(Math.random()) * 52;
+    const r = rand(1.2, 5) * (1 - d / 80);
+    const px = 64 + Math.cos(a) * d, py = 64 + Math.sin(a) * d;
+    x.strokeStyle = `rgba(255,255,255,${rand(0.5, 1)})`;
+    x.lineWidth = rand(0.8, 1.8);
+    x.beginPath();
+    x.arc(px, py, r, 0, Math.PI * 2);
+    if (Math.random() < 0.35) {
+      x.fillStyle = `rgba(255,255,255,${rand(0.3, 0.8)})`;
+      x.fill();
+    } else x.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  return tex;
+}
+
 export function featherTexture() {
   const c = document.createElement('canvas');
   c.width = 64;
@@ -145,11 +215,11 @@ export function featherTexture() {
   return tex;
 }
 
-function makeDustMaterial() {
+function makeDustMaterial(day = [0.6, 0.54, 0.44], night = [0.05, 0.06, 0.09], lumpy = 1) {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
-    uniforms: { uScale: { value: 400 }, uSun: { value: SUN_DIR } },
+    uniforms: { uScale: { value: 400 }, uSun: { value: SUN_DIR }, uLump: { value: lumpy }, uDay: { value: new THREE.Vector3(...day) }, uNight: { value: new THREE.Vector3(...night) } },
     vertexShader: `
       attribute float aSize; attribute float aAlpha; attribute float aSeed;
       uniform float uScale; uniform vec3 uSun;
@@ -165,18 +235,19 @@ function makeDustMaterial() {
         vLight = smoothstep(-0.25, 0.2, dot(normalize(w), uSun));
       }`,
     fragmentShader: `
+      uniform vec3 uDay, uNight; uniform float uLump;
       varying float vAlpha; varying float vLight; varying float vSeed;
       void main() {
         vec2 p = gl_PointCoord * 2.0 - 1.0;
         // A lumpy, billowing outline instead of a perfect disc.
         float ang = atan(p.y, p.x);
-        float lump = 0.78 + 0.12 * sin(ang * 3.0 + vSeed) + 0.1 * sin(ang * 5.0 - vSeed * 1.7);
+        float lump = 1.0 - uLump * (0.22 - 0.12 * sin(ang * 3.0 + vSeed) - 0.1 * sin(ang * 5.0 - vSeed * 1.7));
         float r2 = dot(p, p) / (lump * lump);
         if (r2 > 1.0) discard;
         float a = vAlpha * (1.0 - r2) * (1.0 - r2);
         // Lit from above: paler on top, shadowed underneath (gl_PointCoord.y runs downward).
         float shade = 0.75 + 0.35 * (1.0 - gl_PointCoord.y) + 0.1 * sin(vSeed * 7.0);
-        vec3 col = mix(vec3(0.05, 0.06, 0.09), vec3(0.6, 0.54, 0.44) * shade, vLight);
+        vec3 col = mix(uNight, uDay * shade, vLight);
         gl_FragColor = vec4(pow(col, vec3(2.2)), a); // display → linear colour
       }`,
   });
@@ -225,6 +296,55 @@ export default function Feathers() {
     g.setAttribute('aSize', new THREE.BufferAttribute(new Float32Array(MAX_DUST), 1));
     g.setAttribute('aAlpha', new THREE.BufferAttribute(new Float32Array(MAX_DUST), 1));
     g.setAttribute('aSeed', new THREE.BufferAttribute(Float32Array.from(dust, (p) => p.seed), 1));
+    return g;
+  }, []);
+
+  const splashMat = useMemo(() => makeDustMaterial([0.9, 0.93, 0.95], [0.1, 0.12, 0.16], 0), []);
+  // Froth: flat bubbly patches lying on the water (not puffs, which read as smoke).
+  const froth = useMemo(() => {
+    const g = new THREE.PlaneGeometry(1, 1);
+    g.setAttribute('aAlpha', new THREE.InstancedBufferAttribute(new Float32Array(MAX_SPLASH), 1));
+    g.setAttribute('aSeed', new THREE.InstancedBufferAttribute(Float32Array.from(splash, (p) => p.seed), 1));
+    const mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: { uSun: { value: SUN_DIR }, uMap: { value: frothTexture() } },
+      vertexShader: `
+        attribute float aAlpha; attribute float aSeed;
+        uniform vec3 uSun;
+        varying vec2 vUv; varying float vAlpha; varying float vLight;
+        void main() {
+          float a = aSeed * 1.7;
+          vUv = mat2(cos(a), -sin(a), sin(a), cos(a)) * (uv - 0.5) + 0.5; // each patch turned its own way
+          vAlpha = aAlpha;
+          vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          vLight = smoothstep(-0.25, 0.2, dot(normalize(w.xyz), uSun));
+          gl_Position = projectionMatrix * viewMatrix * w;
+        }`,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        varying vec2 vUv; varying float vAlpha; varying float vLight;
+        void main() {
+          float f = texture2D(uMap, vUv).r * smoothstep(0.5, 0.3, length(vUv - 0.5));
+          float a = f * vAlpha;
+          if (a < 0.01) discard;
+          vec3 col = mix(vec3(0.08, 0.1, 0.13), vec3(0.88, 0.92, 0.94), vLight);
+          gl_FragColor = vec4(pow(col, vec3(2.2)), a);
+        }`,
+    });
+    const m = new THREE.InstancedMesh(g, mat, MAX_SPLASH);
+    for (let i = 0; i < MAX_SPLASH; i++) m.setMatrixAt(i, ZERO);
+    m.frustumCulled = false;
+    m.raycast = () => null;
+    m.renderOrder = 4;
+    return m;
+  }, []);
+  const splashGeo = useMemo(() => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_SPLASH * 3), 3));
+    g.setAttribute('aSize', new THREE.BufferAttribute(new Float32Array(MAX_SPLASH), 1));
+    g.setAttribute('aAlpha', new THREE.BufferAttribute(new Float32Array(MAX_SPLASH), 1));
+    g.setAttribute('aSeed', new THREE.BufferAttribute(Float32Array.from(splash, (p) => p.seed), 1));
     return g;
   }, []);
 
@@ -307,14 +427,76 @@ export default function Feathers() {
     dustGeo.attributes.position.needsUpdate = true;
     dustGeo.attributes.aSize.needsUpdate = true;
     dustGeo.attributes.aAlpha.needsUpdate = true;
+    // Splash: drops fly and fall back into the sea (leaving a little froth); froth drifts and fades.
+    {
+      const pos = splashGeo.attributes.position.array;
+      const sz = splashGeo.attributes.aSize.array;
+      const al = splashGeo.attributes.aAlpha.array;
+      const seaR = PLANET.radius + SEA;
+      for (let i = 0; i < MAX_SPLASH; i++) {
+        const p = splash[i];
+        if (p.alive) {
+          p.age += dt;
+          if (p.age > p.life) p.alive = false;
+        }
+        if (p.alive && !p.froth) {
+          gravityAt(p.pos, tmpA);
+          p.vel.addScaledVector(tmpA, dt).multiplyScalar(Math.exp(-0.4 * dt));
+          p.pos.addScaledVector(p.vel, dt);
+          if (p.pos.length() < seaR && p.vel.dot(p.up) < 0) {
+            p.alive = false;
+            if (Math.random() < 0.15) spawnFroth(tmpB.copy(p.pos).setLength(seaR), p.up, 0.4, 0.35);
+          }
+        } else if (p.alive) {
+          p.vel.multiplyScalar(Math.exp(-0.9 * dt));
+          p.pos.addScaledVector(p.vel, dt);
+        }
+        const fa = froth.geometry.attributes.aAlpha.array;
+        if (!p.alive || p.froth) {
+          al[i] = 0;
+          sz[i] = 0;
+          if (!p.alive) {
+            fa[i] = 0;
+            froth.setMatrixAt(i, ZERO);
+            continue;
+          }
+        }
+        const t = p.age / p.life;
+        if (p.froth) {
+          // Lying flat on the water, spreading out as it thins.
+          dummy.position.copy(p.pos);
+          dummy.quaternion.setFromUnitVectors(tmpA.set(0, 0, 1), p.up);
+          dummy.scale.setScalar(p.size * (1 + p.grow * Math.sqrt(t)) * 1.6);
+          dummy.updateMatrix();
+          froth.setMatrixAt(i, dummy.matrix);
+          fa[i] = 0.9 * Math.min(1, t * 8) * (1 - t) ** 1.3;
+          continue;
+        }
+        froth.setMatrixAt(i, ZERO);
+        fa[i] = 0;
+        pos[i * 3] = p.pos.x;
+        pos[i * 3 + 1] = p.pos.y;
+        pos[i * 3 + 2] = p.pos.z;
+        sz[i] = p.size;
+        al[i] = 0.85 * Math.min(1, (p.life - p.age) * 2);
+      }
+      splashGeo.attributes.position.needsUpdate = true;
+      splashGeo.attributes.aSize.needsUpdate = true;
+      splashGeo.attributes.aAlpha.needsUpdate = true;
+      froth.instanceMatrix.needsUpdate = true;
+      froth.geometry.attributes.aAlpha.needsUpdate = true;
+    }
     // Point size in pixels for a puff 1 m across at 1 m: half the screen height over tan(fov/2).
     dustMat.uniforms.uScale.value = size.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+    splashMat.uniforms.uScale.value = dustMat.uniforms.uScale.value;
   });
 
   return (
     <>
       <primitive object={im} />
       <points geometry={dustGeo} material={dustMat} frustumCulled={false} raycast={() => null} renderOrder={3} />
+      <primitive object={froth} />
+      <points geometry={splashGeo} material={splashMat} frustumCulled={false} raycast={() => null} renderOrder={4} />
     </>
   );
 }
