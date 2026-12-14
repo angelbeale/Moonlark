@@ -156,10 +156,10 @@ function Rocks({ rocks }) {
   ));
 }
 
-// The pond's water: a flat sheet at the water line, dark with depth (its bed is a deep bowl), a
+// The pond's water: a sheet at the water line (tilted with the slope it lies in), dark with depth (its bed is a deep bowl), a
 // little lighter where it shoals at the shore. The ground hides whatever of it lies under the bank.
 function pondGeometry() {
-  const { x, z, r, water } = T.pond;
+  const { x, z, r } = T.pond;
   const RINGS = 20, SEGS = 72, R = r * 1.25;
   const pos = [], col = [], idx = [];
   const shallow = new THREE.Color(0.11, 0.14, 0.1), deep = new THREE.Color(0.02, 0.05, 0.055), c = new THREE.Color();
@@ -167,8 +167,9 @@ function pondGeometry() {
     for (let j = 0; j < SEGS; j++) {
       const a = (j / SEGS) * Math.PI * 2, d = (R * i) / RINGS;
       const px = x + Math.cos(a) * d, pz = z + Math.sin(a) * d;
-      pos.push(px, water, pz);
-      const depth = Math.max(0, water - T.height(px, pz));
+      const wy = T.pond.waterAt(px, pz);
+      pos.push(px, wy, pz);
+      const depth = Math.max(0, wy - T.height(px, pz));
       c.copy(shallow).lerp(deep, THREE.MathUtils.smoothstep(depth, 0, 0.5));
       col.push(c.r, c.g, c.b);
       if (i === 0) break; // the centre is one point

@@ -2,7 +2,7 @@
 // Each body's terrain mesh, the player's ground collision and prop placement all use the
 // same height function, so what you see is exactly what you walk on.
 import * as THREE from 'three';
-import { core, exitDistance, overTop, topPull, overPond, POND_WATER_Y, ISLAND_REACH } from './island.js';
+import { core, exitDistance, overTop, topPull, overPond, POND_PLANE, ISLAND_REACH } from './island.js';
 
 /* ---------- Bodies ---------- */
 export const SEA = 0; // planet sea level, relative to its radius
@@ -11,7 +11,7 @@ export const PLANET_GRAVITY = 9.8; // m/s² at the planet's surface (like Earth)
 // The moon is the floating island from the BLDG study, about 120 m long (see island.js).
 export const MOON_RADIUS = 30; // a nominal size (for escape speed and the like): it's a slab, not a ball
 export const MOON_REACH = ISLAND_REACH + 2; // the farthest the island reaches from its centre
-export const MOON_GRAVITY = 6; // m/s² on its ground, pulling into the slab
+export const MOON_GRAVITY = 4; // m/s² (before the planet's pull against it), pulling into the slab: light on its feet
 export const MOON_DISTANCE = PLANET_RADIUS + 150; // center to center: its planted top about 120–145 m up
 export const MOON_DIR = new THREE.Vector3(0.35, 0.8, 0.45).normalize();
 // The sun circles the planet once every SUN_PERIOD seconds, on an orbit tilted like Earth's axis.
@@ -267,7 +267,8 @@ export function groundFrame(body, p, out) {
   // The pond: its water is ground you float on.
   out.water = false;
   if (far <= 2 && mu.y > 0.3 && overPond(mi)) {
-    const w = (POND_WATER_Y - mc.y) / mu.y;
+    const P = POND_PLANE; // where the line out from the core meets the (tilted) water
+    const w = (P.a + P.bx * mc.x + P.bz * mc.z - mc.y) / (mu.y - P.bx * mu.x - P.bz * mu.z);
     if (w > out.ground) { out.ground = w; out.water = true; }
   }
   islandToWorld(mc, out.origin, true);

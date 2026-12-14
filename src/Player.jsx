@@ -83,13 +83,14 @@ const ISLAND_DRAG = 0.4; // per second, in the island's air: a fall onto it leve
 const RETURN_RADIUS = 340; // m from the planet's centre (just past the island's far side)
 const RETURN_BRAKE = 2; // per second: outward speed lost beyond it
 const RETURN_PULL = 6; // m/s²: extra pull home beyond it
-// Landing on the island: coming in over the garden (within 90 m of it), the bird dives nose-first
+// Landing on the island: coming down toward the garden (from 20–90 m up), the bird dives nose-first
 // straight at it, then at FLARE_HEIGHT swings level and floats down onto it. Space takes back control.
 const LAND_DIVE_SPEED = 18; // m/s: the dive
 const FLARE_HEIGHT = 20; // m above the ground: level out here
 const TOUCH_SPEED = 3; // m/s: the descent at touchdown
 const FLARE_GLIDE = 4; // m/s: a little forward glide through the flare
 const LAND_SLIDE = 8; // m/s: how fast WASD moves you across the garden in the dive
+const LAND_START_SINK = 3; // m/s: coming down toward the garden faster than this starts a landing
 const moonGF = newGroundFrame();
 function moonAir(p) {
   groundFrame(MOON, p, moonGF);
@@ -164,6 +165,7 @@ function nearestSurface(p) {
 }
 
 const GUIDE = { high: false, glided: false }; // first-flight milestones, once per game
+const MOUSE = { all: 0, locked: 0, seenAll: 0, seenLocked: 0 }; // mouse moves received (see the HUD)
 const guideDir = new THREE.Vector3();
 
 /* ---------- Crashing: the bird vanishes in a puff of dust and feathers ---------- */
@@ -252,7 +254,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     };
     const up = (e) => (keys.current[e.code] = false);
     const move = (e) => {
+      MOUSE.all++;
       if (document.pointerLockElement !== canvas) return;
+      MOUSE.locked++;
       look.current.yaw -= e.movementX * 0.0025;
       look.current.pitch = THREE.MathUtils.clamp(look.current.pitch + e.movementY * 0.0025, -0.35, 1.35);
     };
@@ -325,7 +329,25 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         setPaused(true);
       }
     };
-    const blur = () => (keys.current = {});
+    // Losing the window's focus (switching apps, or another pane taking focus, as in an editor's
+    // preview) pauses, and lets go of the mouse: otherwise the browser can quietly stop sending
+    // mouse moves while the game runs on. A click resumes and captures the mouse again.
+    const blur = () => {
+      keys.current = {};
+      if (performance.now() - TOUCH.lastTouch < 1000) return; // touch devices: no mouse to lose
+      setPaused(true);
+      if (document.pointerLockElement === canvas) document.exitPointerLock();
+    };
+    // The same if the mouse is let go without telling us (no pointerlockchange): checked twice a second.
+    let hadLock = false;
+    const watchLock = setInterval(() => {
+      const locked = document.pointerLockElement === canvas;
+      if (locked) hadLock = true;
+      else if (hadLock && !paused.current && performance.now() - TOUCH.lastTouch > 1000) {
+        hadLock = false;
+        setPaused(true);
+      }
+    }, 500);
     const mouseDown = (e) => { if (e.button === 2) keys.current.MouseRight = true; };
     const mouseUp = (e) => { if (e.button === 2) keys.current.MouseRight = false; };
     const noMenu = (e) => e.preventDefault();
@@ -358,6 +380,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       window.removeEventListener('mouseup', mouseUp);
       canvas.removeEventListener('contextmenu', noMenu);
       window.removeEventListener('blur', blur);
+      clearInterval(watchLock);
       canvas.removeEventListener('wheel', wheel);
       canvas.removeEventListener('click', click);
       document.removeEventListener('pointerlockchange', lockChange);
@@ -755,10 +778,12 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // Landing on the island (see LAND_DIVE_SPEED): steered straight in, then a flare.
     const wasLanding = s.landing; // once begun, a landing carries on (unless you take over with Space)
     s.landing = null;
-    // It starts once you're over the garden and coming in toward it (or its pull has you).
+    // It starts when you come down toward the garden from above FLARE_HEIGHT (so a jump, a hop or a
+    // take-off is left alone), and carries on while you're still coming down.
     islandUp(tmp.islandUp);
+    const sink = -s.vel.dot(tmp.islandUp);
     if (!standing && s.onIsland && s.islandH < 90 && !space && !s.limp && !s.broken && !s.under
-      && (wasLanding || g.dot(tmp.islandUp) < 0 || s.vel.dot(tmp.islandUp) < -1)) {
+      && (wasLanding ? sink > -0.5 : s.islandH > FLARE_HEIGHT && sink > LAND_START_SINK)) {
       const iu = tmp.islandUp;
       const h = Math.max(0, s.islandH);
       const flare = h < FLARE_HEIGHT;
@@ -1019,7 +1044,13 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     s.hudT -= dt;
     if (s.hudT <= 0 && hudRef.current) {
       s.hudT = 0.15;
+      // Mouse check (for tracking down lost mouse-look): captured or not, and mouse moves arriving
+      // (captured ones / all) since the last update.
+      const captured = document.pointerLockElement === gl.domElement;
+      const mouseNote = `  ·  mouse ${captured ? 'captured' : 'FREE'} ${MOUSE.locked - MOUSE.seenLocked}/${MOUSE.all - MOUSE.seenAll}`;
+      MOUSE.seenLocked = MOUSE.locked; MOUSE.seenAll = MOUSE.all;
       hudRef.current.textContent =
+        mouseNote.slice(5) + '  ·  ' +
         `${s.ground ? `on the ${s.ground.name}` : s.onSatStand ? 'on a satellite' : `near the ${near.body.name}`}  ·  ` +
         `altitude ${Math.max(0, near.alt).toFixed(1)} m  ·  speed ${s.vel.length().toFixed(1)} m/s  ·  ` +
         `gravity ${(gMag * gMult).toFixed(2)} m/s²${gMult > 1.01 ? ` (×${gMult.toFixed(1)})` : ''}${spaceMult > 1.01 ? '  ·  in space' : ''}${s.under ? `  ·  diving (${waterDepth.toFixed(1)} m deep)` : inWater ? (waterDepth > FLOAT_DEPTH ? `  ·  swimming (${waterDepth.toFixed(1)} m deep)` : '  ·  wading') : ''}`;

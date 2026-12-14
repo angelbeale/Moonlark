@@ -66,8 +66,8 @@ function makeTerrain(seed = 7) {
     return h - 0.1 * path(x, z);
   };
   // The pond: deep and steep-sided, with a ragged shore, near the middle of the island where the
-  // path ends: the path runs down into it. It sits on a terrace levelled into the slope so its
-  // water lies flat. `pondD` is a plan point's distance from the pond's centre as a fraction of
+  // path ends: the path runs down into it. It lies along the lie of the land: its water is a plane
+  // tilted with the ground round it, so it sits into the hillside with no step. `pondD` is a plan point's distance from the pond's centre as a fraction of
   // its (lumpy) shoreline: < 1 is in the pond.
   const POND_X = 1.8, POND_Z = pathZ(POND_X), POND_R = 1.7, POND_DEPTH = 1.15;
   const pondD = (x, z) => {
@@ -76,13 +76,23 @@ function makeTerrain(seed = 7) {
     const c = dx / (d || 1), s = dz / (d || 1);
     return d / (POND_R * (1 + 0.2 * n2(c * 1.3 + 20, s * 1.3 - 20) + 0.09 * n2(c * 3 + 30, s * 3 - 30) + 0.035 * n2(c * 7 - 40, s * 7 + 40)));
   };
-  const POND_LEVEL = ground(POND_X, POND_Z);
-  const pond = { x: POND_X, z: POND_Z, r: POND_R, depth: POND_DEPTH, level: POND_LEVEL, water: POND_LEVEL - 0.06 };
+  // The plane of the ground round the pond: a least-squares fit over rings about its shore (the
+  // rings are symmetric, so the fit comes apart into a mean and two slopes).
+  let sy = 0, sxy = 0, szy = 0, sxx = 0, szz = 0, sn = 0;
+  for (let i = 0; i < 64; i++) for (const f of [1.0, 1.25, 1.5, 1.75]) {
+    const a = (i / 64) * Math.PI * 2, dx = Math.cos(a) * POND_R * f, dz = Math.sin(a) * POND_R * f;
+    const y = ground(POND_X + dx, POND_Z + dz);
+    sy += y; sxy += dx * y; szy += dz * y; sxx += dx * dx; szz += dz * dz; sn++;
+  }
+  const POND_LEVEL = sy / sn, POND_GX = sxy / sxx, POND_GZ = szy / szz;
+  const pondPlane = (x, z) => POND_LEVEL + POND_GX * (x - POND_X) + POND_GZ * (z - POND_Z);
+  // water: the surface, a little below the bank; gx, gz: its tilt (rise per unit along x and z).
+  const pond = { x: POND_X, z: POND_Z, r: POND_R, depth: POND_DEPTH, level: POND_LEVEL, gx: POND_GX, gz: POND_GZ, water: POND_LEVEL - 0.06, waterAt: (x, z) => pondPlane(x, z) - 0.06 };
   const height = (x, z) => {
     const h = ground(x, z);
     const d = pondD(x, z);
     if (d > 1.7) return h;
-    const level = h + (POND_LEVEL - h) * smooth(1.7, 1.08, d);
+    const level = h + (pondPlane(x, z) - h) * smooth(1.7, 1.08, d);
     return level - POND_DEPTH * smooth(1.0, 0.55, d);
   };
   const normal = (x, z) => {
@@ -300,7 +310,13 @@ export function islandGeometry() {
 
 /* ---------- The pond's water ---------- */
 /** Height of the pond's water (metres from the centre, island frame). */
-export const POND_WATER_Y = S * T.pond.water - CY;
+export const POND_WATER_Y = S * T.pond.water - CY; // at its centre
+/** The pond's water plane in metres (island frame): y = a + bx·x + bz·z. */
+export const POND_PLANE = {
+  a: S * (T.pond.water - T.pond.gx * T.pond.x - T.pond.gz * T.pond.z) - CY,
+  bx: T.pond.gx,
+  bz: T.pond.gz,
+};
 /** Is island point q (metres) over the pond's water? */
 export const overPond = (q) => T.pondD(q.x / S, q.z / S) < 0.97;
 /** The centre of the island's own (study-unit) frame, in metres from the moon's centre: plants are placed in study units under this. */

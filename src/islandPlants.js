@@ -120,7 +120,7 @@ function growVegetation(seed) {
   for (let tries = 0; tufts.length < TUFTS && tries < 40000 * MORE; tries++) {
     const p = T.randomTop(rand, 0.005);
     if (rand() < T.path(p.x, p.z) * 1.3) continue;
-    if (!dry(p.x, p.z, 0.03) || !clear(p, 0)) continue;
+    if (!dry(p.x, p.z, 0.03) || !clear(p, -0.2)) continue; // grass right up to the boulder
     const g = T.green(p.x, p.z);
     if (g > 0.5 && rand() < 0.6 && dry(p.x, p.z, 1.0)) continue; // shrubs take over the planting zone
     tufts.push({
