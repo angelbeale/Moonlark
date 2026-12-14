@@ -2,7 +2,7 @@
 // Each body's terrain mesh, the player's ground collision and prop placement all use the
 // same height function, so what you see is exactly what you walk on.
 import * as THREE from 'three';
-import { core, exitDistance, ISLAND_REACH } from './island.js';
+import { core, exitDistance, overTop, ISLAND_REACH } from './island.js';
 
 /* ---------- Bodies ---------- */
 export const SEA = 0; // planet sea level, relative to its radius
@@ -267,6 +267,26 @@ export function groundFrame(body, p, out) {
   islandToWorld(mu, out.dir, false);
   return out;
 }
+/*
+ * Landing on the island: the space over its planted top is a landing zone. Fly into it and its
+ * gravity takes over, pulling straight down onto the garden (and the bird turns to face it).
+ * Walk or glide out past the rim, or climb out of the top of the zone, and you're back under the
+ * planet's pull, falling away toward the planet. The underside and cliffs are off limits: you
+ * can't stand on them, they only bounce you away.
+ */
+export const ZONE_ENTER = { edge: 1.0, low: -1, high: 70 }; // over the top, from just below it to 70 m up
+export const ZONE_STAY = { edge: 1.03, low: -3, high: 80 }; // a little wider once in, so it doesn't flicker
+const zq = new THREE.Vector3();
+/** Where p is over the island's planted top ({ edge, h }, see island.js overTop), or null if far off. */
+export function islandOverTop(p) {
+  zq.copy(p).sub(MOON.center);
+  if (zq.lengthSq() > (MOON_REACH + 90) ** 2) return null;
+  zq.applyQuaternion(mUnspin.copy(MOON.quat).invert());
+  return overTop(mi.set(zq.dot(ISLAND_X), zq.dot(ISLAND_Y), zq.dot(ISLAND_Z)));
+}
+/** The island's "up" (out of its planted top) in the world right now. Writes into out. */
+export const islandUp = (out) => out.copy(ISLAND_Y).applyQuaternion(MOON.quat);
+
 export const newGroundFrame = () => ({ origin: new THREE.Vector3(), dir: new THREE.Vector3(), r: 0, ground: 0 });
 
 const gfA = newGroundFrame(), gfB = newGroundFrame(), gfC = newGroundFrame();
@@ -291,18 +311,12 @@ export function moonNormal(p, out) {
 export const groundRadius = (body, d) => body.radius + Math.max(body.height(d), body.floor);
 
 /** Sum of every body's inverse-square pull at point p. Writes into `out`. */
-const gfG = newGroundFrame();
-const MOON_PULL_RANGE = 14; // m from the slab's middle: full pull within, fading as 1/d² beyond
-export function gravityAt(p, out) {
+export function gravityAt(p, out, onIsland = false) {
   out.set(0, 0, 0);
+  // In the island's landing zone: only its pull, straight down onto the planted top.
+  if (onIsland) return islandUp(out).multiplyScalar(-MOON_GRAVITY);
   for (const b of BODIES) {
-    if (b === MOON) {
-      // The island pulls toward its middle layer (straight down into the planted top).
-      groundFrame(MOON, p, gfG);
-      const k = Math.min(1, (MOON_PULL_RANGE / Math.max(gfG.r, 1e-3)) ** 2);
-      out.addScaledVector(gfG.dir, -MOON_GRAVITY * k);
-      continue;
-    }
+    if (b === MOON) continue; // elsewhere the island doesn't pull (see inIslandZone)
     const dx = p.x - b.center.x;
     const dy = p.y - b.center.y;
     const dz = p.z - b.center.z;

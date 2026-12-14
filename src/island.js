@@ -352,3 +352,16 @@ function plant() {
   }
   return { items, tufts, area: AREA };
 }
+
+/**
+ * Where island point q (metres) is over the planted top: `edge` is how far out toward the rim it
+ * is (1 = right over the edge) and `h` its height above the top surface (measured over the rim's
+ * edge for points beyond it).
+ */
+export function overTop(q) {
+  const x = q.x / S, z = q.z / S;
+  const [t, r] = T.unplan(x, z);
+  const R = T.radius(t);
+  const [cx, cz] = r > 1e-9 ? T.plan(t, Math.min(r, R)) : [0, 0];
+  return { edge: r / R, h: q.y - (S * T.height(cx, cz) - CY) };
+}

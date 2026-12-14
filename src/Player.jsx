@@ -8,7 +8,7 @@ import Feathers, { emitImpact, emitCrash } from './Feathers.jsx';
 import Craters, { addCrater } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import {
-  groundFrame, newGroundFrame, moonNormal, ISLAND_Y, BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, moonSpinAt, MOON_REACH, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
+  groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ZONE_ENTER, ZONE_STAY, ISLAND_Y, BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, moonSpinAt, MOON_REACH, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
@@ -17,7 +17,7 @@ const V = () => new THREE.Vector3();
 
 
 // Close to the moon you move with it (its frame), so you can stand on it while it orbits.
-const MOON_FRAME_RADIUS = MOON_REACH + 25; // from the moon's center
+const MOON_FRAME_RADIUS = MOON_REACH + 60; // from the moon's center (covers its landing zone)
 const hitGF = newGroundFrame(); // ground under the player, per body
 const camGF = newGroundFrame(); // ground under the camera
 const moonPrev = new THREE.Vector3();
@@ -65,7 +65,8 @@ function wingAir(r) {
 }
 // The moon keeps its own thin air: wings work up to MOON_AIR m above its ground, fading the same way
 // (it sits mostly outside the planet's atmosphere, where they would otherwise be dead).
-const MOON_AIR = 70;
+const MOON_AIR = 90;
+const RIM_LEAP = 7; // m/s: the push off the island's rim, toward the planet
 const moonGF = newGroundFrame();
 function moonAir(p) {
   groundFrame(MOON, p, moonGF);
@@ -179,11 +180,14 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     s.fwd.copy(tangentize(new THREE.Vector3(0, 0, 1), d));
     s.face.copy(s.fwd);
     s.ground = MOON;
+    s.onIsland = q.get('spawn') === 'moonnear';
     s.moonTest = true;
   }
   if (q?.has('debug')) {
     window.playerState = st.current;
     window.moonAlt = () => { const gf = groundFrame(MOON, st.current.pos, newGroundFrame()); return +(gf.r - gf.ground).toFixed(2); };
+    window.zoneInfo = () => islandOverTop(st.current.pos);
+    window.islandUpNow = () => islandUp(new THREE.Vector3());
   }
 
   /* ---------- Input ---------- */
@@ -335,7 +339,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
 
   /* ---------- Simulation ---------- */
   const tmp = useRef({
-    up: V(), right: V(), wish: V(), vTan: V(), d: V(), g: V(), rel: V(), thrust: V(), heading: V(), vert: V(), vel: V(), liftDir: V(), across: V(), q: new THREE.Quaternion(), tumbleAxis: V(0.6, 0.3, 0.74).normalize(), target: V(), desired: V(), knockAt: V(), knockN: V(), m: new THREE.Matrix4(),
+    up: V(), upAxis: V(), islandUp: V(), right: V(), wish: V(), vTan: V(), d: V(), g: V(), rel: V(), thrust: V(), heading: V(), vert: V(), vel: V(), liftDir: V(), across: V(), q: new THREE.Quaternion(), tumbleAxis: V(0.6, 0.3, 0.74).normalize(), target: V(), desired: V(), knockAt: V(), knockN: V(), m: new THREE.Matrix4(),
   }).current;
 
   // Bumping into something: feathers fly, more the harder the knock, none for a light one.
@@ -387,13 +391,33 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     s.inMoonFrame = nearMoon;
     if (nearMoon) s.pos.add(moonStep);
     // Standing on the moon: turned with it as it turns.
-    if (s.ground === MOON) {
+    // In its landing zone too, so the island doesn't turn away under a bird in the air over it.
+    if (s.ground === MOON || s.onIsland) {
       moonSpin.copy(MOON.quat).multiply(moonPrevQ.invert());
       s.pos.sub(MOON.center).applyQuaternion(moonSpin).add(MOON.center);
+      s.vel.applyQuaternion(moonSpin);
     }
 
     // Gravity: every body pulls, weaker with distance (inverse square).
-    gravityAt(s.pos, g);
+    // Over the island's planted top (its landing zone) its gravity takes over (see world.js).
+    {
+      const o = islandOverTop(s.pos);
+      const wasIn = s.onIsland || s.ground === MOON;
+      const z = wasIn ? ZONE_STAY : ZONE_ENTER;
+      s.zoneCool = Math.max(0, (s.zoneCool || 0) - dt);
+      const inZone = !!o && s.zoneCool <= 0 && o.edge <= z.edge && o.h >= z.low && o.h <= z.high;
+      if (wasIn && !inZone && o && o.edge > z.edge && o.h < 15) {
+        // Off the rim: leap away, out and toward the planet, and fly home. The zone lets you go
+        // for a moment so the turning island doesn't catch you straight back.
+        const iu = islandUp(tmp.islandUp);
+        const out = tmp.upAxis.copy(s.pos).sub(MOON.center).projectOnPlane(iu).normalize();
+        s.vel.addScaledVector(iu, RIM_LEAP).addScaledVector(out, RIM_LEAP * 0.5);
+        s.ground = null;
+        s.zoneCool = 2.5;
+      }
+      s.onIsland = inZone;
+    }
+    gravityAt(s.pos, g, s.onIsland);
     const gMag = g.length();
 
     // Local "up": the surface normal when standing, otherwise away from the net pull.
@@ -402,8 +426,19 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     else if (s.ground) d.copy(s.pos).sub(s.ground.center).normalize();
     else if (gMag > 1e-4) d.copy(g).divideScalar(-gMag);
     else d.copy(s.up);
-    s.up.lerp(d, 1 - Math.exp(-(s.ground ? 20 : 3) * dt));
-    if (s.up.lengthSq() < 1e-6) s.up.copy(d);
+    // Turn "up" toward it. A turn, not a blend, so even a full flip (flying into the island's
+    // landing zone head first, or falling off its rim toward the planet) swings round smoothly.
+    {
+      const ang = Math.acos(THREE.MathUtils.clamp(s.up.dot(d), -1, 1));
+      if (ang > 1e-5) {
+        // A big flip rolls round the heading, so the bird keeps flying the way it was going
+        // (pitching over would turn it back the way it came).
+        const axis = ang > 2.0 ? tmp.upAxis.copy(s.fwd).projectOnPlane(s.up) : tmp.upAxis.crossVectors(s.up, d);
+        if (axis.lengthSq() < 1e-10) axis.copy(s.fwd).projectOnPlane(s.up);
+        axis.normalize();
+        s.up.applyAxisAngle(axis, ang * (1 - Math.exp(-(s.ground ? 20 : ang > 1.5 ? 2.2 : 3) * dt)));
+      }
+    }
     s.up.normalize();
     up.copy(s.up);
 
@@ -703,6 +738,15 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       }
       // While walking, follow the ground down slopes instead of skipping off every bump.
       const stick = !jumped && prevGround === b && s.vel.dot(rel) <= 0 && r - gr < 0.6;
+      if (b === MOON && !s.onIsland) {
+        // Off limits: the island's underside and cliffs only bounce you away.
+        if (r <= gr) {
+          s.pos.copy(hitGF.origin).addScaledVector(rel, gr + 0.05);
+          const vn = s.vel.dot(rel);
+          if (vn < 2) s.vel.addScaledVector(rel, 2 - vn);
+        }
+        continue;
+      }
       if (r <= gr || stick) {
         s.pos.copy(hitGF.origin).addScaledVector(rel, gr);
         const vn = s.vel.dot(rel);
