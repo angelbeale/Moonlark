@@ -162,8 +162,11 @@ function setupWingGlow(scene) {
 function flightPitch(state, speed) {
   const airspeed = Math.hypot(speed, state.vUp);
   const path = -Math.atan2(state.vUp, Math.max(speed, 1e-3)) - (state.aoa || 0);
-  const w = THREE.MathUtils.smoothstep(airspeed, 4, 10);
-  return clamp(path * w, -0.9, 1.45);
+  // Tucking into a dive tips the nose over even while still slow (the moon's weak pull is slow to
+  // build speed): then it points down at least as steeply as the dive will go.
+  const dm = state.diveMix || 0;
+  const w = Math.max(THREE.MathUtils.smoothstep(airspeed, 4, 10), dm);
+  return clamp(Math.max(path * w, 1.35 * dm), -0.9, 1.45);
 }
 
 /* ---------- Component ---------- */

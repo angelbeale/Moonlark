@@ -814,7 +814,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     s.vel.copy(vTan).addScaledVector(up, vUp).addScaledVector(g, dt * gMult).addScaledVector(thrust, dt);
     if (!standing) {
       // The island's thick air: a fall toward it levels off at a gentle speed (no slingshot past it).
-      if (moonA > 0) s.vel.multiplyScalar(Math.exp(-ISLAND_DRAG * moonA * dt));
+      // Wings tucked into a dive cut through it, so a hands-off dive still gathers speed there.
+      if (moonA > 0) s.vel.multiplyScalar(Math.exp(-ISLAND_DRAG * moonA * (1 - 0.85 * (s.diveMix || 0)) * dt));
       // A soft edge to the world, past the island's far side: speed away from the planet bleeds
       // off out there, and its pull brings you home. Nothing flies off for good.
       const rOut = s.pos.length();
