@@ -3,7 +3,7 @@
 // leaf cards, yellow blossom, a boulder (the planet's kind); plus the pond's water. Built in the study's units and
 // scaled up with the island, so it all keeps the study's proportions. Goes inside the moon's group.
 import { useLayoutEffect, useMemo, useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { rock } from './Props.jsx';
 import { T, rng, ISLAND_SCALE, ISLAND_OFFSET_Y } from './island.js';
@@ -156,15 +156,17 @@ function Rocks({ rocks }) {
   ));
 }
 
-// The pond's water: a sheet at the water line (tilted with the slope it lies in), dark with depth (its bed is a deep bowl), a
-// little lighter where it shoals at the shore. The ground hides whatever of it lies under the bank.
+// The pond's water: a sheet at the water line (tilted with the slope it lies in), drawn like the
+// planet's sea (Planet.jsx makeWaterMaterial): clear over the shallows and murkier the deeper
+// you look through it, the sky mirrored at grazing angles, drifting ripples, a little foam at the
+// shore. Each point carries the depth of water under it (aDepth, metres). The ground hides
+// whatever of the sheet lies under the bank.
 function pondGeometry() {
   const { x, z } = T.pond;
   // Rings follow the ragged shoreline out to just past it (EDGE of the way), well inside the bank
   // that stays level with the water, so the sheet's edge never shows above the ground.
-  const RINGS = 20, SEGS = 96, EDGE = 1.1;
-  const pos = [], col = [], idx = [];
-  const shallow = new THREE.Color(0.2, 0.27, 0.22), deep = new THREE.Color(0.06, 0.13, 0.15), c = new THREE.Color();
+  const RINGS = 24, SEGS = 96, EDGE = 1.1;
+  const pos = [], depth = [], idx = [];
   for (let i = 0; i <= RINGS; i++) {
     for (let j = 0; j < SEGS; j++) {
       const a = (j / SEGS) * Math.PI * 2;
@@ -172,9 +174,7 @@ function pondGeometry() {
       const px = x + Math.cos(a) * d, pz = z + Math.sin(a) * d;
       const wy = T.pond.waterAt(px, pz);
       pos.push(px, wy, pz);
-      const depth = Math.max(0, wy - T.height(px, pz));
-      c.copy(shallow).lerp(deep, THREE.MathUtils.smoothstep(depth, 0, 0.5));
-      col.push(c.r, c.g, c.b);
+      depth.push(ISLAND_SCALE * (wy - T.height(px, pz))); // below 0 under the bank
       if (i === 0) break; // the centre is one point
     }
   }
@@ -187,21 +187,97 @@ function pondGeometry() {
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute('aDepth', new THREE.Float32BufferAttribute(depth, 1));
   g.setIndex(idx);
   g.computeVertexNormals();
   return g;
 }
 
+const pondUniforms = {
+  uTime: { value: 0 },
+  uSky: { value: new THREE.Color('#9cc3e0') },
+  uUp: { value: new THREE.Vector3(-T.pond.gx, 1, -T.pond.gz).normalize() }, // the water's up (study frame)
+};
+function makePondMaterial() {
+  const mat = new THREE.MeshStandardMaterial({ roughness: 0.06, metalness: 0, transparent: true, depthWrite: false });
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, pondUniforms);
+    shader.vertexShader = `attribute float aDepth;
+varying float vDepth;
+varying vec3 vLocal;
+` + shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      vDepth = aDepth;
+      vLocal = position * ${ISLAND_SCALE.toFixed(4)}; // metres`);
+    shader.fragmentShader = `uniform float uTime;
+uniform vec3 uSky;
+uniform vec3 uUp;
+uniform mat3 normalMatrix;
+varying float vDepth;
+varying vec3 vLocal;
+` + shader.fragmentShader.replace('#include <lights_pars_begin>', `#include <lights_pars_begin>
+float pRipple( vec3 p ) {
+  return cnpNoise( p * 0.55 + vec3( uTime * 0.25, 0.0, uTime * 0.18 ) ) * 0.6
+       + cnpNoise( p * 1.7 - vec3( uTime * 0.3, uTime * 0.21, 0.0 ) ) * 0.3
+       + cnpNoise( p * 4.3 + vec3( 0.0, uTime * 0.5, uTime * 0.4 ) ) * 0.1;
+}
+`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        vec3 pUpV = normalize( normalMatrix * uUp );
+        float wDepth = max( 0.0, vDepth );
+        float wCosV = dot( pUpV, normalize( vViewPosition ) ); // 1 looking straight down, 0 grazing
+        {
+          // The sea's colours: dark slate-green over the shallows, falling away to near-black blue.
+          vec3 shallow = vec3( 0.05, 0.13, 0.13 );
+          vec3 mid = vec3( 0.015, 0.055, 0.075 );
+          vec3 deep = vec3( 0.003, 0.014, 0.03 );
+          diffuseColor.rgb = mix( mix( shallow, mid, smoothstep( 0.0, 1.8, wDepth ) ), deep, smoothstep( 1.8, 7.0, wDepth ) );
+          // Refraction (Snell, water 1.33): a slanting view goes farther through the water.
+          float wCosT = sqrt( max( 0.0, 1.0 - ( 1.0 - wCosV * wCosV ) / 1.77 ) );
+          float wPath = wDepth / max( wCosT, 0.05 );
+          diffuseColor.rgb = mix( diffuseColor.rgb, deep, smoothstep( 2.0, 9.0, wPath ) * 0.6 );
+          diffuseColor.a = mix( 0.22, 0.95, smoothstep( 0.0, 3.5, wPath ) );
+          if ( wCosV > 0.0 ) diffuseColor.a = max( diffuseColor.a, 1.0 - smoothstep( 0.06, 0.32, wCosV ) );
+          // Foam lapping at the shore.
+          float surf = sin( wDepth * 22.0 - uTime * 1.6 + cnpNoise( vLocal * 0.8 ) * 6.0 ) * 0.5 + 0.5;
+          float foam = ( 1.0 - smoothstep( 0.02, 0.3, wDepth ) ) * smoothstep( 0.55, 0.9, surf * cnpNoise( vLocal * 2.5 + uTime * 0.2 ) * 1.6 );
+          diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.85, 0.9, 0.9 ), foam * 0.5 );
+          diffuseColor.a = max( diffuseColor.a, foam * 0.8 );
+        }`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        {
+          // Ripples: tilt the surface normal by the slope of the ripple field (worked in the
+          // island's own frame, so they stay put on the pond as the moon turns).
+          vec3 t1 = normalize( cross( uUp, vec3( 0.0, 0.0, 1.0 ) ) );
+          vec3 t2 = cross( uUp, t1 );
+          float e = 0.12;
+          float h0 = pRipple( vLocal );
+          float gx = ( pRipple( vLocal + t1 * e ) - h0 ) / e;
+          float gy = ( pRipple( vLocal + t2 * e ) - h0 ) / e;
+          vec3 nL = normalize( uUp - ( t1 * gx + t2 * gy ) * 0.22 );
+          normal = normalize( normalMatrix * nL ) * faceDirection;
+        }`)
+      .replace('#include <opaque_fragment>', `{
+          // The sky mirrored at grazing angles (Fresnel), from above only.
+          float fres = pow( 1.0 - clamp( dot( normal, normalize( vViewPosition ) ), 0.0, 1.0 ), 5.0 );
+          float above = step( 0.0, faceDirection );
+          fres = max( fres, pow( 1.0 - clamp( wCosV, 0.0, 1.0 ), 5.0 ) );
+          outgoingLight = mix( outgoingLight, uSky, clamp( 0.04 + 0.96 * fres, 0.0, 1.0 ) * 0.75 * above );
+          diffuseColor.a = mix( diffuseColor.a, 1.0, fres * above );
+        }
+        #include <opaque_fragment>`);
+  };
+  return mat;
+}
+
 function Pond() {
   const geometry = useMemo(pondGeometry, []);
-  return (
-    <mesh geometry={geometry}>
-      {/* No environment map, so a glossy dark sheet reads as black: a little sky-blue glow stands
-          in for the sky it would reflect. */}
-      <meshStandardMaterial vertexColors roughness={0.3} metalness={0} emissive="#22363c" emissiveIntensity={0.6} />
-    </mesh>
-  );
+  const material = useMemo(makePondMaterial, []);
+  const { scene } = useThree();
+  useFrame((_, dt) => {
+    pondUniforms.uTime.value += dt;
+    if (scene.fog) pondUniforms.uSky.value.copy(scene.fog.color);
+  });
+  return <mesh geometry={geometry} material={material} />;
 }
 
 /** The island's plants and pond, at the BLDG study's scale. */
