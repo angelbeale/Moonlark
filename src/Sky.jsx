@@ -14,27 +14,33 @@ const STAR_RADIUS = 2500;
 // soft, slightly darkened edge and a wide faint halo from the air. Only its look changed: the
 // sunlight (the directional light below) is exactly as before.
 const SUN_DRAW_DISTANCE = 1800; // inside the sky dome
-const SUN_RADIUS_DEG = 2.6; // the disc's angular radius
-const SUN_HALO = 6; // the drawn square spans this many disc radii (room for the halo)
+const SUN_RADIUS_DEG = 3.6; // the disc's angular radius
+const SUN_HALO = 10; // the drawn square spans this many disc radii (room for the halo)
+const tmpLook = new THREE.Vector3();
 function makeSunMaterial() {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     fog: false,
-    uniforms: { uTint: { value: new THREE.Color('#fff6dc') }, uAir: { value: 1 } },
+    uniforms: { uTint: { value: new THREE.Color('#fff6dc') }, uAir: { value: 1 }, uLook: { value: 0 } },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
       void main() { vUv = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: /* glsl */ `
-      uniform vec3 uTint; uniform float uAir;
+      uniform vec3 uTint; uniform float uAir; uniform float uLook;
       varying vec2 vUv;
       void main() {
         float r = length(vUv) * ${SUN_HALO.toFixed(1)}; // in disc radii
         float disc = 1.0 - smoothstep(0.9, 1.03, r);
         float limb = 0.72 + 0.28 * sqrt(max(0.0, 1.0 - min(r, 1.0) * min(r, 1.0))); // darker toward the edge
         float halo = (0.22 * exp(-(r - 1.0) * 1.6) + 0.06 * exp(-(r - 1.0) * 0.45)) * step(1.0, r) * uAir;
-        vec3 col = uTint * (disc * limb * 1.35 + halo);
+        // Glare, stronger the more directly you look at it (uLook): a hot core for the bloom to
+        // flare, a wider bright halo, and faint streaks fixed to the screen, as a lens sees it.
+        float a = atan(vUv.y, vUv.x);
+        float rays = (pow(abs(cos(a * 3.0)), 60.0) + 0.6 * pow(abs(cos(a * 3.0 + 0.52)), 90.0)) * exp(-(r - 1.0) * 0.32) * step(1.0, r);
+        float glare = uLook * (0.55 * exp(-(r - 1.0) * 0.9) * step(1.0, r) + 0.35 * rays);
+        vec3 col = uTint * (disc * limb * (1.6 + 2.2 * uLook) + halo * (1.0 + 1.5 * uLook) + glare);
         float fade = 1.0 - smoothstep(0.75, 1.0, length(vUv)); // no square edge
         gl_FragColor = vec4(col * fade, 1.0);
       }`,
@@ -123,8 +129,7 @@ function makeStarMaterial(opacity) {
       varying vec3 vColor;
       void main() {
         // The brightest stars twinkle slightly.
-        float tw = 1.0 + 0.35 * step(1.6, aSize) * sin(uTime * (2.5 + fract(position.y * 0.013) * 3.0) + position.x * 0.37 + position.z * 0.11);
-        vColor = color * tw;
+        vColor = color; // steady: no twinkling
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         gl_PointSize = aSize * uPixel;
       }`,
@@ -282,6 +287,7 @@ export default function Sky() {
     skyMaterial.uniforms.uSun.value.copy(SUN_DIR);
     sun.current.position.copy(camera.position).addScaledVector(SUN_DIR, SUN_DRAW_DISTANCE);
     sun.current.quaternion.copy(camera.quaternion); // face the camera
+    sunMaterial.uniforms.uLook.value = THREE.MathUtils.smoothstep(camera.getWorldDirection(tmpLook).dot(SUN_DIR), 0.75, 0.995);
     sun.current.scale.setScalar(2 * SUN_DRAW_DISTANCE * Math.tan((SUN_RADIUS_DEG * Math.PI) / 180) * SUN_HALO);
     sunLight.current.position.copy(SUN_DIR).multiplyScalar(200);
     const { up, haze } = tmp;

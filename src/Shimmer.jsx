@@ -16,8 +16,9 @@ uniform float uAir;
 
 void mainUv(inout vec2 uv) {
   float dist = -getViewZ(readDepth(uv));
-  // Nothing close by; full strength from a few hundred metres; the sky (stars) a little less.
-  float k = smoothstep(60.0, 380.0, dist) * (1.0 - 0.55 * smoothstep(1500.0, 2400.0, dist));
+  // Nothing close by; full strength from a few hundred metres; none on the sky (the stars and
+  // sun hold still).
+  float k = smoothstep(60.0, 380.0, dist) * (1.0 - smoothstep(1300.0, 1700.0, dist));
   if (k * uAir < 0.001) return;
   // Rolling cells of warm air: a few drifting, warped waves (in pixels, so it looks the same at
   // any window size).
