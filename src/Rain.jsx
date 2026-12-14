@@ -1,6 +1,6 @@
 // Rain: fine streaks in a cube of air round the camera. Each drop has a fixed place in the world
 // (the cube wraps round as you move, so you fly past the drops rather than carrying them with
-// you), and falls along the planet's local "down" where you are. Only drawn in the north pole's
+// you), and falls along the planet's local "down" where you are. Only drawn in the wandering
 // rain zone (weather.js).
 import { useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';

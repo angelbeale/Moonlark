@@ -1,21 +1,32 @@
-// Weather: a small zone round the planet's north pole is always overcast and raining. `rain` is
+// Weather: a small zone, wandering slowly over the planet, is always overcast and raining. `rain` is
 // how far the camera is into it (0 outside, 1 well inside and near the ground), worked out each
 // frame by the sky (Sky.jsx) and read by the rain itself (Rain.jsx).
 import * as THREE from 'three';
 import { PLANET_RADIUS, SEA } from './world.js';
 
-export const RAIN_POLE = new THREE.Vector3(0, 1, 0); // the planet's north pole
-export const RAIN_INNER = 0.3; // rad from the pole: full rain inside this (about 30 m of ground)
+export const RAIN_CENTRE = new THREE.Vector3(0, 1, 0); // where the rain is now (unit direction; see rainCentreAt)
+export const RAIN_INNER = 0.3; // rad from its centre: full rain inside this (about 30 m of ground)
 export const RAIN_OUTER = 0.44; // rad: none beyond this
 export const RAIN_TOP = 140; // m above the sea: fading from about half this, gone by it
 
 export const WEATHER = { rain: 0, light: 1, mist: new THREE.Color() }; // mist: the haze colour there (linear), set by the sky
 
-/** How far the camera at `pos` is into the rain (0 … 1). */
-export function rainAt(pos) {
+/**
+ * The rain's centre at game time t (s): it drifts east about 0.4 m/s across the ground, its latitude
+ * swaying between about 60° N and 60° S, at rates that never quite repeat.
+ */
+export function rainCentreAt(t, out = RAIN_CENTRE) {
+  const lat = 1.05 * Math.sin(t * 0.0021 + 1.2) * (0.75 + 0.25 * Math.sin(t * 0.00073));
+  const lon = t * 0.0037 + 0.8 * Math.sin(t * 0.0013 + 0.4);
+  return out.set(Math.cos(lat) * Math.cos(lon), Math.sin(lat), Math.cos(lat) * Math.sin(lon));
+}
+
+/** How far the camera at `pos` is into the rain (0 … 1), the rain being where it is at time t. */
+export function rainAt(pos, t) {
   const r = pos.length();
-  const toPole = Math.acos(THREE.MathUtils.clamp(pos.dot(RAIN_POLE) / r, -1, 1));
-  const zone = 1 - THREE.MathUtils.smoothstep(toPole, RAIN_INNER, RAIN_OUTER);
+  rainCentreAt(t);
+  const toCentre = Math.acos(THREE.MathUtils.clamp(pos.dot(RAIN_CENTRE) / r, -1, 1));
+  const zone = 1 - THREE.MathUtils.smoothstep(toCentre, RAIN_INNER, RAIN_OUTER);
   const alt = r - (PLANET_RADIUS + SEA);
   return zone * (1 - THREE.MathUtils.smoothstep(alt, RAIN_TOP * 0.45, RAIN_TOP));
 }

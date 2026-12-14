@@ -188,7 +188,7 @@ function makeMaterial(uniforms, side) {
           alpha *= fade;
         }
         if (alpha < 0.003) discard;
-        // In the north pole's rain (weather.js): heavy grey rain cloud.
+        // In the wandering rain (weather.js): heavy grey rain cloud.
         // (col carries the cloud's own opacity, so the grey does too.)
         col = mix(col, uMist * alpha, uRain * 0.9);
         gl_FragColor = vec4(col, alpha);

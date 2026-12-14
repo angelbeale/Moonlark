@@ -73,10 +73,10 @@ const NIGHT_SKY_LIGHT = new THREE.Color('#2a3d6b'); // moonlit blue
 const SUN_NOON = new THREE.Color('#fff4e2');
 const SUN_GOLDEN = new THREE.Color('#ff9548');
 const WHITE = new THREE.Color('#ffffff');
-const OVERCAST = new THREE.Color('#8b9298'); // rain cloud grey (the north pole: weather.js)
+const OVERCAST = new THREE.Color('#8b9298'); // rain cloud grey (the wandering rain: weather.js)
 // The rain's mist: a darker grey, near the tone of the rained-on land, so it thickens the air
 // without bleaching trees and hills white.
-const RAIN_MIST = new THREE.Color('#5c6469');
+const RAIN_MIST = new THREE.Color('#41484c'); // dim, about as dark as wet foliage, so fogged trees fade rather than go pale
 const MOON_SKY_LIGHT = new THREE.Color('#8ea4d6'); // ambient under a bright moon
 const GROUND_BOUNCE = new THREE.Color('#8a9478');
 const UNDERWATER = new THREE.Color('#0f4a6b');
@@ -271,7 +271,7 @@ function makeSkyMaterial() {
         // Sun glow and disc as seen through the air.
         col += vec3(1.0, 0.85, 0.6) * pow(toward, 48.0) * 0.55 * (day + sunset);
 
-        // Overcast (the rain at the north pole): a low grey lid over everything.
+        // Overcast (in the wandering rain): a low grey lid over everything.
         col = mix(col, uGrey, uOvercast);
 
         // Thin upper air reads as deep blue, not grey.
@@ -327,8 +327,8 @@ export default function Sky() {
 
     // Haze: sky-coloured, thick near the ground, gone in space.
     haze.copy(NIGHT_HAZE).lerp(DAY_HAZE, day).lerp(SUNSET_HAZE, sunset * 0.45);
-    // The north pole's rain: overcast, grey and thick with haze.
-    const rain = (WEATHER.rain = rainAt(camera.position));
+    // The wandering rain (weather.js): overcast, grey and thick with haze.
+    const rain = (WEATHER.rain = rainAt(camera.position, WORLD_TIME.t));
     WEATHER.light = 0.25 + 0.75 * day;
     if (rain > 0) haze.lerp(tmp.c.copy(RAIN_MIST).multiplyScalar(0.2 + 0.8 * day), rain * 0.9);
     // The sky and clouds go the mist's own colour, so far trees and hills fade into it (the sky
@@ -338,7 +338,7 @@ export default function Sky() {
     skyMaterial.uniforms.uGrey.value.copy(haze).convertLinearToSRGB();
     starOpacity.value *= 1 - rain;
     fog.color.copy(haze);
-    fog.density = 0.0085 * density * (1 + 4 * rain);
+    fog.density = 0.0085 * density * (1 + 2.5 * rain);
     // Under the sea surface (and above the seabed): murky blue water.
     const camR = camera.position.length();
     if (camR < PLANET_RADIUS + SEA && camR > PLANET_RADIUS + PLANET.height(up) - 0.5) {

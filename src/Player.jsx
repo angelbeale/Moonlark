@@ -1,3 +1,4 @@
+import { RAIN_CENTRE } from './weather.js';
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Character, useCharacterRefs, animateCharacter } from './Bird.jsx';
@@ -243,9 +244,10 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     window.moonCentre = () => MOON.center.clone();
     window.islandPoint = (x, y, z) => islandToWorld(new THREE.Vector3(x, y, z), new THREE.Vector3(), true); // island-frame metres to world
     window.pondCentre = () => islandToWorld(new THREE.Vector3(T.pond.x * ISLAND_SCALE, POND_WATER_Y, T.pond.z * ISLAND_SCALE), new THREE.Vector3(), true);
-    // Stand near the north pole, in the rain (weather.js).
+    // Stand in the rain, a little off its centre (weather.js). (For tests.)
     window.toPole = () => {
-      const s = st.current, d = new THREE.Vector3(0, 1, 0).applyAxisAngle(new THREE.Vector3(1, 0, 0), 0.1);
+      const s = st.current, c = RAIN_CENTRE.clone();
+      const d = c.clone().applyAxisAngle(new THREE.Vector3(1, 0, 0).cross(c).normalize(), 0.1);
       s.pos.copy(d).multiplyScalar(groundRadius(PLANET, d));
       s.vel.set(0, 0, 0); s.up.copy(d); s.fwd.copy(tangentize(new THREE.Vector3(0, 0, 1), d)); s.face.copy(s.fwd); s.ground = PLANET;
     };
