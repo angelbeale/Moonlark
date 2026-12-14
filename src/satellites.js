@@ -1,12 +1,14 @@
 // Rock satellites: 200 irregular rocks spread evenly around the planet, 50–200 m above the
-// surface. They orbit with the moon (same axis, same period) and each tumbles slowly.
+// surface, every one wholly above the cloud base (in among the clouds or beyond them). They orbit with the moon (same axis, same period) and each tumbles slowly.
 import * as THREE from 'three';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { rock } from './Props.jsx';
 import { rng, PLANET_RADIUS, MOON_REACH, MOON_DIR, MOON_DISTANCE, MOON_AXIS, orbitAngle } from './world.js';
 
 const COUNT = 200;
 export const SATELLITE_SHAPES = 12; // distinct rock shapes, each drawn as one instanced mesh
-const MIN_ALT = 50;
+const CLOUD_BASE = 45; // m above the planet's radius (Clouds.jsx)
+const MIN_ALT = 50; // m: the lowest a rock's underside comes (just above the cloud base)
 const MAX_ALT = 200;
 const MAX_RADIUS = 10; // m: the largest rock's radius
 const ROCK_BULGE = 1.32; // the rock mesh reaches up to 1.32 × its scale
@@ -27,13 +29,16 @@ function generate() {
     const maxScale = MAX_RADIUS / (ROCK_BULGE * Math.max(stretch.x, stretch.y, stretch.z));
     const size = maxScale * (0.25 + 0.75 * r() * r());
     const scale = stretch.multiplyScalar(size);
-    // Altitude 50–200 m, kept clear of the moon (they orbit together, so clear now means clear always).
-    let alt = MIN_ALT + r() * (MAX_ALT - MIN_ALT);
+    // Altitude up to 200 m with the underside never below MIN_ALT, kept clear of the moon (they orbit
+    // together, so clear now means clear always).
+    const reach = ROCK_BULGE * Math.max(scale.x, scale.y, scale.z);
+    const low = MIN_ALT + reach;
+    let alt = low + r() * (MAX_ALT - low);
     const home = new THREE.Vector3();
     for (;;) {
       home.copy(dir).multiplyScalar(PLANET_RADIUS + alt);
-      if (home.distanceTo(moon) > MOON_REACH + MAX_RADIUS * ROCK_BULGE + 15 || alt <= MIN_ALT) break;
-      alt = Math.max(MIN_ALT, alt - 5);
+      if (home.distanceTo(moon) > MOON_REACH + MAX_RADIUS * ROCK_BULGE + 15 || alt <= low) break;
+      alt = Math.max(low, alt - 5);
     }
     out.push({
       shape: Math.floor(r() * SATELLITE_SHAPES),
@@ -51,6 +56,7 @@ function generate() {
 }
 
 export const SATELLITES = generate();
+if (typeof window !== 'undefined') window.satellites = SATELLITES; // (for tests)
 
 /** Move every satellite to where it is at time t. */
 export function updateSatellites(t) {
@@ -75,8 +81,12 @@ export const SATELLITE_GEOMETRIES = Array.from({ length: SATELLITE_SHAPES }, (_,
   let far = 0;
   for (let i = 0; i < p.count; i++) far = Math.max(far, Math.hypot(p.getX(i), p.getY(i), p.getZ(i)));
   if (far > 1.3) g.scale(1.3 / far, 1.3 / far, 1.3 / far);
-  g.computeVertexNormals();
-  return g.index ? g.toNonIndexed() : g;
+  // rock() hands back loose triangles: weld them again before re-shading, or every face comes out
+  // flat (the planet's stones are shaded smooth while still welded).
+  g.deleteAttribute('normal');
+  const welded = mergeVertices(g);
+  welded.computeVertexNormals();
+  return welded.toNonIndexed();
 });
 
 const qInv = new THREE.Quaternion();
