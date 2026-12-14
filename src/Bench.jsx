@@ -28,8 +28,17 @@ export default function Bench() {
     const up = spot.dir.clone();
     const side = new THREE.Vector3().crossVectors(up, Math.abs(up.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)).normalize();
     const ahead = new THREE.Vector3().crossVectors(side, up);
-    // Stand a little off the trunk so the view isn't blocked by it.
-    const ground = spot.base.clone().addScaledVector(side, 3);
+    // Stand in a gap between trunks (no tree within 3 m), near the densest spot.
+    const trees = FLORA.filter((it) => TREES.has(it.species) && it.body.name === 'Planet');
+    let ground = spot.base.clone();
+    search: for (let ring = 2; ring < 20; ring++) {
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * Math.PI * 2;
+        const p = spot.base.clone().addScaledVector(side, Math.cos(a) * ring).addScaledVector(ahead, Math.sin(a) * ring);
+        const d = p.clone().normalize();
+        if (trees.every((t) => t.dir.angleTo(d) * 100 > 3)) { ground = p; break search; }
+      }
+    }
     if (BENCH === 'orbit') return { pos: up.clone().multiplyScalar(320), look: new THREE.Vector3(), up: ahead };
     if (BENCH === 'canopy') return { pos: ground.clone().addScaledVector(up, 35).addScaledVector(ahead, -25), look: ground.clone().addScaledVector(ahead, 20), up };
     return { pos: ground.clone().addScaledVector(up, 4), look: ground.clone().addScaledVector(up, 3).addScaledVector(ahead, 30), up };
