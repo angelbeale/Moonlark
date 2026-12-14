@@ -1068,7 +1068,12 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       const minR = camGF.ground + 0.7;
       if (camGF.r < minR) desired.copy(camGF.origin).addScaledVector(camGF.dir, minR);
     }
-    camera.position.lerp(desired, 1 - Math.exp(-14 * dt));
+    // On the first frame (and after a respawn, which is a fresh state) the camera goes straight to
+    // its place: easing in from three.js's default spot near the planet's centre, it rose up through
+    // the inside of the planet, where the ground can't be seen, showing the bird alone for a moment.
+    if (!s.cameraPlaced || camera.position.distanceTo(desired) > 150) camera.position.copy(desired);
+    else camera.position.lerp(desired, 1 - Math.exp(-14 * dt));
+    s.cameraPlaced = true;
     camera.up.copy(up);
     camera.lookAt(target);
 
