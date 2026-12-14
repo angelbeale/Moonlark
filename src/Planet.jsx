@@ -8,6 +8,7 @@ import Glow from './Glow.jsx';
 import Grass from './Grass.jsx';
 import Clouds from './Clouds.jsx';
 import { GLOW } from './glow.js';
+import { zones } from './canopy.js';
 import {
   PLANET, MOON, SEA, ATMOSPHERE_THICKNESS,
 } from './world.js';
@@ -21,6 +22,11 @@ const C = {
   forest: new THREE.Color('#3e6235'),
   rock: new THREE.Color('#77706a'),
   rockDark: new THREE.Color('#57524d'),
+  // Zones (from the floating island): meadow under the planting, pale walkways, arid sand.
+  meadow: new THREE.Color('#76803f'),
+  path: new THREE.Color('#e6d9bb'),
+  desert: new THREE.Color('#d8c18c'),
+  desertDark: new THREE.Color('#b99d6c'),
   moonLow: new THREE.Color('#4a4a4f'),
   moonMid: new THREE.Color('#626267'),
   moonHigh: new THREE.Color('#7a7a7f'),
@@ -38,6 +44,11 @@ function planetColor(out, h, slope, d) {
   const n2 = colorNoise(d, 61);
   // Vegetation: lush in the lowlands, drier higher up, patches of darker forest floor.
   out.copy(C.grass).lerp(C.forest, sm(0.45, 0.75, n) * 0.8).lerp(C.grassDry, sm(4, 8, h) * 0.7 + n2 * 0.15);
+  // Zones: meadow green under the planting, sand on arid ground, pale bare walkways.
+  const z = zones(d);
+  out.lerp(C.meadow, z.green * 0.6);
+  out.lerp(C.desert.clone().lerp(C.desertDark, n2), z.arid * 0.9);
+  out.lerp(C.path, z.path * 0.9);
   // Beaches and the seabed.
   out.lerp(C.sand, 1 - sm(SEA + 0.4, SEA + 1.0, h));
   out.lerp(C.wetSand, 1 - sm(SEA - 0.2, SEA + 0.35, h));

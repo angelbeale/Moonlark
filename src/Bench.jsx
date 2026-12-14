@@ -5,7 +5,8 @@ import { useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { FLORA } from './flora.js';
-import { SUN_DIR } from './world.js';
+import { SUN_DIR, PLANET, SEA, rng, randomUnit } from './world.js';
+import { zones, forestNoise } from './canopy.js';
 
 const TREES = new Set(['broadleaf', 'spreader', 'birch', 'pine', 'giant']);
 const params = new URLSearchParams(location.search);
@@ -25,9 +26,48 @@ function densestForest() {
   return best;
 }
 
+/**
+ * ?bench=path: standing on a walkway between green planting, looking along it.
+ * ?bench=arid: on open arid ground. Both 2 m up, sunlit with &day.
+ */
+function zoneView(kind) {
+  const r = rng(99);
+  const ok = (d) => {
+    const h = PLANET.height(d);
+    if (h < SEA + 1.5 || h > 7) return false;
+    if (DAY && d.dot(SUN_DIR) < 0.5) return false;
+    const z = zones(d);
+    return kind === 'path' ? z.path > 0.9 && forestNoise(d) > 0.68 && h > 2.5 : z.arid > 0.95;
+  };
+  let d = null;
+  for (let i = 0; i < 200000 && !d; i++) {
+    const t = randomUnit(r);
+    if (ok(t)) d = t;
+  }
+  if (!d) return null;
+  const up = d.clone();
+  const side = new THREE.Vector3().crossVectors(up, Math.abs(up.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)).normalize();
+  const fwd = new THREE.Vector3().crossVectors(side, up);
+  // Look the way the walkway runs (the direction that stays on it longest), or anywhere on arid ground.
+  let best = fwd, score = -1;
+  for (let k = 0; k < 24 && kind === 'path'; k++) {
+    const a = (k / 24) * Math.PI * 2;
+    const dir = fwd.clone().multiplyScalar(Math.cos(a)).addScaledVector(side, Math.sin(a));
+    let s = 0;
+    for (let m = 2; m <= 14; m += 2) s += zones(d.clone().addScaledVector(dir, m / PLANET.radius).normalize()).path;
+    if (s > score) { score = s; best = dir; }
+  }
+  const ground = d.clone().multiplyScalar(PLANET.radius + PLANET.height(d));
+  return { pos: ground.clone().addScaledVector(up, 2), look: ground.clone().addScaledVector(up, 1.2).addScaledVector(best, 20), up };
+}
+
 export default function Bench() {
   const { camera, gl } = useThree();
   const view = useMemo(() => {
+    if (BENCH === 'path' || BENCH === 'arid') {
+      const v = zoneView(BENCH);
+      if (v) return v;
+    }
     const spot = densestForest();
     const up = spot.dir.clone();
     const side = new THREE.Vector3().crossVectors(up, Math.abs(up.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)).normalize();

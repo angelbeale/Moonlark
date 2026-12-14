@@ -6,6 +6,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { PLANET, SEA, CRATERS, rng, randomUnit } from './world.js';
 import { slopeAt, forestNoise } from './flora.js';
+import { zones } from './canopy.js';
 
 const TUFTS = 120000;
 const CELLS = 9; // patches: the planet is cut into a CELLS³ grid of direction cells (~11 m across)
@@ -65,9 +66,11 @@ function placeTufts() {
     if (slope > 0.5) continue;
     const beach = THREE.MathUtils.smoothstep(h, SEA + 0.9, SEA + 1.6);
     const forest = THREE.MathUtils.smoothstep(forestNoise(d), 0.5, 0.85);
-    const chance = beach * (1 - slope * 1.6) * (1 - 0.55 * forest);
+    const z = zones(d);
+    // As on the island: none on the walkways, thinner among the shrubs, sparse on arid sand.
+    const chance = beach * (1 - slope * 1.6) * (1 - 0.55 * forest) * (1 - z.path) * (1 - 0.5 * z.green) * (1 - 0.7 * z.arid);
     if (r() > chance) continue;
-    out.push({ d, h, scale: 0.6 + r() * 0.8, twist: r() * Math.PI * 2, dry: THREE.MathUtils.smoothstep(h, 4, 8) + (r() - 0.5) * 0.3, pick: r(), forest });
+    out.push({ d, h, scale: 0.6 + r() * 0.8, twist: r() * Math.PI * 2, dry: THREE.MathUtils.smoothstep(h, 4, 8) + (r() - 0.5) * 0.3, pick: r(), green: z.green });
   }
   return out;
 }
@@ -140,7 +143,7 @@ function GrassPatch({ geometry, material, tufts, patchRef }) {
       sc.set(t.scale, t.scale * (0.8 + 0.4 * (1 - t.dry)), t.scale);
       mesh.setMatrixAt(i, m.compose(pos, q, sc));
       // As on the island: pale straw on open ground, greener where the trees grow.
-      const list = t.forest + (1 - THREE.MathUtils.clamp(t.dry, 0, 1)) * 0.3 > 0.5 ? GRASS_GREEN : GRASS_DRY;
+      const list = t.green > 0.4 ? GRASS_GREEN : GRASS_DRY;
       mesh.setColorAt(i, c.copy(list[Math.floor(t.pick * list.length)]));
     });
     mesh.instanceMatrix.needsUpdate = true;

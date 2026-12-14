@@ -2,6 +2,7 @@
 // trees are grown branch by branch (ezTree.js) with leaf cards; the rest are built once from noise-displaced primitives with baked vertex colours (bark detail, foliage
 // shading, rock crevices and moss), then drawn as instanced meshes.
 import { useLayoutEffect, useMemo, useRef } from 'react';
+import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { mergeVertices, mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { rng } from './world.js';
@@ -405,8 +406,12 @@ const BUILDERS = {
   flowerBush: (r) => bush(r, true),
   boulder: (r) => [rock(r, { angular: false, moss: true, base: col('#8a857c'), detailLevel: 2 })],
   shard: (r) => [rock(r, { angular: true, moss: true, base: col('#7a7672'), detailLevel: 2 })],
+  desertBoulder: (r) => [rock(r, { angular: false, moss: false, base: col('#b0a08a'), detailLevel: 2 })],
+  desertShard: (r) => [rock(r, { angular: true, moss: false, base: col('#a29482'), detailLevel: 2 })],
   moonRock: (r) => [facetedRock(r, { axes: V(0.8 + r() * 0.4, 0.6 + r() * 0.7, 0.7 + r() * 0.4), cleaves: 12, chips: 16, base: col('#6a6a6f') })],
   giant: (r) => ezTree('giant', r, buttressRoots),
+  savanna: (r) => ezTree('savanna', r),
+  twig: (r) => ezTree('twig', r),
 };
 
 function softLeaves(mat) {
@@ -451,21 +456,86 @@ function instanceMatrix(it, m) {
   return m.compose(tmpPos, tmpQ, it.scale);
 }
 
+/*
+ * Culling: only plants above the camera's horizon and inside its view are drawn. The planet is
+ * small, so from near the ground most of it is out of sight; without this every plant on the
+ * whole planet is drawn every frame. Worked out once per frame per set of items (a tree's
+ * wood and leaves share it), and only redone when the camera has moved or turned.
+ */
+const CULL = new WeakMap(); // items -> { key, idx, count }
+const cullFrustum = new THREE.Frustum();
+const cullMatrix = new THREE.Matrix4();
+const cullInverse = new THREE.Matrix4();
+const cullCam = new THREE.Vector3();
+const cullSphere = new THREE.Sphere();
+const cullDir = new THREE.Vector3();
+function visibleItems(items, mesh, camera) {
+  let c = CULL.get(items);
+  if (!c) CULL.set(items, (c = { key: null, idx: new Int32Array(items.length), count: 0, frame: -1 }));
+  const e = camera.matrixWorld.elements, w = mesh.matrixWorld.elements;
+  // Redo only when the camera (or the body) moved more than ~0.3 m or turned more than ~2°.
+  const key = [e[12], e[13], e[14], e[8], e[9], e[10], w[12], w[13], w[14]];
+  if (c.key && Math.abs(key[0] - c.key[0]) + Math.abs(key[1] - c.key[1]) + Math.abs(key[2] - c.key[2]) < 0.3 &&
+      Math.abs(key[3] - c.key[3]) + Math.abs(key[4] - c.key[4]) + Math.abs(key[5] - c.key[5]) < 0.035 &&
+      Math.abs(key[6] - c.key[6]) + Math.abs(key[7] - c.key[7]) + Math.abs(key[8] - c.key[8]) < 0.3) return c;
+  c.key = key;
+  cullCam.copy(camera.position).applyMatrix4(cullInverse.copy(mesh.matrixWorld).invert());
+  cullFrustum.setFromProjectionMatrix(cullMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(mesh.matrixWorld));
+  let n = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const reach = it.height + 6; // tall crowns and wide spreaders peek over the horizon
+    // Horizon: the camera must be above the plant's ground plane, lowered by the plant's height.
+    if (cullCam.dot(it.dir) < it.base.length() - reach) continue;
+    cullSphere.center.copy(it.base).addScaledVector(cullDir.copy(it.dir), it.height * 0.5);
+    cullSphere.radius = reach;
+    if (!cullFrustum.intersectsSphere(cullSphere)) continue;
+    c.idx[n++] = i;
+  }
+  c.count = n;
+  return c;
+}
+
 function SpeciesVariant({ geometry, material, items }) {
   const ref = useRef();
-  useLayoutEffect(() => {
-    const mesh = ref.current;
+  const all = useMemo(() => {
     const m = new THREE.Matrix4();
     const c = new THREE.Color();
+    const matrices = new Float32Array(items.length * 16);
+    const colors = new Float32Array(items.length * 3);
     items.forEach((it, i) => {
-      mesh.setMatrixAt(i, instanceMatrix(it, m));
-      mesh.setColorAt(i, c.setRGB(it.tint, it.tint, it.tint).offsetHSL(it.hue, 0, 0));
+      instanceMatrix(it, m).toArray(matrices, i * 16);
+      c.setRGB(it.tint, it.tint, it.tint).offsetHSL(it.hue, 0, 0).toArray(colors, i * 3);
     });
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
+    return { matrices, colors };
   }, [items]);
-  return <instancedMesh ref={ref} args={[geometry, material, items.length]} />;
+  useLayoutEffect(() => {
+    const mesh = ref.current;
+    mesh.instanceMatrix.array.set(all.matrices);
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.setColorAt(0, new THREE.Color()); // makes instanceColor
+    mesh.instanceColor.array.set(all.colors);
+    mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
+    mesh.userData.shown = null;
+  }, [all]);
+  useFrame(({ camera }) => {
+    const mesh = ref.current;
+    if (!mesh) return;
+    const v = visibleItems(items, mesh, camera);
+    if (mesh.userData.shown === v.key) return; // already showing this set
+    mesh.userData.shown = v.key;
+    const M = mesh.instanceMatrix.array, C = mesh.instanceColor.array;
+    for (let k = 0; k < v.count; k++) {
+      const i = v.idx[k];
+      M.set(all.matrices.subarray(i * 16, i * 16 + 16), k * 16);
+      C.set(all.colors.subarray(i * 3, i * 3 + 3), k * 3);
+    }
+    mesh.count = v.count;
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.instanceColor.needsUpdate = true;
+  });
+  return <instancedMesh ref={ref} args={[geometry, material, items.length]} frustumCulled={false} />;
 }
 
 export default function Flora({ body }) {

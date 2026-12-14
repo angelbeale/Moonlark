@@ -3,7 +3,7 @@
 // dead snags higher up, bare rock on steep and alpine ground, and boulders on the moon.
 import * as THREE from 'three';
 import { PLANET, MOON, SEA, rng, randomUnit } from './world.js';
-import { forestNoise, canopyMask } from './canopy.js';
+import { forestNoise, canopyMask, zones } from './canopy.js';
 
 /** variants: how many distinct shapes are generated; collide: trunk/rock radius at scale 1 (0 = walk through). */
 export const SPECIES = {
@@ -21,6 +21,10 @@ export const SPECIES = {
   shard: { variants: 4, collide: 0.7 },
   moonRock: { variants: 4, collide: 0.8 },
   giant: { variants: 6, collide: 0.85 }, // canopy trees: tall trunks holding up the high canopy
+  savanna: { variants: 3, collide: 0.4 }, // airy, flat-crowned trees out on the arid ground
+  twig: { variants: 3, collide: 0 }, // dry, twiggy bushes on the arid ground
+  desertBoulder: { variants: 4, collide: 0.8 }, // bare, sand-coloured stones (no moss)
+  desertShard: { variants: 4, collide: 0.7 },
 };
 
 const Y = new THREE.Vector3(0, 1, 0);
@@ -43,10 +47,10 @@ function slopeAt(body, d) {
 }
 
 
-const SINK = { spreader: 0.2, broadleaf: 0.15, birch: 0.12, pine: 0.15, palm: 0.1, kelp: 0.1, coral: 0.12, dead: 0.15, bush: 0.15, flowerBush: 0.15, boulder: 0.32, shard: 0.3, moonRock: 0.35, giant: 0.25 };
-const TREE_HEIGHT = { broadleaf: 12, birch: 14, pine: 18, spreader: 15, giant: 28 };
+const SINK = { spreader: 0.2, broadleaf: 0.15, birch: 0.12, pine: 0.15, palm: 0.1, kelp: 0.1, coral: 0.12, dead: 0.15, bush: 0.15, flowerBush: 0.15, boulder: 0.32, shard: 0.3, moonRock: 0.35, giant: 0.25, savanna: 0.15, twig: 0.1, desertBoulder: 0.32, desertShard: 0.3 };
+const TREE_HEIGHT = { broadleaf: 12, birch: 14, pine: 18, spreader: 15, giant: 28, savanna: 9, twig: 2 };
 const EZ_TREES = new Set(Object.keys(TREE_HEIGHT));
-const ROCKS = new Set(['boulder', 'shard', 'moonRock']);
+const ROCKS = new Set(['boulder', 'shard', 'moonRock', 'desertBoulder', 'desertShard']);
 
 function makeItem(species, body, d, r, scale) {
   const isRock = ROCKS.has(species);
@@ -97,11 +101,11 @@ function generatePlanet() {
     for (const [name, p] of table) if ((u -= p) <= 0) return name;
     return table[table.length - 1][0];
   };
-  const addRock = (d, steep) => {
-    const species = steep || r() < 0.35 ? 'shard' : 'boulder';
-    const scale = 0.35 + r() ** 2.2 * 2.6;
-    out.push(makeItem(species, PLANET, d, r, scale));
-    if (scale > 1.3) scatterPebbles(out, PLANET, d, r, scale, species);
+  const addRock = (d, steep, pebbles = false, rr = r) => {
+    const species = steep || rr() < 0.35 ? 'shard' : 'boulder';
+    const scale = 0.35 + rr() ** 2.2 * 2.6;
+    out.push(makeItem(species, PLANET, d, rr, scale));
+    if (scale > 1.3 || pebbles) scatterPebbles(out, PLANET, d, rr, Math.max(scale, 0.8), species);
     count.rock++;
   };
 
@@ -153,6 +157,12 @@ function generatePlanet() {
       continue;
     }
 
+    // Green planting, walkways and arid ground are filled by their own passes (below).
+    if (h < ZONE_TOP) {
+      const z = zones(d);
+      if (z.green > 0.35 || z.arid > 0.5 || z.path > 0.3) continue;
+    }
+
     const lowland = h < 4.8;
     const forest = THREE.MathUtils.smoothstep(f, 0.35, 0.8);
     const treeDensity = (lowland ? 0.05 + 0.3 * forest : 0.03 + 0.14 * forest) * (1 - slope);
@@ -171,9 +181,72 @@ function generatePlanet() {
       addRock(d, slope > 0.35);
     }
   }
+  zonedPasses(out, makeItem, addRock);
+
   // No bare dead trees. They are still placed above (so every other plant keeps its spot) and
   // dropped here.
   return out.filter((item) => item.species !== 'dead');
+}
+
+const ZONE_TOP = 8; // zones apply below this height (above it: pines and alpine rock)
+
+/**
+ * The island's planting, at planet scale: in green zones trees stand close enough for their
+ * crowns to meet, over a carpet of leafy shrubs, some in flower; walkways stay bare. Arid zones
+ * are sand with boulders, scattered stones, a few twiggy bushes and the odd airy tree.
+ */
+function zonedPasses(out, makeItem, addRock) {
+  const r = rng(4242);
+  const pick = (table) => {
+    let u = r();
+    for (const [name, p] of table) if ((u -= p) <= 0) return name;
+    return table[table.length - 1][0];
+  };
+  const SAMPLES = 60000; // about one per 2 m² of the planet
+  for (let i = 0; i < SAMPLES; i++) {
+    const d = randomUnit(r);
+    const u = r();
+    const h = PLANET.height(d);
+    if (h < SEA + 1.1 || h >= ZONE_TOP) continue;
+    const slope = slopeAt(PLANET, d);
+    if (slope > 0.55) continue;
+    const z = zones(d);
+    if (z.path > 0.3) continue; // walkways stay bare
+
+    if (z.green > 0.35) {
+      const g = z.green;
+      const tree = 0.1 * g * (1 - slope), shrub = 0.5 * g;
+      if (u < tree) {
+        const species = h < 4.8
+          ? pick([['broadleaf', 0.4], ['spreader', 0.2], ['birch', 0.25], ['pine', 0.15]])
+          : pick([['pine', 0.55], ['birch', 0.35], ['broadleaf', 0.1]]);
+        out.push(makeItem(species, PLANET, d, r, 0.7 + r() * 0.55));
+      } else if (u < tree + shrub) {
+        out.push(makeItem(r() < 0.25 ? 'flowerBush' : 'bush', PLANET, d, r, 1.0 + r() * 0.8));
+      } else if (u < tree + shrub + 0.004) {
+        addRock(d, false); // a boulder in among the shrubs
+      }
+    } else if (z.arid > 0.5) {
+      const a = z.arid;
+      if (u < 0.02 * a) {
+        const species = slope > 0.35 || r() < 0.35 ? 'desertShard' : 'desertBoulder';
+        const scale = 0.35 + r() ** 2.2 * 2.6;
+        out.push(makeItem(species, PLANET, d, r, scale));
+        scatterPebbles(out, PLANET, d, r, Math.max(scale, 0.8), species);
+      } else if (u < 0.07 * a) {
+        // Loose stones.
+        const it = makeItem(r() < 0.4 ? 'desertShard' : 'desertBoulder', PLANET, d, r, 0.12 + r() ** 2 * 0.35);
+        it.radius = 0;
+        out.push(it);
+      } else if (u < 0.082 * a) {
+        out.push(makeItem('twig', PLANET, d, r, 0.8 + r() * 0.6));
+      } else if (u < 0.085 * a && slope < 0.3) {
+        out.push(makeItem('savanna', PLANET, d, r, 0.8 + r() * 0.4));
+      } else if (u < 0.089 * a) {
+        out.push(makeItem('bush', PLANET, d, r, 0.5 + r() * 0.5)); // the odd stray shrub
+      }
+    }
+  }
 }
 
 function generateMoon() {

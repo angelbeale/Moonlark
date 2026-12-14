@@ -14,6 +14,23 @@ export function forestNoise(d) {
   return THREE.MathUtils.clamp(0.5 + n * 0.45, 0, 1);
 }
 
+/**
+ * Ground zones, as on the floating island: dense green planting with bare walkways winding
+ * through it, and sparse arid ground (sand, boulders, stones) where the forest noise is low.
+ *   green: 0..1, planting as dense as the island's (off the walkways)
+ *   arid:  0..1, sand and stones
+ *   path:  0..1, a bare walkway (only through green and meadow ground)
+ */
+export function zones(d) {
+  const f = forestNoise(d);
+  const arid = 1 - smooth(0.26, 0.4, f);
+  // Walkways: where a smooth wavy field crosses zero, a ribbon about 3 m wide.
+  const v = Math.sin(9.3 * d.x + 2.0 * Math.sin(6.1 * d.z + 0.7)) + 0.8 * Math.sin(7.9 * d.y + 1.9 * Math.sin(5.3 * d.x + 1.1) + 0.4);
+  const path = (1 - smooth(0.09, 0.17, Math.abs(v))) * (1 - arid);
+  const green = smooth(0.5, 0.62, f) * (1 - path);
+  return { green, arid, path };
+}
+
 /** How much canopy covers a direction (0 none … 1 full): dense forest, away from beaches and peaks. */
 export function canopyMask(d) {
   const h = PLANET.height(d);
