@@ -27,6 +27,8 @@ export const PLANT_SIZE = 0.6;
 const K = PLANT_SIZE, MORE = 1 / (K * K);
 // The trees (grove and savanna) are drawn larger than the rest of the planting.
 const TREE = 1.6;
+// ...and so are the shrubs, a little (their leaf cards too: see IslandPlants.jsx).
+export const SHRUB = 1.25;
 // Clear of the pond by at least `margin` (study units) out from its shore.
 const dry = (x, z, margin) => (T.pondD(x, z) - 1) * T.pond.r > margin;
 
@@ -96,7 +98,7 @@ function growVegetation(seed) {
     const g = T.green(p.x, p.z);
     if (rand() < g * g || (rand() < 0.015 && T.path(p.x, p.z) < 0.05)) {
       if (!dry(p.x, p.z, 0.9)) continue;
-      shrub(p.x, p.z, (0.35 + rand() * 0.45) * K, rand() < 0.2 ? SILVER : SHRUB_GREENS);
+      shrub(p.x, p.z, (0.35 + rand() * 0.45) * K * SHRUB, rand() < 0.2 ? SILVER : SHRUB_GREENS);
       n++;
     }
   }

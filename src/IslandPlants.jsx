@@ -7,7 +7,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { rock } from './Props.jsx';
 import { T, rng, ISLAND_SCALE, ISLAND_OFFSET_Y } from './island.js';
-import { islandPlants, buildTrees, buildCardCloud, PLANT_SIZE } from './islandPlants.js';
+import { islandPlants, buildTrees, buildCardCloud, PLANT_SIZE, SHRUB } from './islandPlants.js';
 import { leafTexture } from './islandTree.js';
 import { ISLAND_TO_MOON } from './world.js';
 
@@ -134,7 +134,7 @@ function Trees({ trees }) {
 
 // Shrubs: leafy volumes filled with small-leaf cards.
 function Foliage({ foliage }) {
-  const g = useMemo(() => buildCardCloud(foliage, { cardSize: 0.42 * PLANT_SIZE, perArea: 34 / PLANT_SIZE, seed: 2 }), [foliage]);
+  const g = useMemo(() => buildCardCloud(foliage, { cardSize: 0.42 * PLANT_SIZE * SHRUB, perArea: 34 / PLANT_SIZE / (SHRUB * SHRUB), seed: 2 }), [foliage]);
   return <mesh geometry={g} material={leafMaterial('small')} />;
 }
 
