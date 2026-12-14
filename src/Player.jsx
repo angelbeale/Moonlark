@@ -13,7 +13,28 @@ import {
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
-import { T, ISLAND_SCALE, POND_WATER_Y, topPoint } from './island.js';
+import { T, ISLAND_SCALE, ISLAND_OFFSET_Y, POND_WATER_Y, topPoint } from './island.js';
+import { islandPlants } from './islandPlants.js';
+import { PRESETS } from './islandTree.js';
+
+// The island's solid things: its boulders (the pond's rock too) and tree trunks, as upright
+// cylinders in island metres { base, radius, height }. (Its steps are flat: you walk over them.)
+let moonColliders = null;
+function getMoonColliders() {
+  if (moonColliders) return moonColliders;
+  const S = ISLAND_SCALE;
+  const at = (p) => new THREE.Vector3(p.x * S, p.y * S + ISLAND_OFFSET_Y, p.z * S);
+  const { rocks, trees } = islandPlants();
+  moonColliders = [
+    // (The boulder mesh reaches about 1.1 × its scale across, 0.72 × as high: Props.jsx rock().)
+    ...rocks.map((b) => ({ base: at(b.p).addScaledVector(Y_UP, -b.scale * S * 0.5), radius: b.scale * S * 1.05, height: b.scale * S * 1.3 })),
+    ...trees
+      .filter((t) => (PRESETS[t.kind]?.radius?.[0] ?? 0) > 0.1)
+      .map((t) => ({ base: at(t.p), radius: PRESETS[t.kind].radius[0] * t.scale * S * 0.8, height: 6 })),
+  ];
+  return moonColliders;
+}
+const Y_UP = new THREE.Vector3(0, 1, 0);
 
 const V = () => new THREE.Vector3();
 
@@ -243,6 +264,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     window.zoneInfo = () => islandOverTop(st.current.pos);
     window.islandUpNow = () => islandUp(new THREE.Vector3());
     window.moonCentre = () => MOON.center.clone();
+    window.moonColliders = () => getMoonColliders().map((c) => ({ at: islandToWorld(c.base, new THREE.Vector3(), true), radius: c.radius, height: c.height }));
     window.islandPoint = (x, y, z) => islandToWorld(new THREE.Vector3(x, y, z), new THREE.Vector3(), true); // island-frame metres to world
     window.pondCentre = () => islandToWorld(new THREE.Vector3(T.pond.x * ISLAND_SCALE, POND_WATER_Y, T.pond.z * ISLAND_SCALE), new THREE.Vector3(), true);
     // Stand in the rain, a little off its centre (weather.js). (For tests.)
@@ -431,6 +453,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
   /* ---------- Simulation ---------- */
   const tmp = useRef({
     splashAt: new THREE.Vector3(),
+    mUp: new THREE.Vector3(),
+    mBase: new THREE.Vector3(),
     up: V(), upAxis: V(), islandUp: V(), right: V(), wish: V(), vTan: V(), d: V(), g: V(), rel: V(), thrust: V(), heading: V(), vert: V(), vel: V(), liftDir: V(), across: V(), q: new THREE.Quaternion(), tumbleAxis: V(0.6, 0.3, 0.74).normalize(), target: V(), desired: V(), knockAt: V(), knockN: V(), m: new THREE.Matrix4(),
   }).current;
 
@@ -991,6 +1015,30 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         if (into < 0) {
           if (!s.broken) knock(s, -into, tmp.knockN.copy(d).divideScalar(dist));
           s.vel.addScaledVector(d, -into / dist);
+        }
+      }
+    }
+
+    // ...and the island's: its boulders (the pond rock among them) and tree trunks.
+    if (s.ground === MOON || s.overIsland) {
+      const mUp = islandToWorld(Y_UP, tmp.mUp, false);
+      for (const c of getMoonColliders()) {
+        islandToWorld(c.base, tmp.mBase, true);
+        d.copy(s.pos).sub(tmp.mBase);
+        const reach = c.radius + 4;
+        if (d.lengthSq() > reach * reach) continue;
+        const above = d.dot(mUp);
+        if (above > c.height || above < -1) continue;
+        d.addScaledVector(mUp, -above);
+        const dist = d.length();
+        const min = c.radius + 0.3;
+        if (dist < min && dist > 1e-5) {
+          s.pos.addScaledVector(d, (min - dist) / dist);
+          const into = s.vel.dot(d) / dist;
+          if (into < 0) {
+            if (!s.broken) knock(s, -into, tmp.knockN.copy(d).divideScalar(dist));
+            s.vel.addScaledVector(d, -into / dist);
+          }
         }
       }
     }
