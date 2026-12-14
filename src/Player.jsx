@@ -5,7 +5,8 @@ import { Character, useCharacterRefs, animateCharacter } from './Bird.jsx';
 import { COLLIDERS, FLORA } from './flora.js';
 import { SATELLITES, SAT_SPEED, updateSatellites, satelliteContact } from './satellites.js';
 import * as THREE from 'three';
-import Feathers, { emitImpact, emitCrash, emitSplash, emitWake } from './Feathers.jsx';
+import Feathers, { emitImpact, emitCrash, emitSplash } from './Feathers.jsx';
+import { updateWake } from './wake.js';
 import Craters, { addCrater } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import {
@@ -1082,7 +1083,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const grounded = !!s.ground || !!s.onSatStand;
     const floating = (s.ground === PLANET && !s.under && SEA - PLANET.height(rel.copy(s.pos).sub(PLANET.center).normalize()) > FLOAT_DEPTH)
       || (s.ground === MOON && groundFrame(MOON, s.pos, moonGF).water); // on the island's pond
-    if (floating) emitWake(s.pos, up, s.vel, dt, s.ground === MOON); // froth round the bird and behind it as it swims
+    updateWake(dt, floating, s.pos, s.ground === MOON); // foam round the bird and behind it as it swims (drawn by the water)
     animateCharacter(
       refs,
       {

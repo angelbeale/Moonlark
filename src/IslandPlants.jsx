@@ -10,6 +10,7 @@ import { T, rng, ISLAND_SCALE, ISLAND_OFFSET_Y } from './island.js';
 import { islandPlants, buildTrees, buildCardCloud, PLANT_SIZE, SHRUB } from './islandPlants.js';
 import { leafTexture } from './islandTree.js';
 import { ISLAND_TO_MOON } from './world.js';
+import { WAKE_GLSL, wakePond } from './wake.js';
 
 const wind = { value: 0 };
 
@@ -236,6 +237,7 @@ const ROCK_OUTLINE = pondRockOutline();
 if (typeof window !== 'undefined') window.pondRockOutline = ROCK_OUTLINE; // (for tests)
 
 const pondUniforms = {
+  uWake: { value: wakePond },
   uRockC: { value: ROCK_OUTLINE.centre },
   uRockR: { value: ROCK_OUTLINE.radii },
   uTime: { value: 0 },
@@ -255,6 +257,7 @@ varying vec3 vLocal;
     shader.fragmentShader = `uniform float uTime;
 uniform vec2 uRockC;
 uniform float uRockR[${ROCK_BINS}];
+${WAKE_GLSL}
 uniform vec3 uSky;
 uniform vec3 uUp;
 uniform mat3 normalMatrix;
@@ -290,7 +293,7 @@ float pRipple( vec3 p ) {
           int rI = int( mod( floor( rBin ), ${ROCK_BINS.toFixed(1)} ) );
           int rJ = int( mod( float( rI + 1 ), ${ROCK_BINS.toFixed(1)} ) );
           float rockOut = length( rd ) - mix( uRockR[rI], uRockR[rJ], fract( rBin ) );
-          float fDepth = min( wDepth, max( rockOut, 0.0 ) * 0.5 );
+          float fDepth = min( min( wDepth, max( rockOut, 0.0 ) * 0.5 ), wakeDepth( vLocal, true, 0.22 ) ); // (and round the swimming bird: wake.js)
           float surf = sin( fDepth * 22.0 - uTime * 1.6 + cnpNoise( vLocal * 0.8 ) * 6.0 ) * 0.5 + 0.5;
           float foam = ( 1.0 - smoothstep( 0.02, 0.45, fDepth ) ) * smoothstep( 0.5, 0.85, surf * cnpNoise( vLocal * 2.5 + uTime * 0.2 ) * 1.7 );
           foam = max( foam, 1.0 - smoothstep( 0.0, 0.08, fDepth ) );

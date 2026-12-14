@@ -2,7 +2,7 @@
 // burst outward, then tumble and flutter slowly down through the air (in space they just drift on)
 // and come to rest on the ground or float on the sea. Dust is soft puffs that billow out and fade.
 // Splashes: water thrown up when the bird plunges into the sea, and froth spreading on the surface.
-// Call emitImpact() / emitCrash() / emitSplash() / emitWake() from the simulation; <Feathers /> draws and moves them.
+// Call emitImpact() / emitCrash() / emitSplash() from the simulation; <Feathers /> draws and moves them.
 import { useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -141,34 +141,7 @@ export function emitSplash(at, up, speed) {
   for (let i = 0, n = Math.round(10 + 8 * k); i < n; i++) spawnFroth(at, up, 0.5 + 0.5 * k, 0.6 + 0.3 * k, 3.5, 0.6);
 }
 
-/**
- * Swimming on the water: a loose collar of froth round the bird, and a short trail of it behind
- * as it paddles along. Call every frame while it floats. at: the bird on the surface; up: out of
- * the water; vel: its velocity; dt: the frame time.
- */
-const wake = { collar: 0, trail: 0 };
-// onMoon: on the island's pond, where the froth must ride along with the moon (vel is then relative to it).
-export function emitWake(at, up, vel, dt, onMoon = false) {
-  wake.collar += dt * 14; // (also while still: a froth ring round the floating bird)
-  for (; wake.collar >= 1; wake.collar--) {
-    const p = spawnFroth(at, up, 0.25, 0.55, 1.6, 0.7);
-    p.onMoon = onMoon;
-    randomUnit(tmpA).projectOnPlane(up).normalize();
-    p.pos.copy(at).addScaledVector(tmpA, rand(0.3, 0.45)).addScaledVector(up, 0.05); // round the body, not under it
-    p.vel.copy(tmpA).multiplyScalar(rand(0.05, 0.2));
-  }
-  const speed = tmpB.copy(vel).projectOnPlane(up).length();
-  if (speed < 0.3) return;
-  wake.trail += dt * (4 + 6 * speed);
-  for (; wake.trail >= 1; wake.trail--) {
-    const back = tmpB.copy(vel).projectOnPlane(up).normalize().negate();
-    const side = tmpC.copy(back).cross(up);
-    const p = spawnFroth(at, up, 0, 0.45, 0.6, 0.45); // short-lived and faint: a metre or two of trail
-    p.onMoon = onMoon;
-    p.pos.copy(at).addScaledVector(back, rand(0.2, 0.45)).addScaledVector(side, rand(-0.06, 0.06)).addScaledVector(up, 0.05); // a narrow, straight stream
-    p.vel.copy(side).multiplyScalar(rand(-0.06, 0.06)); // hardly spreading
-  }
-}
+// (The froth round a swimming bird and its wake is drawn by the water itself: wake.js.)
 
 /* ---------- Textures ---------- */
 export function featherTexture() {
@@ -356,7 +329,7 @@ export default function Feathers() {
           float r = length(vUv - 0.5) * 2.0;
           float n = fNoise(vQ * 2.5 + uTime * 0.2) * 0.6 + fNoise(vQ * 0.8 - uTime * 0.1) * 0.4;
           float v = (1.0 - r) * clamp(vAlpha * 3.5, 0.0, 1.0) + (n - 0.5) * 0.6;
-          float a = smoothstep(0.42, 0.5, v) * 0.9;
+          float a = smoothstep(0.42, 0.5, v) * 0.9 * clamp(vAlpha * 2.5, 0.0, 1.0); // and fades as it goes
           if (a < 0.01) discard;
           vec3 col = mix(vec3(0.1, 0.12, 0.15), vec3(0.93, 0.96, 0.96), vLight);
           gl_FragColor = vec4(pow(col, vec3(2.2)), a);

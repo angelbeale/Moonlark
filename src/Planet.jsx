@@ -15,6 +15,7 @@ import {
   PLANET, MOON, SEA, ATMOSPHERE_THICKNESS,
 } from './world.js';
 import { shoreType } from './world.js';
+import { WAKE_GLSL, wakePlanet } from './wake.js';
 import { islandGeometry } from './island.js';
 import { ISLAND_TO_MOON } from './world.js';
 
@@ -172,11 +173,12 @@ function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = fa
  */
 function makeWaterMaterial() {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.06, metalness: 0, transparent: true, side: THREE.DoubleSide, depthWrite: false });
-  mat.userData.uniforms = { uTime: { value: 0 }, uSky: { value: new THREE.Color('#9cc3e0') } };
+  mat.userData.uniforms = { uTime: { value: 0 }, uSky: { value: new THREE.Color('#9cc3e0') }, uWake: { value: wakePlanet } };
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, mat.userData.uniforms);
     shader.fragmentShader = /* glsl */ `uniform float uTime;
 uniform vec3 uSky;
+${WAKE_GLSL}
 ` + shader.fragmentShader.replace('#include <lights_pars_begin>', `#include <lights_pars_begin>
 float wRipple( vec3 p ) {
   return cnpNoise( p * 0.55 + vec3( uTime * 0.25, 0.0, uTime * 0.18 ) ) * 0.6
@@ -206,9 +208,11 @@ float wRipple( vec3 p ) {
           diffuseColor.a = mix( 0.22, 0.95, smoothstep( 0.0, 3.5, wPath ) );
           if ( wCosV > 0.0 ) diffuseColor.a = max( diffuseColor.a, 1.0 - smoothstep( 0.06, 0.32, wCosV ) );
           // Foam: lines of surf lapping at the shore, broken up and drifting.
-          float surf = sin( wDepth * 22.0 - uTime * 1.6 + cnpNoise( vPlanetWorld * 0.8 ) * 6.0 ) * 0.5 + 0.5;
-          float foam = ( 1.0 - smoothstep( 0.02, 0.8, wDepth ) ) * smoothstep( 0.45, 0.8, surf * cnpNoise( vPlanetWorld * 2.5 + uTime * 0.2 ) * 1.8 );
-          foam = max( foam, 1.0 - smoothstep( 0.0, 0.14, wDepth ) ); // a solid white line where it meets the sand
+          // (And round the swimming bird and its wake, as if it were a bit of shore: wake.js.)
+          float fDepth = min( wDepth, wakeDepth( vPlanetWorld, false, 0.5 ) );
+          float surf = sin( fDepth * 22.0 - uTime * 1.6 + cnpNoise( vPlanetWorld * 0.8 ) * 6.0 ) * 0.5 + 0.5;
+          float foam = ( 1.0 - smoothstep( 0.02, 0.8, fDepth ) ) * smoothstep( 0.45, 0.8, surf * cnpNoise( vPlanetWorld * 2.5 + uTime * 0.2 ) * 1.8 );
+          foam = max( foam, 1.0 - smoothstep( 0.0, 0.14, fDepth ) ); // a solid white line where it meets the sand
           diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.93, 0.96, 0.96 ), foam * 0.85 );
           diffuseColor.a = max( diffuseColor.a, foam * 0.95 );
         }`,
