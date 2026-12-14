@@ -9,7 +9,7 @@ import { rimPoints } from './island.js';
 import { islandToWorld, PLANET_RADIUS, SEA } from './world.js';
 
 const N = 200; // points round the rim
-const STRENGTH = 0.022; // overall brightness: very faint
+const STRENGTH = 0.011; // overall brightness: very faint
 
 export default function Beam() {
   const rim = useMemo(() => rimPoints(N), []);
