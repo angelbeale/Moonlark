@@ -311,6 +311,26 @@ export const TREE_PRESETS = {
     leaves: { count: 7, size: 1.8, angle: 40, start: 0.1 },
     texture: 'broad',
   },
+  // Tall broadleaf (about 24 m): the island's leafy crown on a long, straight trunk.
+  tall: {
+    levels: 3,
+    length: [16, 6.5, 2.6, 1.2],
+    radius: [0.6, 0.5, 0.6, 0.6],
+    taper: 0.7,
+    sections: [10, 5, 4, 2],
+    segments: [8, 5, 3, 3],
+    angle: [0, 45, 45, 45],
+    children: [8, 4, 3],
+    start: [0, 0.5, 0.25, 0.2],
+    falloff: [0, 0.35, 0.2, 0.1],
+    twist: [0.02, 0.08, 0, 0],
+    gnarliness: [0.02, 0.1, 0.1, 0.1],
+    force: { direction: UP, strength: 0.005 },
+    bark: ['#5e4834', '#3a2a1d'],
+    leafColor: '#5a8838',
+    leaves: { count: 7, size: 1.3, angle: 35, start: 0.1 },
+    texture: 'broad',
+  },
   // From the floating island, about 2.4× its size: a leaning trunk, long limbs, a flat olive crown.
   savanna: {
     levels: 2,

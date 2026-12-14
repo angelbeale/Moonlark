@@ -411,6 +411,7 @@ const BUILDERS = {
   moonRock: (r) => [facetedRock(r, { axes: V(0.8 + r() * 0.4, 0.6 + r() * 0.7, 0.7 + r() * 0.4), cleaves: 12, chips: 16, base: col('#6a6a6f') })],
   giant: (r) => ezTree('giant', r, buttressRoots),
   savanna: (r) => ezTree('savanna', r),
+  tall: (r) => ezTree('tall', r),
   twig: (r) => ezTree('twig', r),
 };
 

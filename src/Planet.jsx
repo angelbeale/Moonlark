@@ -12,6 +12,7 @@ import { zones } from './canopy.js';
 import {
   PLANET, MOON, SEA, ATMOSPHERE_THICKNESS,
 } from './world.js';
+import { shoreType } from './world.js';
 
 const C = {
   seabed: new THREE.Color('#8d7f5a'),
@@ -50,13 +51,16 @@ function planetColor(out, h, slope, d) {
   out.lerp(C.desert.clone().lerp(C.desertDark, n2), z.arid * 0.9);
   out.lerp(C.path, z.path * 0.9);
   // Beaches and the seabed.
-  out.lerp(C.sand, 1 - sm(SEA + 0.4, SEA + 1.0, h));
+  out.lerp(C.sand, (1 - sm(SEA + 0.4, SEA + 1.0, h)) * (1 - 0.85 * z.veg)); // no sand on vegetated shores
   out.lerp(C.wetSand, 1 - sm(SEA - 0.2, SEA + 0.35, h));
   out.multiplyScalar(1 - 0.22 * (1 - sm(SEA - 0.05, SEA + 0.25, h)) * sm(SEA - 0.6, SEA - 0.05, h)); // damp band at the waterline
   out.lerp(C.seabed, 1 - sm(SEA - 2.5, SEA - 0.3, h));
   // Steep ground is bare rock.
   const rock = sm(0.12, 0.28, slope) * sm(SEA + 0.2, SEA + 1.2, h);
   out.lerp(C.rock.clone().lerp(C.rockDark, n2), rock);
+  // Cliff shores: grey rock from below the water up to the cliff top, in rough bands.
+  const cliff = shoreType(d).cliff * sm(-2.5, -0.5, h) * (1 - sm(3.0, 4.2, h));
+  out.lerp(C.rock.clone().lerp(C.rockDark, 0.3 + 0.5 * n2 + 0.2 * Math.sin(h * 5.3 + n * 4)), cliff);
   // High ground: weathered rock and scree showing through thin grass.
   out.lerp(C.rock.clone().lerp(C.grassDry, 0.35 + 0.3 * n), sm(8, 10.5, h + n * 1.5) * 0.75);
   return out;

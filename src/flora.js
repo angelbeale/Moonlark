@@ -2,7 +2,7 @@
 // broadleaf/birch/pine forest in the lowlands (denser in forest patches), pines, birches and
 // dead snags higher up, bare rock on steep and alpine ground, and boulders on the moon.
 import * as THREE from 'three';
-import { PLANET, MOON, SEA, rng, randomUnit } from './world.js';
+import { PLANET, MOON, SEA, rng, randomUnit, shoreType } from './world.js';
 import { forestNoise, canopyMask, zones } from './canopy.js';
 
 /** variants: how many distinct shapes are generated; collide: trunk/rock radius at scale 1 (0 = walk through). */
@@ -21,6 +21,7 @@ export const SPECIES = {
   shard: { variants: 4, collide: 0.7 },
   moonRock: { variants: 4, collide: 0.8 },
   giant: { variants: 6, collide: 0.85 }, // canopy trees: tall trunks holding up the high canopy
+  tall: { variants: 4, collide: 0.55 }, // tall broadleaf: a long trunk under the island's crown (as tall as the old giants)
   savanna: { variants: 3, collide: 0.4 }, // airy, flat-crowned trees out on the arid ground
   twig: { variants: 3, collide: 0 }, // dry, twiggy bushes on the arid ground
   desertBoulder: { variants: 4, collide: 0.8 }, // bare, sand-coloured stones (no moss)
@@ -47,8 +48,8 @@ function slopeAt(body, d) {
 }
 
 
-const SINK = { spreader: 0.2, broadleaf: 0.15, birch: 0.12, pine: 0.15, palm: 0.1, kelp: 0.1, coral: 0.12, dead: 0.15, bush: 0.15, flowerBush: 0.15, boulder: 0.32, shard: 0.3, moonRock: 0.35, giant: 0.25, savanna: 0.15, twig: 0.1, desertBoulder: 0.32, desertShard: 0.3 };
-const TREE_HEIGHT = { broadleaf: 12, birch: 14, pine: 18, spreader: 15, giant: 28, savanna: 9, twig: 2 };
+const SINK = { spreader: 0.2, broadleaf: 0.15, birch: 0.12, pine: 0.15, palm: 0.1, kelp: 0.1, coral: 0.12, dead: 0.15, bush: 0.15, flowerBush: 0.15, boulder: 0.32, shard: 0.3, moonRock: 0.35, giant: 0.25, savanna: 0.15, twig: 0.1, tall: 0.22, desertBoulder: 0.32, desertShard: 0.3 };
+const TREE_HEIGHT = { broadleaf: 12, birch: 14, pine: 18, spreader: 15, giant: 28, savanna: 9, twig: 2, tall: 24 };
 const EZ_TREES = new Set(Object.keys(TREE_HEIGHT));
 const ROCKS = new Set(['boulder', 'shard', 'moonRock', 'desertBoulder', 'desertShard']);
 
@@ -116,7 +117,8 @@ function generatePlanet() {
     if (h < SEA - 0.3) {
       const depth = SEA - h;
       const u = r();
-      if (u < 0.035 && count.waterRock < MAX.waterRock) {
+      const rocky = depth < 4.5 ? shoreType(d).cliff : 0; // tumbled rocks at the foot of cliffs
+      if (u < 0.035 + 0.3 * rocky && count.waterRock < MAX.waterRock + 900) {
         const scale = 0.4 + r() ** 1.8 * 3.2;
         out.push(makeItem(r() < 0.4 ? 'shard' : 'boulder', PLANET, d, r, scale));
         if (scale > 1.4) scatterPebbles(out, PLANET, d, r, scale, 'boulder');
@@ -137,7 +139,8 @@ function generatePlanet() {
 
     // Cliffs and alpine ground: rock only, the odd dead tree.
     if (slope > 0.55 || h > 9) {
-      if (u < 0.09 && count.rock < MAX.rock) addRock(d, slope > 0.55);
+      const cliffFace = h < 6 ? shoreType(d).cliff : 0; // broken rock all over the sea cliffs
+      if (u < 0.09 + 0.25 * cliffFace && count.rock < MAX.rock + 600) addRock(d, slope > 0.55);
       else if (u < 0.1 && h > 9 && slope < 0.4 && count.tree < MAX.tree) {
         out.push(makeItem('dead', PLANET, d, r, 0.7 + r() * 0.4));
         count.tree++;
@@ -145,8 +148,9 @@ function generatePlanet() {
       continue;
     }
 
-    // Beaches: palms, a few shrubs and stones.
+    // Beaches: palms, a few shrubs and stones. (Vegetated shores are planted by the zone pass.)
     if (h < SEA + 1.1) {
+      if (shoreType(d).veg > 0.5) continue;
       if (slope < 0.35 && u < 0.1 && count.tree < MAX.tree) {
         out.push(makeItem('palm', PLANET, d, r, 0.8 + r() * 0.45));
         count.tree++;
@@ -184,12 +188,15 @@ function generatePlanet() {
   // Only the island's kinds of plant: no palms, kelp, coral, pines, birches, spreaders or dead
   // trees (still placed above, so every other plant keeps its spot), and one tree in five thinned out.
   const thin = rng(5150);
-  return out.filter((item) => ISLAND_KINDS.has(item.species) && !(TREE_KINDS.has(item.species) && thin() < 0.2));
+  const kept = out.filter((item) => ISLAND_KINDS.has(item.species) && !(TREE_KINDS.has(item.species) && thin() < 0.2));
+  // Half the leafy trees grow tall, like the old forest's tallest.
+  return kept.map((item) => (item.species === 'broadleaf' && thin() < 0.5 ? makeItem('tall', PLANET, item.dir, thin, 0.8 + thin() * 0.35) : item));
 }
 
-const ISLAND_KINDS = new Set(['broadleaf', 'savanna', 'twig', 'bush', 'flowerBush', 'boulder', 'shard', 'desertBoulder', 'desertShard', 'moonRock']);
+const ISLAND_KINDS = new Set(['broadleaf', 'tall', 'savanna', 'twig', 'bush', 'flowerBush', 'boulder', 'shard', 'desertBoulder', 'desertShard', 'moonRock']);
 const TREE_KINDS = new Set(['broadleaf', 'savanna']);
-const ZONE_TOP = 8; // zones apply below this height (above it: pines and alpine rock)
+const ZONE_TOP = 8;
+const z0 = (d) => shoreType(d).veg; // zones apply below this height (above it: pines and alpine rock)
 
 /**
  * The island's planting, at planet scale: in green zones trees stand close enough for their
@@ -208,7 +215,8 @@ function zonedPasses(out, makeItem, addRock) {
     const d = randomUnit(r);
     const u = r();
     const h = PLANET.height(d);
-    if (h < SEA + 1.1 || h >= ZONE_TOP) continue;
+    if (h < SEA + 0.25 || h >= ZONE_TOP) continue;
+    if (h < SEA + 1.1 && z0(d) < 0.5) continue; // only vegetated shores are planted right down to the water
     const slope = slopeAt(PLANET, d);
     if (slope > 0.55) continue;
     const z = zones(d);

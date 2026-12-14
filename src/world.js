@@ -152,7 +152,40 @@ export function craterHeight(d) {
   }
   return h;
 }
-const planetHeight = (d) => PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVES, d) + (CRATERS.length ? craterHeight(d) : 0);
+/*
+ * Shore types: a slow pattern splits the coastline into about a third each of sandy beach,
+ * steep rocky cliff and vegetated shore (planting down to the water). Also compiled into GLSL
+ * (canopy.js) so the water's depth colours match the cliffs.
+ */
+const SHORE_LOW = -0.315, SHORE_HIGH = 0.166, SHORE_BLEND = 0.07; // thirds of the coastline
+export const shoreNoise = (d) => Math.sin(d.x * 3.1 + 0.5) * Math.sin(d.z * 2.7 + 1.2) + 0.5 * Math.sin(d.y * 4.3 + 2.0 + d.x * 1.3);
+const step01 = (x, a, b) => THREE.MathUtils.smoothstep(x, a, b);
+/** { beach, cliff, veg }: how much of each shore type a direction has (they sum to 1). */
+export function shoreType(d) {
+  const n = shoreNoise(d);
+  const beach = 1 - step01(n, SHORE_LOW - SHORE_BLEND, SHORE_LOW + SHORE_BLEND);
+  const cliff = step01(n, SHORE_HIGH - SHORE_BLEND, SHORE_HIGH + SHORE_BLEND);
+  return { beach, cliff, veg: Math.max(0, 1 - beach - cliff) };
+}
+export const SHORE_GLSL = /* glsl */ `
+float shoreCliff( vec3 d ) {
+  float n = sin( d.x * 3.1 + 0.5 ) * sin( d.z * 2.7 + 1.2 ) + 0.5 * sin( d.y * 4.3 + 2.0 + d.x * 1.3 );
+  return smoothstep( ${(SHORE_HIGH - SHORE_BLEND).toFixed(4)}, ${(SHORE_HIGH + SHORE_BLEND).toFixed(4)}, n );
+}
+float shoreShape( float h, vec3 d ) {
+  float c = shoreCliff( d );
+  float rise = CLIFF_RISE + 1.3 * sin( d.x * 37.0 + d.z * 23.0 ) * sin( d.y * 31.0 - d.x * 19.0 );
+  return h + c * ( h > 0.0 ? rise * smoothstep( 0.0, CLIFF_STEEP, h ) : -CLIFF_DROP * smoothstep( 0.0, CLIFF_STEEP, -h ) );
+}
+`.replace(/CLIFF_RISE/g, '4.2').replace(/CLIFF_DROP/g, '2.5').replace(/CLIFF_STEEP/g, '0.5');
+/** Cliff shores: the land jumps up ~4 m right at the water and the seabed drops away below. */
+function shoreShape(h, d) {
+  const c = shoreType(d).cliff;
+  if (c <= 0) return h;
+  const rise = 4.2 + 1.3 * Math.sin(d.x * 37 + d.z * 23) * Math.sin(d.y * 31 - d.x * 19); // an uneven top
+  return h + c * (h > 0 ? rise * step01(h, 0, 0.5) : -2.5 * step01(-h, 0, 0.5));
+}
+const planetHeight = (d) => shoreShape(PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVES, d), d) + (CRATERS.length ? craterHeight(d) : 0);
 
 // The moon: one long, chipped shard of dark stone. Its body is a polyhedron (big flat faces
 // meeting at sharp edges) cut round a stretched ellipsoid, so it is long and slab-like rather than

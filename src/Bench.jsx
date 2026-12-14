@@ -5,10 +5,10 @@ import { useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { FLORA } from './flora.js';
-import { SUN_DIR, PLANET, SEA, rng, randomUnit } from './world.js';
+import { SUN_DIR, PLANET, SEA, rng, randomUnit, shoreType } from './world.js';
 import { zones, forestNoise } from './canopy.js';
 
-const TREES = new Set(['broadleaf', 'spreader', 'birch', 'pine', 'giant']);
+const TREES = new Set(['tall', 'broadleaf', 'spreader', 'birch', 'pine', 'giant']);
 const params = new URLSearchParams(location.search);
 export const BENCH = params.get('bench');
 // &day: pick the densest stand on the sunlit side instead (for looking at the leaves, not timing).
@@ -64,9 +64,42 @@ function zoneView(kind) {
 const FLY_A = new THREE.Vector3(0.3, 0.2, 0.93).normalize();
 const FLY_B = new THREE.Vector3().crossVectors(FLY_A, new THREE.Vector3(0, 1, 0)).normalize();
 
+/** ?bench=beach | cliff | vegshore: from 25 m out over the water, looking at that kind of shore. */
+const SHORES = { beach: 'beach', cliff: 'cliff', vegshore: 'veg' };
+function shoreView(kind) {
+  const r = rng(7);
+  for (let i = 0; i < 400000; i++) {
+    const d = randomUnit(r);
+    const h = PLANET.height(d);
+    if (h < 0 || h > 0.3) continue;
+    if (DAY && d.dot(SUN_DIR) < 0.5) continue;
+    if (shoreType(d)[SHORES[kind]] < 0.95) continue;
+    const up = d.clone();
+    const side = new THREE.Vector3().crossVectors(up, Math.abs(up.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)).normalize();
+    const fwd = new THREE.Vector3().crossVectors(side, up);
+    // Seaward: the direction where the ground 25 m away is lowest.
+    let sea = null, low = Infinity;
+    for (let k = 0; k < 24; k++) {
+      const a = (k / 24) * Math.PI * 2;
+      const dir = fwd.clone().multiplyScalar(Math.cos(a)).addScaledVector(side, Math.sin(a));
+      const hh = PLANET.height(d.clone().addScaledVector(dir, 25 / PLANET.radius).normalize());
+      if (hh < low) { low = hh; sea = dir; }
+    }
+    if (low > -1) continue; // not open water
+    const at = d.clone().multiplyScalar(PLANET.radius);
+    const cam = d.clone().addScaledVector(sea, 25 / PLANET.radius).normalize();
+    return { pos: cam.clone().multiplyScalar(PLANET.radius + SEA + 4), look: at.clone().addScaledVector(up, 3), up: cam };
+  }
+  return null;
+}
+
 export default function Bench() {
   const { camera, gl } = useThree();
   const view = useMemo(() => {
+    if (SHORES[BENCH]) {
+      const v = shoreView(BENCH);
+      if (v) return v;
+    }
     if (BENCH === 'path' || BENCH === 'arid') {
       const v = zoneView(BENCH);
       if (v) return v;

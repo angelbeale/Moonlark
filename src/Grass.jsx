@@ -61,12 +61,13 @@ function placeTufts() {
   for (let i = 0; i < 1500000 && out.length < TUFTS; i++) {
     const d = randomUnit(r);
     const h = PLANET.height(d);
-    if (h < SEA + 0.9 || h > 8.3) continue;
+    if (h < SEA + 0.25 || h > 8.3) continue;
     const slope = slopeAt(PLANET, d);
     if (slope > 0.5) continue;
-    const beach = THREE.MathUtils.smoothstep(h, SEA + 0.9, SEA + 1.6);
-    const forest = THREE.MathUtils.smoothstep(forestNoise(d), 0.5, 0.85);
     const z = zones(d);
+    const low = SEA + 0.9 - 0.65 * z.veg; // on vegetated shores grass grows to the water
+    const beach = THREE.MathUtils.smoothstep(h, low, low + 0.7);
+    const forest = THREE.MathUtils.smoothstep(forestNoise(d), 0.5, 0.85);
     // As on the island: none on the walkways, thinner among the shrubs, sparse on arid sand.
     const chance = beach * (1 - slope * 1.6) * (1 - 0.55 * forest) * (1 - z.path) * (1 - 0.5 * z.green) * (1 - 0.7 * z.arid);
     if (r() > chance) continue;

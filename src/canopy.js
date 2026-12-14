@@ -1,7 +1,7 @@
 // The high forest canopy: where it is, and the same rules as GLSL so the lighting can shade
 // everything underneath it. JS and GLSL are generated from the same data.
 import * as THREE from 'three';
-import { PLANET, SEA, PLANET_WAVES, PLANET_BASE_HEIGHT } from './world.js';
+import { PLANET, SEA, PLANET_WAVES, PLANET_BASE_HEIGHT, SHORE_GLSL, shoreType } from './world.js';
 
 
 export const CANOPY_BOTTOM = 9.5; // below this height above the ground you're under the canopy (the sheets themselves stay lit)
@@ -26,9 +26,12 @@ export function zones(d) {
   const arid = 1 - smooth(0.26, 0.4, f);
   // Walkways: where a smooth wavy field crosses zero, a ribbon about 3 m wide.
   const v = Math.sin(9.3 * d.x + 2.0 * Math.sin(6.1 * d.z + 0.7)) + 0.8 * Math.sin(7.9 * d.y + 1.9 * Math.sin(5.3 * d.x + 1.1) + 0.4);
-  const path = (1 - smooth(0.09, 0.17, Math.abs(v))) * (1 - arid);
-  const green = smooth(0.5, 0.62, f) * (1 - path);
-  return { green, arid, path };
+  const path = 0 * (1 - smooth(0.09, 0.17, Math.abs(v))) * (1 - arid); // walkways turned off
+  // Vegetated shores: a belt of planting from the water's edge some way inland.
+  const veg = shoreType(d).veg;
+  const belt = veg * (1 - smooth(2.5, 4.5, PLANET.height(d)));
+  const green = Math.max(smooth(0.5, 0.62, f), belt) * (1 - path);
+  return { green, arid: arid * (1 - belt), path, veg };
 }
 
 /** How much canopy covers a direction (0 none … 1 full): dense forest, away from beaches and peaks. */
@@ -40,11 +43,11 @@ export function canopyMask(d) {
 const f = (x) => x.toFixed(6);
 
 /** GLSL versions of the terrain height and canopy mask, for the lighting patch. */
-export const CANOPY_GLSL = /* glsl */ `
+export const CANOPY_GLSL = /* glsl */ `${SHORE_GLSL}
 float cnpHeight( vec3 d ) {
   float h = ${f(PLANET_BASE_HEIGHT)};
 ${PLANET_WAVES.map((w) => `  h += ${f(w.a)} * sin( d.x * ${f(w.kx)} + d.y * ${f(w.ky)} + d.z * ${f(w.kz)} + ${f(w.p)} );`).join('\n')}
-  return h;
+  return shoreShape( h, d );
 }
 float cnpForest( vec3 d ) {
   float n = sin( d.x * 5.1 + 1.7 ) * sin( d.y * 4.3 + 0.4 ) + 0.6 * sin( d.z * 7.7 + d.x * 3.1 + 2.2 );
