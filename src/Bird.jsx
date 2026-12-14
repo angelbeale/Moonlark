@@ -157,6 +157,15 @@ function setupWingGlow(scene) {
   material.needsUpdate = true;
 }
 
+/** In the air the body lies along the flight path, nose raised by the wings' angle of attack. When
+ * barely moving (hovering on beating wings) it stays level instead. Positive = nose down. */
+function flightPitch(state, speed) {
+  const airspeed = Math.hypot(speed, state.vUp);
+  const path = -Math.atan2(state.vUp, Math.max(speed, 1e-3)) - (state.aoa || 0);
+  const w = THREE.MathUtils.smoothstep(airspeed, 4, 10);
+  return clamp(path * w, -0.9, 1.45);
+}
+
 /* ---------- Component ---------- */
 /** Create the refs object the Character and animateCharacter() share. */
 export function useCharacterRefs() {
@@ -351,11 +360,7 @@ export function animateCharacter(refs, state, dt) {
   // In a dive the body follows the flight path all the way, nose down toward the ground.
   const pitchGoal = grounded || limp ? 0
     : state.inSpace ? 1.45 // out of the air: head down toward the planet, whichever way it's coasting
-    : THREE.MathUtils.lerp(
-      clamp(-Math.atan2(state.vUp, Math.max(speed, 4)) * 0.9, -0.7, 1.3), // gliding: nose along the flight path, steep descents too
-      clamp(-Math.atan2(state.vUp, Math.max(speed, 0.5)), -0.7, 1.45), // diving
-      (state.diveMix ?? (state.diving ? 1 : 0)) ** 2 * (3 - 2 * (state.diveMix ?? (state.diving ? 1 : 0))), // eased in with the dive
-    );
+    : flightPitch(state, speed);
   mem.roll += (rollGoal - mem.roll) * k;
   // In the air the nose swings round smoothly, so a pull-out reads as one sweeping arc.
   mem.pitch += (pitchGoal - mem.pitch) * (grounded ? k : 1 - Math.exp(-4 * dt));

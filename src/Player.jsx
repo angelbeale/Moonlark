@@ -41,17 +41,28 @@ const RESPAWN_DELAY = 6; // seconds after crashing
 const LIMP_PULL = 4; // gravity multiplier while passed out beyond the atmosphere
 const LIMP_BRAKE = 0.6; // per second: outward speed lost while passed out
 const GLIDE_ALIGN = 2.2; // per second: how fast a glide's momentum swings round to the heading
-const GLIDE_SINK = 2.5; // m/s: the slow sink of a steady glide
 const SWIPE_BEAT = 0.4; // s: one swipe up is Space held this long (a jump, or one wing beat)
-const DIVE_TURN = 1.6; // per second: how fast a hands-off bird's flight bends down into a dive
-const PULL_OUT = 28; // m/s²: the most the wings can bend a fall into forward flight (about 3 g)
 const DIVE_OPEN = 0.6; // s: how fast the wings open again when you take over in a dive
-const SWOOP_TIME = 1.8; // s: how long a swoop's climb lasts after the bottom of the arc
-const SWOOP_CLIMB = 15; // m/s: the steepest climb a swoop carries up into
 const DIVE_EASE = 3; // s: how long the bird takes to fold its wings into a dive
 const DIVE_DELAY = 1; // s: hands off this long in the air before the bird noses over into a dive
-const GLIDE_DRAG = 0.4; // gliding meets this fraction of the full air drag
-const GLIDE_LIFT = 5; // per second: how fast the wings turn a faster fall into forward speed
+// Flight: a point mass with lift and drag (lift = LIFT_K·air·v²·CL, drag likewise with CD).
+const LIFT_K = 0.072; // 1/m: air density × wing area / (2 × mass), for a cormorant (2.5 kg, 0.3 m²)
+const CL_MAX = 1.4; // the most lift the spread wings give (just short of a stall)
+const CL_MIN = -0.6; // pushing down (needed on this small planet when flying faster than orbit)
+const CL_TUCK = 0.25; // with the wings tucked into a dive, only a little lift either way
+const CL_SLOPE = 5; // lift coefficient per radian of angle of attack (for the bird's pitch)
+const CD0 = 0.016; // drag of the spread wings and body at zero lift
+const CD0_TUCK = 0.008; // tucked: a streamlined dart
+const INDUCED_DRAG = 0.06; // drag that comes with lift (CD = CD0 + k·CL²): a lift-to-drag of about 16
+const MAX_LOAD = 4; // g: the hardest the wings can pull (a pull-out's tightest arc)
+const PATH_RATE = 1.5; // per second: how briskly the bird steers its flight path toward its aim
+const GLIDE_GAMMA = -0.06; // rad: a glide's shallow descent (about 3.4°)
+const DIVE_GAMMA = -1.35; // rad: a dive's steep descent (about 77°)
+const SWOOP_SPEED = 18; // m/s: in a swoop, speed above this is turned into climb
+const SWOOP_HOLD = 1.2; // s: how long a swoop holds its climb
+const SWOOP_ROUND = 1.5; // s: how long it takes to round over the top into a glide
+const SWOOP_STEEP = 1.3; // how steeply a swoop climbs for its spare speed
+const SWOOP_MAX_CLIMB = 0.7; // rad: the steepest a swoop climbs (40°)
 const WALK_SPEED_BIRD = 2.6; // m/s: on the ground the bird always walks (a waddle)
 const MAX_CLIMB = 12; // m/s: fastest climb on flapping wings
 // How much the air still holds up a wing, by height through the atmosphere: the windowed
@@ -192,6 +203,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     window.moonAlt = () => { const gf = groundFrame(MOON, st.current.pos, newGroundFrame()); return +(gf.r - gf.ground).toFixed(2); };
     window.zoneInfo = () => islandOverTop(st.current.pos);
     window.islandUpNow = () => islandUp(new THREE.Vector3());
+    window.moonCentre = () => MOON.center.clone();
   }
 
   /* ---------- Input ---------- */
@@ -542,11 +554,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       // Letting go doesn't dive at once: the bird glides on for DIVE_DELAY first (a swipe down dives now).
       s.handsOff = hasInput || space ? 0 : (s.handsOff || 0) + dt;
       s.diving = !s.limp && !s.under && (s.inSpace || (air > 1e-4 && (s.touchDive || s.handsOff >= DIVE_DELAY)));
-      // A streamlined glide meets far less drag, so a long unbroken glide keeps picking up speed
-      // instead of levelling off in the twenties (only the physics limits it: drag against the
-      // speed the wings win from the fall).
-      // The change is eased, not switched: the wings fold over DIVE_EASE seconds, the glide's
-      // lift fading as the dive's pull takes over (and opening again a little quicker).
+      // The change between gliding and diving is eased: the wings fold over DIVE_EASE seconds and
+      // open again in DIVE_OPEN.
       const free = !s.limp && !s.under;
       const mixGoal = s.diving ? 1 : 0;
       s.diveMix = s.diveMix ?? 0;
@@ -555,85 +564,95 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         : Math.max(mixGoal, s.diveMix - dt / DIVE_OPEN);
       if (!free) s.diveMix = 0;
       const dm = s.diveMix;
-      // Pulling out of a dive is a swoop: the bird sweeps round through the bottom of an arc and
-      // carries its speed up into a short climb, before settling back into a glide.
+      const fold = dm * dm * (3 - 2 * dm); // 0 wings spread … 1 tucked; smooth start and finish
+      // Taking over in a dive starts a swoop: the bird pulls out and turns its spare speed into a
+      // climb, then rounds over the top back into a glide.
       if (s.diving || !free) s.swoop = 0;
       else if (dm > 0.3 && !(s.swoop > 0)) {
         s.swoop = 1;
         s.swoopAge = 0;
+        s.swoopClimbed = false;
       }
-      // Held through the bottom of the arc; fades once the bird is climbing out of it.
-      if (s.swoop > 0) {
-        s.swoopAge += dt;
-        if (vUp > 0 || s.swoopAge > 3) s.swoop = Math.max(0, s.swoop - dt / SWOOP_TIME);
-        if (s.swoop === 0) s.settle = 1.5; // then the wings ease it over the top, back into a glide
+      // Flight works in the true vertical, so a glide is level with the ground below: straight up
+      // from the planet's centre, or, over the island's garden where its pull wins, straight out of
+      // its planted top (flat: no curving away beneath a fast flight). Local up eases round
+      // smoothly (for the camera) and lags behind a fast flight, so it won't do.
+      const vert = tmp.vert;
+      let flyR;
+      if (s.onIsland && g.dot(islandUp(vert)) < 0) flyR = Infinity;
+      else {
+        vert.copy(s.pos).sub(PLANET.center);
+        flyR = vert.length();
+        vert.divideScalar(Math.max(flyR, 1e-6));
       }
-      s.settle = s.diving || !free ? 0 : Math.max(0, (s.settle || 0) - dt);
-      const ease = dm * dm * (3 - 2 * dm); // smooth start and finish
-      const gliding = free;
-      const glideW = gliding ? 1 - ease : 0; // how much the wings still glide
-      // Flight works in the true vertical, straight away from the pull. Local up eases round
-      // smoothly (for the camera), so on a fast flight it lags behind: measured against it, speed
-      // ahead looks like a fall, which the wings would turn into yet more speed.
-      const vert = tmp.vert.copy(gMag > 1e-4 ? g : up);
-      if (gMag > 1e-4) vert.divideScalar(-gMag);
       const vel0 = tmp.vel.copy(vTan).addScaledVector(up, vUp);
       vUp = vel0.dot(vert);
       vTan.copy(vel0).addScaledVector(vert, -vUp);
-      vTan.multiplyScalar(Math.exp(-AIR_DRAG * (gliding ? GLIDE_DRAG + (1 - GLIDE_DRAG) * ease : 1) * air * dt));
-      if (gliding && ease > 0) {
-        const hs = vTan.length();
-        const bent = hs * (1 - Math.exp(-DIVE_TURN * ease * air * dt));
-        if (hs > 1e-4) vTan.multiplyScalar((hs - bent) / hs);
-        vUp -= bent;
-      }
-      if (glideW > 0 && air > 1e-4) {
-        // Gliding: the bird flies where it points. Its momentum swings round to its heading...
-        const heading = tmp.heading.copy(s.face).projectOnPlane(vert);
-        const hs = vTan.length();
-        if (heading.lengthSq() > 1e-6 && hs > 1e-3) {
-          heading.normalize();
-          vTan.divideScalar(hs).lerp(heading, 1 - Math.exp(-GLIDE_ALIGN * glideW * air * dt));
+      const heading = tmp.heading.copy(s.face).projectOnPlane(vert);
+      if (heading.lengthSq() > 1e-6) heading.normalize();
+      let hs = vTan.length();
+      const speed = Math.hypot(hs, vUp);
+      s.aoa = 0;
+      if (free && air > 1e-4 && speed > 0.5) {
+        // Turning: the bird banks round toward its heading, keeping its speed (less so when tucked).
+        if (heading.lengthSq() > 0.5 && hs > 1e-3) {
+          vTan.divideScalar(hs).lerp(heading, 1 - Math.exp(-GLIDE_ALIGN * (1 - fold) * air * dt));
           const n = vTan.length();
-          vTan.multiplyScalar(n > 1e-4 ? hs / n : 0);
-          if (n <= 1e-4) vTan.copy(heading).multiplyScalar(hs);
+          if (n > 1e-4) vTan.multiplyScalar(hs / n);
+          else vTan.copy(heading).multiplyScalar(hs);
         }
-        // ...and its spread wings turn a faster fall into forward speed, so it sinks slowly.
-        // The climb the wings steer for: a slow sink in a glide; during a swoop, a climb that
-        // fades back to the glide's sink.
-        const speed3 = Math.hypot(vTan.length(), vUp);
-        const sw = s.swoop || 0;
-        const aim = sw > 0 ? sw * Math.min(SWOOP_CLIMB, 0.45 * speed3) - (1 - sw) * GLIDE_SINK : -GLIDE_SINK;
-        if (vUp < aim && heading.lengthSq() > 1e-6) {
-          // The wings can only pull so hard (PULL_OUT): pulling out of a steep dive swings the bird
-          // round in an arc, not a sudden turn.
-          const caught = Math.min(
-            (aim - vUp) * (1 - Math.exp(-GLIDE_LIFT * glideW * air * dt)),
-            PULL_OUT * glideW * air * dt,
-          );
-          // Energy, not speed, carries over: a fall turns into forward speed (most of it), and a
-          // climb is paid for with forward speed. Gliding downhill can't speed it up for ever.
-          const hs2 = vTan.length();
-          const before = vUp * vUp;
-          const after = (vUp + caught) * (vUp + caught);
-          const gain = (before - after) * (before > after ? 0.8 : 1);
-          vUp += caught;
-          const to = Math.sqrt(Math.max(0, hs2 * hs2 + gain));
-          if (hs2 > 1e-3) vTan.multiplyScalar(to / hs2);
-          else vTan.copy(heading).multiplyScalar(to);
-        } else if ((sw > 0 || s.settle > 0) && vUp > aim && !space) {
-          // Over the top of a swoop: the climb rounds off and its speed goes back into the glide.
-          const hs2 = vTan.length();
-          const drop = (vUp - aim) * (1 - Math.exp(-2.5 * glideW * air * dt));
-          const gain = 0.9 * (vUp * vUp - (vUp - drop) * (vUp - drop));
-          vUp -= drop;
-          if (hs2 > 1e-3) vTan.multiplyScalar(Math.sqrt(hs2 * hs2 + gain) / hs2);
+        // Point-mass flight (lift across the flight path, drag along it, gravity down), as in the
+        // standard glider and stooping-falcon models (Tucker 1998). The bird flies by choosing its
+        // lift (angle of attack): it steers its flight-path angle gamma toward a target.
+        const gamma = Math.atan2(vUp, hs);
+        const cosG = Math.cos(gamma);
+        const sinG = Math.sin(gamma);
+        const r = flyR;
+        const gHere = -g.dot(vert) * gMult; // the pull along that vertical
+        // The target: a shallow glide; a steep dive with wings tucked; in a swoop, a climb that
+        // spends the speed above SWOOP_SPEED and flattens out as the speed bleeds away.
+        let glideAim = GLIDE_GAMMA;
+        if (s.swoop > 0) {
+          // Pull up into a climb as steep as the spare speed allows, hold it a moment, then round
+          // over the top back into the glide.
+          s.swoopAge += dt;
+          if (gamma > 0.05 && !s.swoopClimbed) {
+            s.swoopClimbed = true;
+            s.swoopTop = 0;
+          }
+          if (s.swoopClimbed) s.swoopTop += dt;
+          const climb = THREE.MathUtils.clamp(((speed - SWOOP_SPEED) / speed) * SWOOP_STEEP, GLIDE_GAMMA, SWOOP_MAX_CLIMB);
+          const over = s.swoopClimbed ? THREE.MathUtils.smoothstep(s.swoopTop, SWOOP_HOLD, SWOOP_HOLD + SWOOP_ROUND) : 0;
+          glideAim = THREE.MathUtils.lerp(climb, GLIDE_GAMMA, over);
+          if (over >= 1 || s.swoopAge > 8) s.swoop = 0;
         }
-        const gs = vTan.length();
-        // The planet is small: by about 30 m/s, flying straight ahead the ground curves away
-        // beneath you as fast as you fall (orbit), and faster carries you off into the sky. A glide
-        // follows the curve of the planet instead, the wings pressing it round with the surface.
-        vUp -= ((gs * gs) / s.pos.length()) * glideW * dt;
+        const aim = THREE.MathUtils.lerp(glideAim, DIVE_GAMMA, fold);
+        // Lift needed: hold the path angle (against gravity, and against the small planet's
+        // surface curving away beneath a fast flight), plus a turn toward the target.
+        const want = gHere * cosG - (speed * speed * cosG) / r + speed * PATH_RATE * (aim - gamma);
+        const q = LIFT_K * air * speed * speed; // lift per unit lift coefficient
+        const clHi = THREE.MathUtils.lerp(CL_MAX, CL_TUCK, fold);
+        const clLo = THREE.MathUtils.lerp(CL_MIN, -CL_TUCK, fold);
+        let cl = q > 1e-6 ? THREE.MathUtils.clamp(want / q, clLo, clHi) : 0;
+        let lift = q * cl;
+        const maxLoad = MAX_LOAD * 9.8;
+        if (Math.abs(lift) > maxLoad) {
+          lift = Math.sign(lift) * maxLoad;
+          cl = lift / q;
+        }
+        const drag = q * (THREE.MathUtils.lerp(CD0, CD0_TUCK, fold) + INDUCED_DRAG * cl * cl);
+        s.aoa = cl / CL_SLOPE;
+        // Apply them in the vertical plane of the flight.
+        const along = tmp.across.copy(vTan);
+        if (hs > 1e-3) along.divideScalar(hs);
+        else along.copy(heading);
+        const aH = -sinG * lift - cosG * drag;
+        const aV = cosG * lift - sinG * drag;
+        vTan.addScaledVector(along, aH * dt);
+        vUp += aV * dt;
+      } else if (air > 1e-4) {
+        // Limp or under water: plain air resistance, no flying.
+        vTan.multiplyScalar(Math.exp(-AIR_DRAG * air * dt));
       }
       // Back to local up.
       vel0.copy(vTan).addScaledVector(vert, vUp);
@@ -906,6 +925,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         lifting: liftOn,
         diving: !grounded && !!s.diving,
         diveMix: grounded ? 0 : s.diveMix || 0,
+        aoa: grounded ? 0 : s.aoa || 0,
         inSpace: !grounded && !!s.inSpace,
         limp: s.limp,
         rising: s.vel.dot(up) > 1,
