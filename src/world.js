@@ -8,7 +8,7 @@ export const SEA = 0; // planet sea level, relative to its radius
 export const PLANET_RADIUS = 100;
 export const PLANET_GRAVITY = 9.8; // m/s² at the planet's surface (like Earth)
 export const MOON_RADIUS = 60;
-export const MOON_REACH = MOON_RADIUS * 1.25; // the farthest the moon reaches from its centre
+export const MOON_REACH = MOON_RADIUS + 12; // the farthest the moon's hills reach from its centre
 // Same density as the planet, so surface gravity scales with radius: 14 × 30/100 = 4.2 m/s².
 export const MOON_GRAVITY = PLANET_GRAVITY * (MOON_RADIUS / PLANET_RADIUS);
 export const MOON_DISTANCE = PLANET_RADIUS + 100 + MOON_RADIUS * 1.3; // center to center: its near end about 100 m up
@@ -187,42 +187,9 @@ function shoreShape(h, d) {
 }
 const planetHeight = (d) => shoreShape(PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVES, d), d) + (CRATERS.length ? craterHeight(d) : 0);
 
-// The moon: one long, chipped shard of dark stone. Its body is a polyhedron (big flat faces
-// meeting at sharp edges) cut round a stretched ellipsoid, so it is long and slab-like rather than
-// round. Shallow scoops with sharp rims are flaked out of its faces, and a few thin cracks run across.
-// Its own axes (at its starting place): long along the pull toward the planet, broad along its
-// orbit, thin across the orbit plane.
-const MOON_FRAME = [MOON_DIR.clone(), MOON_EAST.clone(), MOON_AXIS.clone()];
-const MOON_SHAPE = [1.25, 0.88, 0.72]; // half-lengths along those axes, in moon radii (a soft, rounded stone)
-function moonSupport(n) {
-  // How far the stretched ellipsoid reaches along direction n (in moon radii).
-  let s = 0;
-  for (let i = 0; i < 3; i++) {
-    const k = n.dot(MOON_FRAME[i]) * MOON_SHAPE[i];
-    s += k * k;
-  }
-  return Math.sqrt(s);
-}
-const MOON_PLANES = (() => {
-  const r = rng(77);
-  const out = [];
-  for (let i = 0; i < 20; i++) {
-    const n = randomUnit(r);
-    // Few, broad faces; the outer end (away from the planet) tapers to a blunt point.
-    const taper = 1 - 0.22 * Math.max(0, n.dot(MOON_DIR));
-    out.push({ n, c: MOON_RADIUS * moonSupport(n) * taper * (0.84 + r() * 0.1) });
-  }
-  return out;
-})();
-const MOON_CHIPS = (() => {
-  // Flake scars: each a shallow dish (a slice of a sphere), so its rim is a sharp edge.
-  const r = rng(79);
-  return Array.from({ length: 26 }, () => ({ d: randomUnit(r), w: 0.14 + r() * 0.26, depth: 1.5 + r() * 3.5 }));
-})();
-const MOON_CRACKS = (() => {
-  const r = rng(78);
-  return Array.from({ length: 4 }, () => ({ g: randomUnit(r), width: 0.5 + r() * 0.7, depth: 0.5 + r() * 0.8 }));
-})();
+// The moon: a small version of the planet: an irregular sphere of rolling hills and hollows
+// (the same kind of terrain waves, scaled to its size), with no sea.
+const MOON_WAVES = [...makeWaves(17, 6, 1.2, 0.6, 4.5), ...makeWaves(42, 14, 3, 1.1, 2.6), ...makeWaves(91, 10, 20, 3.2, 0.45)];
 const moonLocal = new THREE.Vector3();
 const moonUnspin = new THREE.Quaternion();
 /** Height of the moon's surface along a world direction from its centre (it turns, see moonSpinAt). */
@@ -231,24 +198,7 @@ function moonHeightNow(d) {
 }
 /** Height along a direction in the moon's own (unturned) frame. */
 function moonHeight(d) {
-  // Soft minimum of the planes (edges rounded off over ~6 m) instead of their hard minimum.
-  const S = 6;
-  let sum = Math.exp(-(MOON_RADIUS * 2) / S);
-  for (const p of MOON_PLANES) {
-    const k = d.x * p.n.x + d.y * p.n.y + d.z * p.n.z;
-    if (k > 1e-3) sum += Math.exp(-Math.min(p.c / k, MOON_RADIUS * 2) / S);
-  }
-  const rad = -S * Math.log(sum);
-  let h = rad - MOON_RADIUS;
-  for (const c of MOON_CHIPS) {
-    const ang = Math.acos(Math.min(1, d.x * c.d.x + d.y * c.d.y + d.z * c.d.z));
-    if (ang < c.w) h -= c.depth * 0.6 * (1 - (ang / c.w) ** 2) ** 2; // a smooth hollow
-  }
-  for (const g of MOON_CRACKS) {
-    const across = Math.abs(d.x * g.g.x + d.y * g.g.y + d.z * g.g.z) * MOON_RADIUS; // metres from the crack's line
-    if (across < g.width * 2) h -= g.depth * 0.6 * Math.exp(-((across / g.width) ** 2) * 2); // a soft groove
-  }
-  return h;
+  return sumWaves(MOON_WAVES, d);
 }
 
 export const PLANET = {

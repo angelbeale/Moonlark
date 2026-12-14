@@ -67,12 +67,14 @@ function planetColor(out, h, slope, d) {
   return out;
 }
 
-/** Moon ground, in the planet's colours: green meadow under its vegetation clusters, sand and
- *  dry grass everywhere else, rock on the steep faces. */
+/** Moon ground, in the planet's colours: grass and dry grass with sandy stretches, green meadow
+ *  under its vegetation clusters, rock on the steep slopes. */
 function moonColor(out, h, slope, d) {
   const n = colorNoise(d, 23);
   const n2 = colorNoise(d, 61);
-  out.copy(C.desert).lerp(C.desertDark, n2).lerp(C.grassDry, 0.25 + 0.3 * n);
+  // Like the planet's land: grass with darker and drier patches, sandy stretches here and there.
+  out.copy(C.grass).lerp(C.forest, sm(0.45, 0.75, n) * 0.6).lerp(C.grassDry, 0.35 + 0.35 * n2);
+  out.lerp(C.desert.clone().lerp(C.desertDark, n2), sm(0.5, 0.7, colorNoise(d, 7)) * 0.85);
   out.lerp(C.meadow.clone().lerp(C.grass, 0.4 * n), moonGreen(d) * 0.9);
   out.lerp(C.rock.clone().lerp(C.rockDark, n2), sm(0.35, 0.7, slope) * 0.85);
   return out;
@@ -190,12 +192,20 @@ float wRipple( vec3 p ) {
         `#include <color_fragment>
         vec3 wUp = normalize( vPlanetWorld );
         float wDepth = max( 0.0, -cnpHeight( wUp ) ); // sea level is 0
+        float wCosV = dot( wUp, normalize( cameraPosition - vPlanetWorld ) ); // 1 looking straight down, 0 grazing
         {
           vec3 shallow = vec3( 0.12, 0.45, 0.42 );
           vec3 mid = vec3( 0.02, 0.17, 0.22 );
           vec3 deep = vec3( 0.005, 0.04, 0.09 );
           diffuseColor.rgb = mix( mix( shallow, mid, smoothstep( 0.0, 1.8, wDepth ) ), deep, smoothstep( 1.8, 7.0, wDepth ) );
-          diffuseColor.a = mix( 0.22, 0.93, smoothstep( 0.0, 3.5, wDepth ) );
+          // Refraction: a slanting view bends down into the water and travels farther through it
+          // (Snell, water 1.33), so it reaches murk sooner; at grazing angles the water is opaque
+          // (and mirrors the sky below) instead of showing the sky beyond the planet's edge.
+          float wCosT = sqrt( max( 0.0, 1.0 - ( 1.0 - wCosV * wCosV ) / 1.77 ) );
+          float wPath = wDepth / max( wCosT, 0.05 );
+          diffuseColor.rgb = mix( diffuseColor.rgb, deep, smoothstep( 2.0, 9.0, wPath ) * 0.6 );
+          diffuseColor.a = mix( 0.22, 0.95, smoothstep( 0.0, 3.5, wPath ) );
+          if ( wCosV > 0.0 ) diffuseColor.a = max( diffuseColor.a, 1.0 - smoothstep( 0.06, 0.32, wCosV ) );
           // Foam: lines of surf lapping at the shore, broken up and drifting.
           float surf = sin( wDepth * 22.0 - uTime * 1.6 + cnpNoise( vPlanetWorld * 0.8 ) * 6.0 ) * 0.5 + 0.5;
           float foam = ( 1.0 - smoothstep( 0.02, 0.45, wDepth ) ) * smoothstep( 0.55, 0.9, surf * cnpNoise( vPlanetWorld * 2.5 + uTime * 0.2 ) * 1.6 );
@@ -225,8 +235,11 @@ float wRipple( vec3 p ) {
           // The sky mirrored at grazing angles (Fresnel), from above only.
           float fres = pow( 1.0 - clamp( dot( normal, normalize( vViewPosition ) ), 0.0, 1.0 ), 5.0 );
           float above = step( 0.0, faceDirection );
-          outgoingLight = mix( outgoingLight, uSky, clamp( 0.04 + 0.96 * fres, 0.0, 1.0 ) * 0.6 * above );
-          diffuseColor.a = mix( diffuseColor.a, 1.0, fres * above * 0.8 );
+          // Also from the surface's own slope (not just the ripples), so grazing views always mirror.
+          float graze = pow( 1.0 - clamp( wCosV, 0.0, 1.0 ), 5.0 );
+          fres = max( fres, graze );
+          outgoingLight = mix( outgoingLight, uSky, clamp( 0.04 + 0.96 * fres, 0.0, 1.0 ) * 0.75 * above );
+          diffuseColor.a = mix( diffuseColor.a, 1.0, fres * above );
         }
         #include <opaque_fragment>`,
       );
