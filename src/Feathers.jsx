@@ -361,7 +361,7 @@ export default function Feathers() {
         uniform sampler2D uMap;
         varying vec2 vUv; varying float vAlpha; varying float vLight;
         void main() {
-          float f = texture2D(uMap, vUv).r * smoothstep(0.5, 0.3, length(vUv - 0.5));
+          float f = texture2D(uMap, vUv).r * (1.0 - smoothstep(0.3, 0.5, length(vUv - 0.5)));
           float a = f * vAlpha;
           if (a < 0.01) discard;
           vec3 col = mix(vec3(0.08, 0.1, 0.13), vec3(0.88, 0.92, 0.94), vLight);

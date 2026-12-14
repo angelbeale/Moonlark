@@ -53,11 +53,14 @@ export default function Beam() {
         varying vec3 vW;
         void main() {
           // How much of the curtain the view passes through: more looking along it.
-          float facing = abs(dot(normalize(vN), normalize(cameraPosition - vW)));
+          // (Guarded: an invalid value here would spread through the bloom and black the screen.)
+          vec3 n = vN / max(length(vN), 1e-6);
+          vec3 e = cameraPosition - vW;
+          float facing = abs(dot(n, e / max(length(e), 1e-6)));
           float through = min(1.0 / (facing + 0.4), 2.2);
           // Brightest just under the rim, fading away toward the ground.
-          float v = vUv.y;
-          float along = smoothstep(0.0, 0.02, v) * pow(1.0 - v, 1.6);
+          float v = clamp(vUv.y, 0.0, 1.0);
+          float along = smoothstep(0.0, 0.02, v) * pow(max(1.0 - v, 0.0), 1.6);
           // Soft shafts round the rim.
           float u = vUv.x * 6.2832;
           float shafts = 0.55 + 0.45 * sin(u * 37.0 + 1.3 * sin(u * 9.0)) * sin(u * 13.0 + 0.7);
