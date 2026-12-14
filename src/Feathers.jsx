@@ -151,7 +151,7 @@ const wake = { collar: 0, trail: 0 };
 export function emitWake(at, up, vel, dt, onMoon = false) {
   wake.collar += dt * 7;
   for (; wake.collar >= 1; wake.collar--) {
-    const p = spawnFroth(at, up, 0.25, 0.4, 1.6, 0.55);
+    const p = spawnFroth(at, up, 0.25, 0.4, 1.6, 0.3);
     p.onMoon = onMoon;
     randomUnit(tmpA).projectOnPlane(up).normalize();
     p.pos.copy(at).addScaledVector(tmpA, rand(0.25, 0.45)).addScaledVector(up, 0.05); // round the body, not under it
@@ -163,7 +163,7 @@ export function emitWake(at, up, vel, dt, onMoon = false) {
   for (; wake.trail >= 1; wake.trail--) {
     const back = tmpB.copy(vel).projectOnPlane(up).normalize().negate();
     const side = tmpC.copy(back).cross(up);
-    const p = spawnFroth(at, up, 0, 0.3, 0.6, 0.32); // short-lived and faint: a metre or two of trail
+    const p = spawnFroth(at, up, 0, 0.45, 0.6, 0.45); // short-lived and faint: a metre or two of trail
     p.onMoon = onMoon;
     p.pos.copy(at).addScaledVector(back, rand(0.2, 0.45)).addScaledVector(side, rand(-0.06, 0.06)).addScaledVector(up, 0.05); // a narrow, straight stream
     p.vel.copy(side).multiplyScalar(rand(-0.06, 0.06)); // hardly spreading
@@ -171,42 +171,6 @@ export function emitWake(at, up, vel, dt, onMoon = false) {
 }
 
 /* ---------- Textures ---------- */
-/**
- * Froth: soft drifting noise in a round patch, like the foam that laps at the shore (the shader
- * thresholds it, so the patch breaks up into streaks and blotches as it thins).
- */
-function frothTexture() {
-  const N = 128, G = 6;
-  const grid = (n) => Array.from({ length: (n + 1) * (n + 1) }, () => Math.random());
-  const octaves = [[G, grid(G), 0.6], [G * 2, grid(G * 2), 0.3], [G * 4, grid(G * 4), 0.1]];
-  const fade = (t) => t * t * (3 - 2 * t);
-  const noise = (u, v) => {
-    let sum = 0;
-    for (const [n, g, w] of octaves) {
-      const x = u * n, y = v * n, i = Math.min(n - 1, Math.floor(x)), j = Math.min(n - 1, Math.floor(y));
-      const fx = fade(x - i), fy = fade(y - j), at = (a, b) => g[b * (n + 1) + a];
-      sum += w * ((at(i, j) * (1 - fx) + at(i + 1, j) * fx) * (1 - fy) + (at(i, j + 1) * (1 - fx) + at(i + 1, j + 1) * fx) * fy);
-    }
-    return sum;
-  };
-  const c = document.createElement('canvas');
-  c.width = c.height = N;
-  const x = c.getContext('2d');
-  const img = x.createImageData(N, N);
-  for (let j = 0; j < N; j++)
-    for (let i = 0; i < N; i++) {
-      const u = (i + 0.5) / N, v = (j + 0.5) / N;
-      const d = Math.hypot(u - 0.5, v - 0.5) * 2;
-      const edge = 1 - THREE.MathUtils.smoothstep(d, 0.45, 1); // round patch, soft rim
-      const val = Math.round(255 * Math.min(1, noise(u, v) * 1.35 * edge));
-      const k = (j * N + i) * 4;
-      img.data[k] = img.data[k + 1] = img.data[k + 2] = val;
-      img.data[k + 3] = 255;
-    }
-  x.putImageData(img, 0, 0);
-  return new THREE.CanvasTexture(c);
-}
-
 export function featherTexture() {
   const c = document.createElement('canvas');
   c.width = 64;
@@ -305,6 +269,7 @@ const featherGF = newGroundFrame();
 const moonLast = new THREE.Vector3();
 const moonLastQ = new THREE.Quaternion();
 const moonTurn = new THREE.Quaternion();
+const moonInv = new THREE.Quaternion();
 let moonSeen = false;
 function groundAt(p) {
   // Highest ground under p over all bodies (the sea counts as ground for a feather: it floats).
@@ -353,30 +318,45 @@ export default function Feathers() {
     g.setAttribute('aAlpha', new THREE.InstancedBufferAttribute(new Float32Array(MAX_SPLASH), 1));
     g.setAttribute('aSeed', new THREE.InstancedBufferAttribute(Float32Array.from(splash, (p) => p.seed), 1));
     g.setAttribute('aLight', new THREE.InstancedBufferAttribute(new Float32Array(MAX_SPLASH), 1)); // sunlit 0 … 1 (set per patch)
+    // Where the patch is in a frame fixed to the water (the planet's, or the island moon's), so its
+    // foam pattern stays put on the water and overlapping patches share one pattern, as at the shore.
+    g.setAttribute('aOrigin', new THREE.InstancedBufferAttribute(new Float32Array(MAX_SPLASH * 3), 3));
     const mat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
-      uniforms: { uMap: { value: frothTexture() } },
+      uniforms: { uTime: { value: 0 } },
       vertexShader: `
-        attribute float aAlpha; attribute float aSeed; attribute float aLight;
-        varying vec2 vUv; varying float vAlpha; varying float vLight;
+        attribute float aAlpha; attribute float aSeed; attribute float aLight; attribute vec3 aOrigin;
+        varying vec2 vUv; varying float vAlpha; varying float vLight; varying vec3 vQ;
         void main() {
           float a = aSeed * 1.7;
           vUv = mat2(cos(a), -sin(a), sin(a), cos(a)) * (uv - 0.5) + 0.5; // each patch turned its own way
           vAlpha = aAlpha;
           vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          vec4 c = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+          vQ = aOrigin + (w.xyz - c.xyz);
           vLight = aLight;
           gl_Position = projectionMatrix * viewMatrix * w;
         }`,
       fragmentShader: `
-        uniform sampler2D uMap;
-        varying vec2 vUv; varying float vAlpha; varying float vLight;
+        uniform float uTime;
+        varying vec2 vUv; varying float vAlpha; varying float vLight; varying vec3 vQ;
+        float fHash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+        float fNoise(vec3 p) {
+          vec3 i = floor(p), f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(mix(fHash(i), fHash(i + vec3(1, 0, 0)), f.x), mix(fHash(i + vec3(0, 1, 0)), fHash(i + vec3(1, 1, 0)), f.x), f.y),
+                     mix(mix(fHash(i + vec3(0, 0, 1)), fHash(i + vec3(1, 0, 1)), f.x), mix(fHash(i + vec3(0, 1, 1)), fHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+        }
         void main() {
-          // As at the shore: the noise thresholded into foam, white and nearly opaque where it is,
-          // the threshold rising as the patch thins so it breaks up rather than going see-through.
-          float n = texture2D(uMap, vUv).r;
-          float lo = 0.7 - 0.32 * clamp(vAlpha * 1.6, 0.0, 1.0);
-          float a = smoothstep(lo, lo + 0.14, n) * 0.8 * clamp(vAlpha * 4.0, 0.0, 1.0);
+          // Like the foam line at the shore (Planet.jsx): a soft, pale, translucent wash, faintly
+          // broken by the same drifting noise (fixed to the water, so overlapping wisps run together
+          // into one smooth streak that thins and trails off as they fade).
+          float r = length(vUv - 0.5) * 2.0;
+          float soft = 1.0 - smoothstep(0.0, 1.0, r);
+          soft *= soft * soft; // no visible rim on any one wisp
+          float n = fNoise(vQ * 2.5 + uTime * 0.2) * 0.6 + fNoise(vQ * 0.8 - uTime * 0.1) * 0.4;
+          float a = min(0.85, soft * vAlpha * (0.6 + 1.6 * n));
           if (a < 0.01) discard;
           vec3 col = mix(vec3(0.1, 0.12, 0.15), vec3(0.93, 0.96, 0.96), vLight);
           gl_FragColor = vec4(pow(col, vec3(2.2)), a);
@@ -488,6 +468,7 @@ export default function Feathers() {
       const moonLit = along > 0 ? 1 : THREE.MathUtils.smoothstep(tmpB.copy(MOON.center).addScaledVector(SUN_DIR, -along).length(), PLANET.radius + 40, PLANET.radius + 90);
       // The moon's move and turn since last frame: froth on its pond is carried along.
       moonTurn.copy(MOON.quat).multiply(moonLastQ.invert());
+      moonInv.copy(MOON.quat).invert();
       const moonMoved = moonSeen;
       moonSeen = true;
       for (let i = 0; i < MAX_SPLASH; i++) {
@@ -533,6 +514,9 @@ export default function Feathers() {
           froth.setMatrixAt(i, dummy.matrix);
           fa[i] = 0.9 * p.strength * Math.min(1, t * 8) * (1 - t) ** 1.3;
           // Sunlit? On the planet, by where it is; on the island moon, whether the moon is in sunlight.
+          if (p.onMoon) tmpA.copy(p.pos).sub(MOON.center).applyQuaternion(moonInv);
+          else tmpA.copy(p.pos);
+          tmpA.toArray(froth.geometry.attributes.aOrigin.array, i * 3);
           froth.geometry.attributes.aLight.array[i] = p.onMoon ? moonLit : THREE.MathUtils.smoothstep(tmpA.copy(p.pos).normalize().dot(SUN_DIR), -0.25, 0.2);
           continue;
         }
@@ -552,6 +536,8 @@ export default function Feathers() {
       froth.instanceMatrix.needsUpdate = true;
       froth.geometry.attributes.aAlpha.needsUpdate = true;
       froth.geometry.attributes.aLight.needsUpdate = true;
+      froth.geometry.attributes.aOrigin.needsUpdate = true;
+      froth.material.uniforms.uTime.value += dt;
     }
     // Point size in pixels for a puff 1 m across at 1 m: half the screen height over tan(fov/2).
     dustMat.uniforms.uScale.value = size.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
