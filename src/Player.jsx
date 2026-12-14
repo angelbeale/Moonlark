@@ -1,4 +1,4 @@
-import { RAIN_CENTRE } from './weather.js';
+import { RAIN_CENTRE, startInRain } from './weather.js';
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Character, useCharacterRefs, animateCharacter } from './Bird.jsx';
@@ -222,6 +222,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     moonSpinAt(WORLD_TIME.t, MOON.quat);
     st.current.timeSet = true;
   }
+  startInRain(st.current.pos, WORLD_TIME.t); // the game always starts in the rain (weather.js)
   if (q?.get('spawn')?.startsWith('moon') && !st.current.moonTest) {
     const s = st.current;
     // moonnear: on the planted top (it faces the planet); moonfar: on the underside.

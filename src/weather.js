@@ -18,9 +18,25 @@ if (typeof window !== 'undefined') window.weather = WEATHER; // (for tests)
  * swaying between about 60° N and 60° S, at rates that never quite repeat.
  */
 export function rainCentreAt(t, out = RAIN_CENTRE) {
+  return wander(t, out).applyQuaternion(PATH_TURN);
+}
+function wander(t, out) {
   const lat = 1.05 * Math.sin(t * 0.0021 + 1.2) * (0.75 + 0.25 * Math.sin(t * 0.00073));
   const lon = t * 0.0037 + 0.8 * Math.sin(t * 0.0013 + 0.4);
   return out.set(Math.cos(lat) * Math.cos(lon), Math.sin(lat), Math.cos(lat) * Math.sin(lon));
+}
+
+// The game starts in the rain: the whole wandering path is turned so that the storm's centre
+// arrives over the starting spot START_LEAD seconds in (the bird starts in the full rain just ahead of
+// it, and the storm passes over before moving on).
+const PATH_TURN = new THREE.Quaternion();
+const START_LEAD = 60;
+let pathSet = false;
+/** Put the rain over `pos` at game time t. Only the first call counts (not respawns). */
+export function startInRain(pos, t) {
+  if (pathSet) return;
+  pathSet = true;
+  PATH_TURN.setFromUnitVectors(wander(t + START_LEAD, new THREE.Vector3()), pos.clone().normalize());
 }
 
 /** How far the camera at `pos` is into the rain (0 … 1), the rain being where it is at time t. */
