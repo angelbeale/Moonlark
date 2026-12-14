@@ -8,7 +8,7 @@ import Feathers, { emitImpact, emitCrash } from './Feathers.jsx';
 import Craters, { addCrater } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import {
-  BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, moonSpinAt, MOON_REACH, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
+  surfaceNormal, BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, moonSpinAt, MOON_REACH, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
@@ -354,7 +354,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const gMag = g.length();
 
     // Local "up": the surface normal when standing, otherwise away from the net pull.
-    if (s.ground) d.copy(s.pos).sub(s.ground.center).normalize();
+    // (On the moon, which is far from round, "up" is the ground's real slope, not away from its centre.)
+    if (s.ground === MOON) surfaceNormal(MOON, d.copy(s.pos).sub(MOON.center).normalize(), d);
+    else if (s.ground) d.copy(s.pos).sub(s.ground.center).normalize();
     else if (gMag > 1e-4) d.copy(g).divideScalar(-gMag);
     else d.copy(s.up);
     s.up.lerp(d, 1 - Math.exp(-(s.ground ? 20 : 3) * dt));
@@ -681,46 +683,11 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       const r = rel.copy(s.pos).sub(s.launchBody.center).length();
       s.escaped = s.vel.length() >= escapeSpeed(s.launchBody, r);
     }
-    // No air: beyond the atmosphere, or with your head under water. You have SPACE_TIME_LIMIT
-    // seconds to get back to air before you pass out, and after SPACE_RESPAWN_TIME you're respawned.
-    const outside = s.pos.length() > ATMOSPHERE_RADIUS;
-    const submerged = rel.copy(s.pos).addScaledVector(up, HEAD_HEIGHT).length() < PLANET.radius + SEA;
-    const noAir = outside || submerged;
-    if (noAir && !s.broken) {
-      s.spaceTime += dt;
-      if (s.spaceTime >= SPACE_TIME_LIMIT && !s.limp) s.limp = dt;
-      if (s.spaceTime >= SPACE_RESPAWN_TIME) {
-        st.current = spawnState();
-        return;
-      }
-    } else if (!noAir) {
-      s.spaceTime = 0;
-    }
-    // You come to once you hit the ground (if you survive), unless you're lying under water.
-    if (s.limp) s.limp = s.ground && !submerged ? 0 : s.limp + dt;
-    // Back in the air you can wake yourself up with the jump button.
-    if (s.limp && !noAir && (keys.current.Space || TOUCH.beats !== s.beatsSeen)) {
-      s.limp = 0;
-      s.beatsSeen = TOUCH.beats; // a swipe that wakes you is used up by it
-      s.spaceTime = 0;
-      s.spaceHeld = true; // this press only wakes you: no jump, no thrust
-      s.jumpHold = true;
-      s.escaped = false;
-      s.launchBody = null;
-    }
-    if (warnRef.current) {
-      const w = warnRef.current;
-      let text = '';
-      if (s.broken) text = ''; // crashed: no message, it just respawns
-      else if (s.limp) text = outside
-        ? `PASSED OUT\nfalling back to the planet…  respawn in ${Math.ceil(SPACE_RESPAWN_TIME - s.spaceTime)} s`
-        : submerged
-          ? `PASSED OUT UNDER WATER\nrespawn in ${Math.ceil(SPACE_RESPAWN_TIME - s.spaceTime)} s`
-          : 'PASSED OUT\npress SPACE to wake up!';
-      else if (submerged) text = `UNDER WATER\nsurface in ${(SPACE_TIME_LIMIT - s.spaceTime).toFixed(1)} s`;
-      if (w.textContent !== text) w.textContent = text;
-      w.classList.toggle('urgent', !!s.limp || (noAir && SPACE_TIME_LIMIT - s.spaceTime < 5));
-    }
+    // No air limit: you can stay out in space or under water as long as you like, and never pass
+    // out (no limp bird, no respawn timer, no warnings).
+    s.spaceTime = 0;
+    s.limp = 0;
+    if (warnRef.current && warnRef.current.textContent) warnRef.current.textContent = '';
 
     // Rock satellites are solid: you bounce off them, or rest on them and ride along.
     const prevSat = s.onSat;

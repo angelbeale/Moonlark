@@ -86,6 +86,10 @@ function makeMaterial(uniforms, side) {
       const float OUTER = ${OUTER.toFixed(1)};
       const float GROUND = ${(PLANET.radius - 1).toFixed(1)};
 
+      // Wrap lookups ourselves: the 3D texture's own repeat is not relied on (it smeared the
+      // noise into streaks along one axis).
+      vec4 tex3(vec3 x) { return texture(uNoise, fract(x)); }
+
       vec2 sphere(vec3 ro, vec3 rd, float r) {
         float b = dot(ro, rd);
         float h = b * b - (dot(ro, ro) - r * r);
@@ -98,23 +102,34 @@ function makeMaterial(uniforms, side) {
         float r = length(p);
         float hn = (r - INNER) / (OUTER - INNER); // 0 at the bottom of the layer, 1 at the top
         if (hn < 0.0 || hn > 1.0) return 0.0;
-        vec3 dir = p / r;
         vec3 wind = vec3(uTime * 0.0035, uTime * 0.0012, uTime * 0.0025);
-        // Weather: where clouds form at all (a low threshold: plenty of sky has some cloud).
-        float cov = smoothstep(0.32, 0.64, texture(uNoise, dir * 0.85 + wind).r);
+        vec3 q = p + wind * 900.0;
+        // Warp the footprint in 3D so cloud sides are not straight vertical walls.
+        vec3 warp = vec3(tex3(q * 0.012).r, tex3(q * 0.012 + 0.43).r, tex3(q * 0.012 + 0.77).r) - 0.5;
+        vec3 dir = normalize(p / r + warp * 0.05);
+        // Weather: where cloud forms at all; clear sky between the banks.
+        float cov = smoothstep(0.38, 0.72, tex3(dir * 0.85 + wind).r);
         if (cov < 0.01) return 0.0;
-        // Cloud type, varying across the sky: 0 = thin, wispy, small puffs; 1 = big, dense, towering.
-        float kind = smoothstep(0.22, 0.78, texture(uNoise, dir * 1.4 + vec3(0.37, 0.11, 0.73) + wind * 0.5).r);
-        // Where in the layer they sit: some low, some high.
-        float base = 0.45 * texture(uNoise, dir * 1.6 + vec3(0.61, 0.23, 0.42) - wind).r;
-        float top = base + mix(0.1, 0.5, kind * kind) * (0.4 + 0.6 * cov);
-        if (hn < base || hn > top) return 0.0;
-        float prof = smoothstep(base, base + 0.05, hn) * (1.0 - smoothstep(mix(base, top, 0.45), top, hn));
-        // Wisps: thin layers of small puffs; heaps: big round billows.
-        float shape = texture(uNoise, p * mix(0.026, 0.009, kind) + wind * 4.0).r;
-        float d = (shape * prof + cov - 1.0) * mix(1.6, 3.0, kind);
-        if (detailed && d > 0.0) d -= (texture(uNoise, p * 0.05 + wind * 7.0).r - 0.45) * mix(1.1, 0.6, kind) * (1.0 - d);
-        return clamp(d, 0.0, 1.0) * mix(0.3, 1.0, kind); // wisps are see-through
+        // Cloud type across the sky: 0 = low, flat, small fair-weather puffs; 1 = big towering heaps.
+        float kind = smoothstep(0.25, 0.75, tex3(dir * 1.4 + vec3(0.37, 0.11, 0.73) + wind * 0.5).r);
+        // Flat bases at a shared height in each area; tops rounded, taller for heaps and denser cover.
+        float base = 0.06 + 0.22 * tex3(dir * 1.1 + vec3(0.61, 0.23, 0.42)).r;
+        float top = base + mix(0.16, 0.72, kind) * (0.45 + 0.55 * cov);
+        float y = (hn - base) / (top - base);
+        if (y < 0.0 || y > 1.0) return 0.0;
+        float prof = smoothstep(0.0, 0.05, y);
+        // Billows: three octaves of puffy noise, moving with the wind.
+        // Two fixed sizes blended by type. (Blending the frequency itself made the noise
+        // coordinates race wherever the type changed: that was the cause of the streaks.)
+        float big = tex3(q * 0.024).r * 0.62 + tex3(q * 0.052 + 0.31).r * 0.38;
+        float small = tex3(q * 0.05 + 0.13).r * 0.62 + tex3(q * 0.11 + 0.67).r * 0.38;
+        float shape = mix(small, big, kind);
+        // Domes: higher up, only the strongest billows reach, so each heap narrows to a rounded top.
+        float d = shape * prof - (1.0 - cov) * 0.5 - 0.2 - 0.42 * y * y;
+        if (d <= 0.0) return 0.0;
+        // Cauliflower edges: fine noise eats into the thin outer parts, not the cores.
+        if (detailed) d -= (tex3(q * 0.11 + 0.57).r - 0.4) * 0.22 * (1.0 - smoothstep(0.0, 0.25, d));
+        return clamp(d * mix(4.5, 6.0, kind), 0.0, 1.0);
       }
 
       void main() {
@@ -128,37 +143,38 @@ function makeMaterial(uniforms, side) {
         if (camR < INNER) { t0 = i.y; t1 = o.y; }
         else { t0 = camR < OUTER ? 0.0 : o.x; t1 = i.x > 0.0 ? i.x : o.y; }
         if (g.x > 0.0) t1 = min(t1, g.x);
-        t1 = min(t1, t0 + 120.0);
+        t1 = min(t1, t0 + 130.0);
         if (t1 <= t0) discard;
 
-        // Short steps so thin wisps are not sliced into streaks; long grazing rays stop early (they fade into haze anyway).
-        const int STEPS = 24;
-        float stepLen = min((t1 - t0) / float(STEPS), 3.5);
+        // Finer steps than before, for smooth edges.
+        const int STEPS = 40;
+        float stepLen = min((t1 - t0) / float(STEPS), 2.6);
         float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
         float cosSun = dot(rd, uSun);
-        float phase = 0.55 + 0.9 * pow(max(cosSun, 0.0), 6.0) + 0.25 * pow(max(cosSun, 0.0), 40.0);
+        float phase = 0.6 + 0.8 * pow(max(cosSun, 0.0), 5.0) + 0.3 * pow(max(cosSun, 0.0), 32.0);
         vec3 col = vec3(0.0);
         float T = 1.0;
         for (int k = 0; k < STEPS; k++) {
           vec3 p = ro + rd * (t0 + (float(k) + jitter) * stepLen);
           float d = density(p, true);
-          if (d < 0.005) continue;
-          // Light toward the sun: thick cloud above means a shadowed belly.
-          float ld = density(p + uSun * 3.0, false) + density(p + uSun * 10.0, false) * 1.2;
-          float sunT = exp(-ld * 3.0);
-          float powder = 1.0 - exp(-d * 5.0);
+          if (d < 0.004) continue;
           vec3 up = normalize(p);
           float sunH = dot(up, uSun);
-          float day = smoothstep(-0.18, 0.2, sunH);
-          vec3 sunCol = mix(vec3(1.0, 0.5, 0.25), vec3(1.0, 0.96, 0.9), smoothstep(0.0, 0.45, sunH)) * 2.3;
+          // Night: no cloud at all (fades out through dusk), instead of dark shapes against the stars.
+          float day = smoothstep(-0.06, 0.22, sunH);
+          if (day < 0.01) continue;
+          // Light toward the sun, with a softer second term for light scattered deep inside.
+          float ld = density(p + uSun * 3.0, false) + density(p + uSun * 9.0, false) * 1.3;
+          float sunT = exp(-ld * 2.4) * 0.75 + exp(-ld * 0.6) * 0.25;
+          float powder = 1.0 - exp(-d * 4.0);
+          vec3 sunCol = mix(vec3(1.0, 0.55, 0.3), vec3(1.0, 0.97, 0.92), smoothstep(0.0, 0.4, sunH)) * 2.2;
           float hn = (length(p) - INNER) / (OUTER - INNER);
-          vec3 amb = mix(vec3(0.012, 0.016, 0.03), vec3(0.42, 0.5, 0.62), day) * (0.45 + 0.55 * hn);
-          vec3 L = sunCol * sunT * powder * phase * day + amb;
-          // Seen from the day side, night-side clouds fade into the sky instead of showing as black shapes.
-          float a = (1.0 - exp(-d * stepLen * 0.3)) * mix(1.0, mix(0.08, 1.0, day), uCamDay);
+          vec3 amb = mix(vec3(0.55, 0.42, 0.4), vec3(0.5, 0.58, 0.7), smoothstep(0.0, 0.35, sunH)) * (0.55 + 0.45 * hn);
+          vec3 L = sunCol * sunT * mix(0.7, 1.0, powder) * phase + amb;
+          float a = (1.0 - exp(-d * stepLen * 0.45)) * day;
           col += T * a * L;
           T *= 1.0 - a;
-          if (T < 0.04) break;
+          if (T < 0.03) break;
         }
         float alpha = 1.0 - T;
         // Far-off clouds melt into the haze near the horizon.

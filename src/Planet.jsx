@@ -13,6 +13,7 @@ import {
   PLANET, MOON, SEA, ATMOSPHERE_THICKNESS,
 } from './world.js';
 import { shoreType } from './world.js';
+import { moonGreen } from './flora.js';
 
 const C = {
   seabed: new THREE.Color('#8d7f5a'),
@@ -66,19 +67,22 @@ function planetColor(out, h, slope, d) {
   return out;
 }
 
+/** Moon ground, in the planet's colours: green meadow under its vegetation clusters, sand and
+ *  dry grass everywhere else, rock on the steep faces. */
 function moonColor(out, h, slope, d) {
-  // Dark basalt: ridges and corners a little paler, fracture grooves darker.
-  const t = THREE.MathUtils.clamp((h + 2.5) / 4, 0, 1);
-  out.copy(C.moonLow).lerp(C.moonMid, sm(0, 0.5, t)).lerp(C.moonHigh, sm(0.5, 1, t));
-  out.lerp(C.moonLow, sm(0.35, 0.7, slope) * 0.5);
-  return out.offsetHSL(0, 0, (colorNoise(d, 40) - 0.5) * 0.04);
+  const n = colorNoise(d, 23);
+  const n2 = colorNoise(d, 61);
+  out.copy(C.desert).lerp(C.desertDark, n2).lerp(C.grassDry, 0.25 + 0.3 * n);
+  out.lerp(C.meadow.clone().lerp(C.grass, 0.4 * n), moonGreen(d) * 0.9);
+  out.lerp(C.rock.clone().lerp(C.rockDark, n2), sm(0.35, 0.7, slope) * 0.85);
+  return out;
 }
-// Grey rock like the satellites, its noise stretched to the moon's size; no haze washing it pale.
-const MOON_MATERIAL = makeSatelliteMaterial(0.06, 0.12);
+// The planet's ground texture; no haze (the moon is far off and the haze would wash it pale).
+const MOON_MATERIAL = makeTerrainMaterial({ fog: false });
 
 /** Terrain material: vertex colours broken up with layered noise (patchy grass, grainy rock). */
-function makeTerrainMaterial() {
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
+function makeTerrainMaterial(extra = {}) {
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, ...extra });
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = 'varying vec3 vTerrainPos;\n' + shader.vertexShader.replace(
       '#include <begin_vertex>',
@@ -360,7 +364,7 @@ function Moon() {
   });
   return (
     <group ref={ref}>
-      <Terrain body={MOON} detail={120} colorFn={moonColor} material={MOON_MATERIAL} flat />
+      <Terrain body={MOON} detail={120} colorFn={moonColor} material={MOON_MATERIAL} />
       <Flora body={MOON} />
     </group>
   );
@@ -398,13 +402,14 @@ float rFbm( vec3 p ) { return 0.5 * rNoise( p ) + 0.25 * rNoise( p * 2.03 ) + 0.
           float fine = rFbm( p * 4.0 );
           float grain = rNoise( p * 22.0 );
           rockH = broad * 0.6 + fine * 0.3 + grain * 0.1;
-          // Shades of grey (linear): dark basalt, mid grey, paler weathered patches.
-          vec3 grey = mix( vec3( 0.09 ), vec3( 0.20 ), smoothstep( 0.32, 0.55, broad ) );
-          grey = mix( grey, vec3( 0.36 ), smoothstep( 0.62, 0.82, broad ) * 0.85 );
+          // The planet's ground colours (linear): rock, with sandy and grassy patches.
+          vec3 grey = mix( vec3( 0.13, 0.115, 0.10 ), vec3( 0.20, 0.18, 0.155 ), smoothstep( 0.32, 0.55, broad ) );
+          grey = mix( grey, vec3( 0.55, 0.46, 0.27 ), smoothstep( 0.6, 0.78, broad ) * 0.8 );   // sand
+          grey = mix( grey, vec3( 0.12, 0.22, 0.06 ), smoothstep( 0.62, 0.8, fine ) * 0.75 );   // grass
           grey *= 0.78 + 0.42 * fine + 0.12 * ( grain - 0.5 );
           // Keep the rock's own facet-to-facet shading (its vertex colours, around facetRef).
           float facet = clamp( dot( diffuseColor.rgb, vec3( 0.3333 ) ) / ${facetRef.toFixed(3)}, 0.7, 1.3 );
-          diffuseColor.rgb = grey * facet * vec3( 1.0, 1.0, 1.03 );
+          diffuseColor.rgb = grey * facet;
         }`,
       )
       .replace(

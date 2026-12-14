@@ -5,7 +5,7 @@ import { useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { FLORA } from './flora.js';
-import { SUN_DIR, PLANET, SEA, rng, randomUnit, shoreType } from './world.js';
+import { SUN_DIR, PLANET, MOON, SEA, rng, randomUnit, shoreType } from './world.js';
 import { zones, forestNoise } from './canopy.js';
 
 const TREES = new Set(['tall', 'broadleaf', 'spreader', 'birch', 'pine', 'giant']);
@@ -96,6 +96,26 @@ function shoreView(kind) {
 export default function Bench() {
   const { camera, gl } = useThree();
   const view = useMemo(() => {
+    if (BENCH === 'sky' || BENCH === 'dusk') {
+      // Standing on open ground, looking up across the sky (sky: midday; dusk: near the day/night line).
+      const r = rng(11);
+      for (let i = 0; i < 100000; i++) {
+        const d = randomUnit(r);
+        const k = d.dot(SUN_DIR);
+        if (BENCH === 'sky' ? k < 0.75 : Math.abs(k - 0.05) > 0.05) continue;
+        if (PLANET.height(d) < 1) continue;
+        const up = d.clone();
+        const side = new THREE.Vector3().crossVectors(up, new THREE.Vector3(0, 1, 0)).normalize();
+        const ground = d.clone().multiplyScalar(PLANET.radius + PLANET.height(d));
+        return { pos: ground.clone().addScaledVector(up, 30), look: ground.clone().addScaledVector(up, 70).addScaledVector(side, 120), up };
+      }
+    }
+    if (BENCH === 'moon') {
+      const toMoon = MOON.center.clone().normalize();
+      const side = new THREE.Vector3().crossVectors(toMoon, new THREE.Vector3(0, 1, 0)).normalize();
+      const pos = MOON.center.clone().addScaledVector(SUN_DIR, 150).addScaledVector(side, 60); // from its sunlit side
+      return { pos, look: MOON.center.clone(), up: toMoon };
+    }
     if (SHORES[BENCH]) {
       const v = shoreView(BENCH);
       if (v) return v;

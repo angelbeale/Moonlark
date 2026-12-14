@@ -8,7 +8,7 @@ export const SEA = 0; // planet sea level, relative to its radius
 export const PLANET_RADIUS = 100;
 export const PLANET_GRAVITY = 9.8; // m/s² at the planet's surface (like Earth)
 export const MOON_RADIUS = 60;
-export const MOON_REACH = MOON_RADIUS * 1.45; // the farthest the long shard reaches from its centre
+export const MOON_REACH = MOON_RADIUS * 1.25; // the farthest the moon reaches from its centre
 // Same density as the planet, so surface gravity scales with radius: 14 × 30/100 = 4.2 m/s².
 export const MOON_GRAVITY = PLANET_GRAVITY * (MOON_RADIUS / PLANET_RADIUS);
 export const MOON_DISTANCE = PLANET_RADIUS + 100 + MOON_RADIUS * 1.3; // center to center: its near end about 100 m up
@@ -193,7 +193,7 @@ const planetHeight = (d) => shoreShape(PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVE
 // Its own axes (at its starting place): long along the pull toward the planet, broad along its
 // orbit, thin across the orbit plane.
 const MOON_FRAME = [MOON_DIR.clone(), MOON_EAST.clone(), MOON_AXIS.clone()];
-const MOON_SHAPE = [1.45, 0.72, 0.5]; // half-lengths along those axes, in moon radii
+const MOON_SHAPE = [1.25, 0.88, 0.72]; // half-lengths along those axes, in moon radii (a soft, rounded stone)
 function moonSupport(n) {
   // How far the stretched ellipsoid reaches along direction n (in moon radii).
   let s = 0;
@@ -231,19 +231,22 @@ function moonHeightNow(d) {
 }
 /** Height along a direction in the moon's own (unturned) frame. */
 function moonHeight(d) {
-  let rad = MOON_RADIUS * 2;
+  // Soft minimum of the planes (edges rounded off over ~6 m) instead of their hard minimum.
+  const S = 6;
+  let sum = Math.exp(-(MOON_RADIUS * 2) / S);
   for (const p of MOON_PLANES) {
     const k = d.x * p.n.x + d.y * p.n.y + d.z * p.n.z;
-    if (k > 1e-3) rad = Math.min(rad, p.c / k);
+    if (k > 1e-3) sum += Math.exp(-Math.min(p.c / k, MOON_RADIUS * 2) / S);
   }
+  const rad = -S * Math.log(sum);
   let h = rad - MOON_RADIUS;
   for (const c of MOON_CHIPS) {
     const ang = Math.acos(Math.min(1, d.x * c.d.x + d.y * c.d.y + d.z * c.d.z));
-    if (ang < c.w) h -= c.depth * Math.sqrt(1 - (ang / c.w) ** 2);
+    if (ang < c.w) h -= c.depth * 0.6 * (1 - (ang / c.w) ** 2) ** 2; // a smooth hollow
   }
   for (const g of MOON_CRACKS) {
     const across = Math.abs(d.x * g.g.x + d.y * g.g.y + d.z * g.g.z) * MOON_RADIUS; // metres from the crack's line
-    if (across < g.width) h -= g.depth * (1 - across / g.width); // a thin V
+    if (across < g.width * 2) h -= g.depth * 0.6 * Math.exp(-((across / g.width) ** 2) * 2); // a soft groove
   }
   return h;
 }
@@ -269,6 +272,18 @@ export const MOON = {
 };
 
 export const BODIES = [PLANET, MOON];
+
+/** The ground's real slope direction (surface normal) under direction d, from the height function. */
+export function surfaceNormal(body, d, out = new THREE.Vector3()) {
+  const t1 = new THREE.Vector3().crossVectors(d, Math.abs(d.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)).normalize();
+  const t2 = new THREE.Vector3().crossVectors(d, t1);
+  const e = 0.004;
+  const at = (u, v) => { const p = d.clone().addScaledVector(t1, u).addScaledVector(t2, v).normalize(); return p.multiplyScalar(body.radius + body.height(p)); };
+  const a = at(-e, 0), b = at(e, 0), c = at(0, -e), f = at(0, e);
+  out.crossVectors(b.sub(a), f.sub(c)).normalize();
+  if (out.dot(d) < 0) out.negate();
+  return out;
+}
 
 /** Distance from a body's center to its walkable surface in unit direction d. */
 export const groundRadius = (body, d) => body.radius + Math.max(body.height(d), body.floor);

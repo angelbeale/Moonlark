@@ -256,8 +256,57 @@ function zonedPasses(out, makeItem, addRock) {
   }
 }
 
+/*
+ * The moon: a few island-style clusters (trees over a carpet of leafy and flowering shrubs) on
+ * green patches, and sparse stones and twiggy bushes on the sandy ground everywhere else.
+ * Placed in the moon's own (unturned) frame; it turns, so its plants are not solid to bump into.
+ */
+const MOON_FRAME_BODY = { ...MOON, height: (d) => MOON.shapeHeight(d) };
+function moonUsable(d) {
+  return slopeAt(MOON_FRAME_BODY, d) < 0.45;
+}
+export const MOON_CLUSTERS = (() => {
+  const r = rng(6060);
+  const out = [];
+  for (let i = 0; i < 4000 && out.length < 7; i++) {
+    const d = randomUnit(r);
+    if (!moonUsable(d) || out.some((c) => c.dir.angleTo(d) < 0.7)) continue;
+    out.push({ dir: d, size: 0.16 + r() * 0.12 }); // angular radius
+  }
+  return out;
+})();
+/** How far inside a vegetation cluster a moon direction is (0 outside … 1 at its heart). */
+export function moonGreen(d) {
+  let g = 0;
+  for (const c of MOON_CLUSTERS) g = Math.max(g, 1 - THREE.MathUtils.smoothstep(d.angleTo(c.dir), c.size * 0.55, c.size));
+  return g;
+}
+
 function generateMoon() {
-  return []; // the moon is a single bare rock: nothing scattered on it
+  const r = rng(6161);
+  const out = [];
+  const add = (species, d, scale) => {
+    const it = makeItem(species, MOON_FRAME_BODY, d, r, scale);
+    it.body = MOON;
+    it.radius = 0;
+    out.push(it);
+  };
+  for (let i = 0; i < 26000; i++) {
+    const d = randomUnit(r);
+    const u = r();
+    if (!moonUsable(d)) continue;
+    const g = moonGreen(d);
+    if (g > 0.3) {
+      if (u < 0.07 * g) add(r() < 0.5 ? 'tall' : 'broadleaf', d, 0.6 + r() * 0.4);
+      else if (u < 0.07 * g + 0.55 * g) add(r() < 0.3 ? 'flowerBush' : 'bush', d, 1.0 + r() * 0.8);
+    } else {
+      // Sparse: stones, a few twiggy bushes, the odd airy tree.
+      if (u < 0.012) add(r() < 0.4 ? 'desertShard' : 'desertBoulder', d, 0.3 + r() ** 2 * 1.8);
+      else if (u < 0.016) add('twig', d, 0.8 + r() * 0.6);
+      else if (u < 0.0168) add('savanna', d, 0.8 + r() * 0.4);
+    }
+  }
+  return out;
 }
 
 /** Canopy trees: the forest's giants, 22–34 m tall, at least ~8 m apart. */
