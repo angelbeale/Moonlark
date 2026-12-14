@@ -84,10 +84,12 @@ function makeMaterial(uniforms, side) {
       uniform float uCamDay;
       uniform float uRain;
       uniform vec3 uMist;
+      uniform float uFade; // m: far-off clouds start to melt into the haze here (further the higher you are)
       uniform float uRole; // 0 the usual; inside the cloud layer: 1 the top (views that leave upward), 2 the bottom (views down)
       varying vec3 vWorld;
       const float INNER = ${INNER.toFixed(1)};
       const float OUTER = ${OUTER.toFixed(1)};
+      const float HILLS = ${(PLANET.radius + 8).toFixed(1)};
       const float GROUND = ${(PLANET.radius - 1).toFixed(1)};
 
       // Wrap lookups ourselves: the 3D texture's own repeat is not relied on (it smeared the
@@ -137,6 +139,39 @@ function makeMaterial(uniforms, side) {
         return clamp(d * mix(4.5, 6.0, kind), 0.0, 1.0);
       }
 
+      // March one stretch of a view ray through the layer, adding to col and using up T.
+      // Steps fine close by, growing with distance: t = t0 + span·f² for f from 0 to 1.
+      void march(vec3 ro, vec3 rd, float t0, float t1, int n, float jitter, float phase, inout vec3 col, inout float T) {
+        float span = t1 - t0;
+      for (int k = 0; k < 44; k++) {
+        if (k >= n) break;
+        float f = (float(k) + jitter) / float(n);
+        float tk = t0 + span * f * f;
+        float stepLen = max(span * 2.0 * f / float(n), span / float(n * n));
+        vec3 p = ro + rd * tk;
+        float d = density(p, tk < 220.0); // far off, the fine detail wouldn't show
+        float hazeK = 1.0 - smoothstep(350.0, 700.0, tk); // the farthest melt into the sky
+        if (d < 0.004) continue;
+        vec3 up = normalize(p);
+        float sunH = dot(up, uSun);
+        // Night: no cloud at all (fades out through dusk), instead of dark shapes against the stars.
+        float day = smoothstep(-0.06, 0.22, sunH);
+        if (day < 0.01) continue;
+        // Light toward the sun, with a softer second term for light scattered deep inside.
+        float ld = density(p + uSun * 3.0, false) + density(p + uSun * 9.0, false) * 1.3;
+        float sunT = exp(-ld * 2.4) * 0.75 + exp(-ld * 0.6) * 0.25;
+        float powder = 1.0 - exp(-d * 4.0);
+        vec3 sunCol = mix(vec3(1.0, 0.55, 0.3), vec3(1.0, 0.97, 0.92), smoothstep(0.0, 0.4, sunH)) * 2.2;
+        float hn = (length(p) - INNER) / (OUTER - INNER);
+        vec3 amb = mix(vec3(0.55, 0.42, 0.4), vec3(0.5, 0.58, 0.7), smoothstep(0.0, 0.35, sunH)) * (0.55 + 0.45 * hn);
+        vec3 L = sunCol * sunT * mix(0.7, 1.0, powder) * phase + amb;
+        float a = (1.0 - exp(-d * stepLen * 0.45)) * day * hazeK;
+        col += T * a * L;
+        T *= 1.0 - a;
+        if (T < 0.03) return;
+      }
+      }
+
       void main() {
         vec3 ro = cameraPosition;
         vec3 rd = normalize(vWorld - ro);
@@ -152,43 +187,28 @@ function makeMaterial(uniforms, side) {
         if (uRole > 0.5 && uRole < 1.5 && i.x > 0.0) discard;
         if (uRole > 1.5 && i.x <= 0.0) discard; // (its mesh is drawn a little oversized: the exact test splits them)
         if (g.x > 0.0) t1 = min(t1, g.x);
-        t1 = min(t1, t0 + 130.0);
+        // The whole way through the layer (an oblique or horizon view runs hundreds of metres in it;
+        // stopping short cut the clouds off in a ball round where the view entered them).
+        t1 = min(t1, t0 + 700.0);
         if (t1 <= t0) discard;
 
-        // Finer steps than before, for smooth edges.
-        const int STEPS = 28;
-        float stepLen = min((t1 - t0) / float(STEPS), 3.4);
         float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
         float cosSun = dot(rd, uSun);
         float phase = 0.6 + 0.8 * pow(max(cosSun, 0.0), 5.0) + 0.3 * pow(max(cosSun, 0.0), 32.0);
         vec3 col = vec3(0.0);
         float T = 1.0;
-        for (int k = 0; k < STEPS; k++) {
-          vec3 p = ro + rd * (t0 + (float(k) + jitter) * stepLen);
-          float d = density(p, true);
-          if (d < 0.004) continue;
-          vec3 up = normalize(p);
-          float sunH = dot(up, uSun);
-          // Night: no cloud at all (fades out through dusk), instead of dark shapes against the stars.
-          float day = smoothstep(-0.06, 0.22, sunH);
-          if (day < 0.01) continue;
-          // Light toward the sun, with a softer second term for light scattered deep inside.
-          float ld = density(p + uSun * 3.0, false) + density(p + uSun * 9.0, false) * 1.3;
-          float sunT = exp(-ld * 2.4) * 0.75 + exp(-ld * 0.6) * 0.25;
-          float powder = 1.0 - exp(-d * 4.0);
-          vec3 sunCol = mix(vec3(1.0, 0.55, 0.3), vec3(1.0, 0.97, 0.92), smoothstep(0.0, 0.4, sunH)) * 2.2;
-          float hn = (length(p) - INNER) / (OUTER - INNER);
-          vec3 amb = mix(vec3(0.55, 0.42, 0.4), vec3(0.5, 0.58, 0.7), smoothstep(0.0, 0.35, sunH)) * (0.55 + 0.45 * hn);
-          vec3 L = sunCol * sunT * mix(0.7, 1.0, powder) * phase + amb;
-          float a = (1.0 - exp(-d * stepLen * 0.45)) * day;
-          col += T * a * L;
-          T *= 1.0 - a;
-          if (T < 0.03) break;
+        march(ro, rd, t0, t1, 32, jitter, phase, col, T);
+        // From in or above the layer, a view that dips under the layer's bottom past the planet's
+        // edge comes back up into it on the far side: march that stretch too (unless the ground or
+        // its hills are in the way).
+        if (camR >= INNER && i.x > 0.0 && T > 0.03 && sphere(ro, rd, HILLS).x <= 0.0) {
+          march(ro, rd, i.y, min(o.y, i.y + 700.0), 24, jitter, phase, col, T);
         }
         float alpha = 1.0 - T;
-        // Far-off clouds melt into the haze near the horizon.
+        // Far-off clouds melt into the haze near the horizon (seen from the ground; from higher up
+        // the clouds round the planet's edge stay in view).
         if (camR < INNER) {
-          float fade = 1.0 - smoothstep(220.0, 420.0, t0);
+          float fade = 1.0 - smoothstep(uFade, uFade + 200.0, t0);
           col *= fade;
           alpha *= fade;
         }
@@ -205,7 +225,7 @@ export default function Clouds() {
   const below = useRef();
   const outer = useRef();
   const { uniforms, belowMat, outerMat } = useMemo(() => {
-    const uniforms = { uNoise: { value: bakeNoise() }, uSun: { value: SUN_DIR }, uTime: { value: 0 }, uCamDay: { value: 1 }, uRain: { value: 0 }, uMist: { value: WEATHER.mist } };
+    const uniforms = { uNoise: { value: bakeNoise() }, uSun: { value: SUN_DIR }, uTime: { value: 0 }, uCamDay: { value: 1 }, uRain: { value: 0 }, uMist: { value: WEATHER.mist }, uFade: { value: 220 } };
     return {
       uniforms,
       belowMat: makeMaterial({ ...uniforms, uRole: { value: 0 } }, THREE.BackSide),
@@ -216,6 +236,7 @@ export default function Clouds() {
     uniforms.uTime.value += dt;
     const r = camera.position.length();
     uniforms.uRain.value = WEATHER.rain;
+    uniforms.uFade.value = 220 + Math.max(0, r - PLANET.radius) * 12;
     uniforms.uCamDay.value = THREE.MathUtils.smoothstep(camera.position.dot(SUN_DIR) / r, -0.25, 0.15);
     // Draw the shell surface the view enters the clouds through, so nearer objects hide them.
     // Inside the layer, both: the top for views up and out, the bottom (its near face) for views down.
