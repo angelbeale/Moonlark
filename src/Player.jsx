@@ -90,6 +90,8 @@ const FLARE_HEIGHT = 20; // m above the ground: level out here
 const TOUCH_SPEED = 3; // m/s: the descent at touchdown
 const FLARE_GLIDE = 4; // m/s: a little forward glide through the flare
 const LAND_SLIDE = 8; // m/s: how fast WASD moves you across the garden in the dive
+const GARDEN_GRAVITY = 8.7; // m/s²: on the island's garden, the same as on the planet's land
+const GARDEN_GRAVITY_TOP = 8; // m above the garden: the planet-strength pull fades out between 4 m and this
 const LAND_START_SINK = 3; // m/s: coming down toward the garden faster than this starts a landing
 const moonGF = newGroundFrame();
 function moonAir(p) {
@@ -466,6 +468,16 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       }
     }
     gravityAt(s.pos, g);
+    // Down on the island's garden its pull is the planet's, so you walk, hop and take off just as you
+    // do at home; it eases back to the island's own light pull over the first few metres up.
+    if (s.onIsland && s.islandH < GARDEN_GRAVITY_TOP) {
+      const iu = islandUp(tmp.islandUp);
+      const into = -g.dot(iu);
+      if (into > 1e-3) {
+        const k = THREE.MathUtils.smoothstep(s.islandH, GARDEN_GRAVITY_TOP, GARDEN_GRAVITY_TOP - 4);
+        g.multiplyScalar(1 + (GARDEN_GRAVITY / g.length() - 1) * k);
+      }
+    }
     const gMag = g.length();
 
     // Local "up": the surface normal when standing, otherwise away from the net pull.
