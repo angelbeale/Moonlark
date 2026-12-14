@@ -138,7 +138,7 @@ export function emitSplash(at, up, speed) {
     p.life = 4;
     p.size = rand(0.06, 0.16) * (0.8 + 0.3 * k);
   }
-  for (let i = 0, n = Math.round(10 + 8 * k); i < n; i++) spawnFroth(at, up, 0.5 + 0.5 * k, 0.4 + 0.2 * k, 3.5, 0.6);
+  for (let i = 0, n = Math.round(10 + 8 * k); i < n; i++) spawnFroth(at, up, 0.5 + 0.5 * k, 0.6 + 0.3 * k, 3.5, 0.6);
 }
 
 /**
@@ -151,7 +151,7 @@ const wake = { collar: 0, trail: 0 };
 export function emitWake(at, up, vel, dt, onMoon = false) {
   wake.collar += dt * 7;
   for (; wake.collar >= 1; wake.collar--) {
-    const p = spawnFroth(at, up, 0.25, 0.28, 1.6, 0.55);
+    const p = spawnFroth(at, up, 0.25, 0.4, 1.6, 0.55);
     p.onMoon = onMoon;
     randomUnit(tmpA).projectOnPlane(up).normalize();
     p.pos.copy(at).addScaledVector(tmpA, rand(0.25, 0.45)).addScaledVector(up, 0.05); // round the body, not under it
@@ -163,7 +163,7 @@ export function emitWake(at, up, vel, dt, onMoon = false) {
   for (; wake.trail >= 1; wake.trail--) {
     const back = tmpB.copy(vel).projectOnPlane(up).normalize().negate();
     const side = tmpC.copy(back).cross(up);
-    const p = spawnFroth(at, up, 0, 0.22, 0.9, 0.5); // short-lived: a few metres of trail
+    const p = spawnFroth(at, up, 0, 0.42, 1.1, 0.5); // short-lived: a few metres of trail
     p.onMoon = onMoon;
     p.pos.copy(at).addScaledVector(back, rand(0.2, 0.45)).addScaledVector(side, rand(-0.25, 0.25)).addScaledVector(up, 0.05);
     p.vel.copy(side).multiplyScalar(rand(-0.3, 0.3)); // spreading out a little behind
@@ -171,29 +171,40 @@ export function emitWake(at, up, vel, dt, onMoon = false) {
 }
 
 /* ---------- Textures ---------- */
-/** Froth: clusters of small bubbles and lacy foam, white on black (used as alpha). */
+/**
+ * Froth: soft drifting noise in a round patch, like the foam that laps at the shore (the shader
+ * thresholds it, so the patch breaks up into streaks and blotches as it thins).
+ */
 function frothTexture() {
+  const N = 128, G = 6;
+  const grid = (n) => Array.from({ length: (n + 1) * (n + 1) }, () => Math.random());
+  const octaves = [[G, grid(G), 0.6], [G * 2, grid(G * 2), 0.3], [G * 4, grid(G * 4), 0.1]];
+  const fade = (t) => t * t * (3 - 2 * t);
+  const noise = (u, v) => {
+    let sum = 0;
+    for (const [n, g, w] of octaves) {
+      const x = u * n, y = v * n, i = Math.min(n - 1, Math.floor(x)), j = Math.min(n - 1, Math.floor(y));
+      const fx = fade(x - i), fy = fade(y - j), at = (a, b) => g[b * (n + 1) + a];
+      sum += w * ((at(i, j) * (1 - fx) + at(i + 1, j) * fx) * (1 - fy) + (at(i, j + 1) * (1 - fx) + at(i + 1, j + 1) * fx) * fy);
+    }
+    return sum;
+  };
   const c = document.createElement('canvas');
-  c.width = c.height = 128;
+  c.width = c.height = N;
   const x = c.getContext('2d');
-  x.fillStyle = '#000';
-  x.fillRect(0, 0, 128, 128);
-  for (let i = 0; i < 260; i++) {
-    const a = Math.random() * Math.PI * 2;
-    const d = Math.sqrt(Math.random()) * 52;
-    const r = rand(1.2, 5) * (1 - d / 80);
-    const px = 64 + Math.cos(a) * d, py = 64 + Math.sin(a) * d;
-    x.strokeStyle = `rgba(255,255,255,${rand(0.5, 1)})`;
-    x.lineWidth = rand(0.8, 1.8);
-    x.beginPath();
-    x.arc(px, py, r, 0, Math.PI * 2);
-    if (Math.random() < 0.35) {
-      x.fillStyle = `rgba(255,255,255,${rand(0.3, 0.8)})`;
-      x.fill();
-    } else x.stroke();
-  }
-  const tex = new THREE.CanvasTexture(c);
-  return tex;
+  const img = x.createImageData(N, N);
+  for (let j = 0; j < N; j++)
+    for (let i = 0; i < N; i++) {
+      const u = (i + 0.5) / N, v = (j + 0.5) / N;
+      const d = Math.hypot(u - 0.5, v - 0.5) * 2;
+      const edge = 1 - THREE.MathUtils.smoothstep(d, 0.45, 1); // round patch, soft rim
+      const val = Math.round(255 * Math.min(1, noise(u, v) * 1.35 * edge));
+      const k = (j * N + i) * 4;
+      img.data[k] = img.data[k + 1] = img.data[k + 2] = val;
+      img.data[k + 3] = 255;
+    }
+  x.putImageData(img, 0, 0);
+  return new THREE.CanvasTexture(c);
 }
 
 export function featherTexture() {
@@ -361,10 +372,13 @@ export default function Feathers() {
         uniform sampler2D uMap;
         varying vec2 vUv; varying float vAlpha; varying float vLight;
         void main() {
-          float f = texture2D(uMap, vUv).r * (1.0 - smoothstep(0.3, 0.5, length(vUv - 0.5)));
-          float a = f * vAlpha;
+          // As at the shore: the noise thresholded into foam, white and nearly opaque where it is,
+          // the threshold rising as the patch thins so it breaks up rather than going see-through.
+          float n = texture2D(uMap, vUv).r;
+          float lo = 0.7 - 0.32 * clamp(vAlpha * 1.6, 0.0, 1.0);
+          float a = smoothstep(lo, lo + 0.14, n) * 0.8 * clamp(vAlpha * 4.0, 0.0, 1.0);
           if (a < 0.01) discard;
-          vec3 col = mix(vec3(0.08, 0.1, 0.13), vec3(0.88, 0.92, 0.94), vLight);
+          vec3 col = mix(vec3(0.1, 0.12, 0.15), vec3(0.93, 0.96, 0.96), vLight);
           gl_FragColor = vec4(pow(col, vec3(2.2)), a);
         }`,
     });
