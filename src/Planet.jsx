@@ -20,9 +20,9 @@ import { ISLAND_TO_MOON } from './world.js';
 const C = {
   // Volcanic shores: grey and black sand, darker where wet, a dark seabed under deep water.
   seabed: new THREE.Color('#2c2b2a'),
-  wetSand: new THREE.Color('#262524'),
-  sand: new THREE.Color('#77746f'),
-  sandBlack: new THREE.Color('#33312f'),
+  wetSand: new THREE.Color('#3a3835'),
+  sand: new THREE.Color('#827e77'),
+  sandBlack: new THREE.Color('#4a4743'),
   grass: new THREE.Color('#5f8743'),
   grassDry: new THREE.Color('#9b9a64'),
   forest: new THREE.Color('#3e6235'),
@@ -207,10 +207,10 @@ float wRipple( vec3 p ) {
           if ( wCosV > 0.0 ) diffuseColor.a = max( diffuseColor.a, 1.0 - smoothstep( 0.06, 0.32, wCosV ) );
           // Foam: lines of surf lapping at the shore, broken up and drifting.
           float surf = sin( wDepth * 22.0 - uTime * 1.6 + cnpNoise( vPlanetWorld * 0.8 ) * 6.0 ) * 0.5 + 0.5;
-          float foam = ( 1.0 - smoothstep( 0.02, 0.45, wDepth ) ) * smoothstep( 0.55, 0.9, surf * cnpNoise( vPlanetWorld * 2.5 + uTime * 0.2 ) * 1.6 );
-          foam = max( foam, 1.0 - smoothstep( 0.0, 0.06, wDepth ) );
-          diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.85, 0.9, 0.9 ), foam * 0.6 );
-          diffuseColor.a = max( diffuseColor.a, foam * 0.9 );
+          float foam = ( 1.0 - smoothstep( 0.02, 0.8, wDepth ) ) * smoothstep( 0.45, 0.8, surf * cnpNoise( vPlanetWorld * 2.5 + uTime * 0.2 ) * 1.8 );
+          foam = max( foam, 1.0 - smoothstep( 0.0, 0.14, wDepth ) ); // a solid white line where it meets the sand
+          diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.93, 0.96, 0.96 ), foam * 0.85 );
+          diffuseColor.a = max( diffuseColor.a, foam * 0.95 );
         }`,
       )
       .replace(
@@ -224,7 +224,10 @@ float wRipple( vec3 p ) {
           float h0 = wRipple( vPlanetWorld );
           float gx = ( wRipple( vPlanetWorld + t1 * e ) - h0 ) / e;
           float gy = ( wRipple( vPlanetWorld + t2 * e ) - h0 ) / e;
-          vec3 nW = normalize( wUp - ( t1 * gx + t2 * gy ) * 0.22 );
+          // Calmer with distance: far off, the ripples are smaller than a pixel and their pattern
+          // would show as a regular weave.
+          float wFar = 1.0 - 0.85 * smoothstep( 30.0, 140.0, length( vViewPosition ) );
+          vec3 nW = normalize( wUp - ( t1 * gx + t2 * gy ) * 0.22 * wFar );
           normal = normalize( ( viewMatrix * vec4( nW, 0.0 ) ).xyz ) * faceDirection;
         }`,
       )

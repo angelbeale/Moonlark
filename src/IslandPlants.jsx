@@ -150,7 +150,7 @@ function Flowers({ flowers }) {
 // Boulders: the planet's own boulder (Props.jsx), grey stone with dark crevices and moss on top.
 const ROCK_MATERIAL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
 function Rocks({ rocks }) {
-  const geometry = useMemo(() => rock(rng(5), { angular: false, moss: true, base: new THREE.Color('#8a857c'), detailLevel: 3 }), []);
+  const geometry = useMemo(() => rock(rng(5), { angular: false, moss: false, base: new THREE.Color('#8a857c'), detailLevel: 3 }), []);
   return rocks.map((r, i) => (
     <mesh key={i} geometry={geometry} material={ROCK_MATERIAL} position={r.p} scale={r.scale} rotation={[0, r.rot ?? 1.3, 0.1]} />
   ));
@@ -248,9 +248,10 @@ float pRipple( vec3 p ) {
           if ( wCosV > 0.0 ) diffuseColor.a = max( diffuseColor.a, 1.0 - smoothstep( 0.06, 0.32, wCosV ) );
           // Foam lapping at the shore.
           float surf = sin( wDepth * 22.0 - uTime * 1.6 + cnpNoise( vLocal * 0.8 ) * 6.0 ) * 0.5 + 0.5;
-          float foam = ( 1.0 - smoothstep( 0.02, 0.3, wDepth ) ) * smoothstep( 0.55, 0.9, surf * cnpNoise( vLocal * 2.5 + uTime * 0.2 ) * 1.6 );
-          diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.85, 0.9, 0.9 ), foam * 0.5 );
-          diffuseColor.a = max( diffuseColor.a, foam * 0.8 );
+          float foam = ( 1.0 - smoothstep( 0.02, 0.45, wDepth ) ) * smoothstep( 0.5, 0.85, surf * cnpNoise( vLocal * 2.5 + uTime * 0.2 ) * 1.7 );
+          foam = max( foam, 1.0 - smoothstep( 0.0, 0.08, wDepth ) );
+          diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.93, 0.96, 0.96 ), foam * 0.75 );
+          diffuseColor.a = max( diffuseColor.a, foam * 0.9 );
         }`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         {
@@ -262,7 +263,8 @@ float pRipple( vec3 p ) {
           float h0 = pRipple( vLocal );
           float gx = ( pRipple( vLocal + t1 * e ) - h0 ) / e;
           float gy = ( pRipple( vLocal + t2 * e ) - h0 ) / e;
-          vec3 nL = normalize( uUp - ( t1 * gx + t2 * gy ) * 0.22 );
+          float wFar = 1.0 - 0.85 * smoothstep( 30.0, 140.0, length( vViewPosition ) ); // calmer far off (no weave)
+          vec3 nL = normalize( uUp - ( t1 * gx + t2 * gy ) * 0.22 * wFar );
           normal = normalize( normalMatrix * nL ) * faceDirection;
         }`)
       .replace('#include <opaque_fragment>', `{

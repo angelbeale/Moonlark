@@ -69,7 +69,7 @@ export const SATELLITE_GEOMETRIES = Array.from({ length: SATELLITE_SHAPES }, (_,
   // and unindexed: satelliteContact walks the triangles three corners at a time.
   const r = rng(2000 + shape * 31);
   const angular = shape % 2 === 1;
-  const g = rock(r, { angular, moss: true, base: new THREE.Color(angular ? '#7a7672' : '#8a857c'), detailLevel: 2 });
+  const g = rock(r, { angular, moss: false, base: new THREE.Color(angular ? '#7a7672' : '#8a857c'), detailLevel: 4 }); // (finer than the planet's small stones: these are up to 10 m across)
   g.scale(0.8 + r() * 0.35, 0.9 + r() * 0.6, 0.75 + r() * 0.35);
   const p = g.attributes.position;
   let far = 0;
