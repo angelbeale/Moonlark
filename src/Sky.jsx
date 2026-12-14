@@ -76,7 +76,16 @@ const WHITE = new THREE.Color('#ffffff');
 const OVERCAST = new THREE.Color('#8b9298'); // rain cloud grey (the wandering rain: weather.js)
 // The rain's mist: a darker grey, near the tone of the rained-on land, so it thickens the air
 // without bleaching trees and hills white.
-const RAIN_MIST = new THREE.Color('#41484c'); // dim, about as dark as wet foliage, so fogged trees fade rather than go pale
+const RAIN_MIST = new THREE.Color('#41484c');
+// Lightning in the rain: every 3–5 s a quick double flicker lights the sky, clouds, mist and ground.
+const FLASH_SKY = new THREE.Color('#d8e0f0');
+const FLASH_LIGHT = new THREE.Color('#dfe6ff');
+const bolt = { wait: 3 + Math.random() * 2, age: Infinity };
+/** The flash's brightness, age seconds after it struck: a bright crack, a dip, a second flicker. */
+function boltGlow(age) {
+  if (age < 0 || age > 0.6) return 0;
+  return Math.max(Math.exp(-age / 0.045), age > 0.11 ? 0.75 * Math.exp(-(age - 0.11) / 0.09) : 0, age > 0.3 ? 0.3 * Math.exp(-(age - 0.3) / 0.12) : 0);
+} // dim, about as dark as wet foliage, so fogged trees fade rather than go pale
 const MOON_SKY_LIGHT = new THREE.Color('#8ea4d6'); // ambient under a bright moon
 const GROUND_BOUNCE = new THREE.Color('#8a9478');
 const UNDERWATER = new THREE.Color('#0f4a6b');
@@ -298,7 +307,7 @@ export default function Sky() {
   const fog = useMemo(() => new THREE.FogExp2('#a9c8e8', 0.003), []);
   const tmp = useMemo(() => ({ up: new THREE.Vector3(), haze: new THREE.Color(), moonDir: new THREE.Vector3(), v: new THREE.Vector3(), c: new THREE.Color() }), []);
 
-  useFrame(({ camera }) => {
+  useFrame(({ camera }, delta) => {
     scene.fog = fog;
     // Move the sun along its orbit; the sky, light and day/night all follow it.
     sunDirectionAt(WORLD_TIME.t);
@@ -331,6 +340,15 @@ export default function Sky() {
     const rain = (WEATHER.rain = rainAt(camera.position, WORLD_TIME.t));
     WEATHER.light = 0.25 + 0.75 * day;
     if (rain > 0) haze.lerp(tmp.c.copy(RAIN_MIST).multiplyScalar(0.2 + 0.8 * day), rain * 0.9);
+    // Lightning (keeps its rhythm everywhere; only seen in the rain).
+    bolt.wait -= Math.min(delta, 0.1);
+    bolt.age += Math.min(delta, 0.1);
+    if (bolt.wait <= 0) {
+      bolt.age = 0;
+      bolt.wait = 3 + Math.random() * 2;
+    }
+    const flash = (WEATHER.flash = boltGlow(bolt.age) * rain);
+    if (flash > 0) haze.lerp(FLASH_SKY, flash * 0.75);
     // The sky and clouds go the mist's own colour, so far trees and hills fade into it (the sky
     // shader works in display colours, the haze in linear light: convert).
     WEATHER.mist.copy(haze);
@@ -379,6 +397,10 @@ export default function Sky() {
     hemi.current.position.copy(up);
     hemi.current.groundColor.copy(GROUND_BOUNCE).multiplyScalar(0.15 + 0.85 * day).lerp(SUN_GOLDEN, sunset * 0.15);
     if (rain > 0) hemi.current.color.lerp(tmp.c.copy(OVERCAST).lerp(WHITE, 0.2), rain * 0.7); // flat grey daylight
+    if (flash > 0) {
+      hemi.current.intensity += 2.4 * flash; // the lightning lights everything from above
+      hemi.current.color.lerp(FLASH_LIGHT, flash);
+    }
 
     // On the island moon: it keeps its own air, so it gets daylight's sky light whenever the sun
     // reaches it (whenever it's out of the planet's shadow), whatever the time of day below.

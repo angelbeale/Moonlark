@@ -10,7 +10,8 @@ export const RAIN_OUTER = 0.88; // rad: none beyond this
 export const RAIN_TOP = 100; // m above the sea: the cloud tops. Overcast fades from the cloud base (45 m) to here
 export const RAIN_BASE = 45; // m above the sea: the cloud base, where the drops start (none above it)
 
-export const WEATHER = { rain: 0, light: 1, mist: new THREE.Color() }; // mist: the haze colour there (linear), set by the sky
+export const WEATHER = { rain: 0, light: 1, flash: 0, mist: new THREE.Color() }; // mist: the haze colour there (linear), set by the sky
+if (typeof window !== 'undefined') window.weather = WEATHER; // (for tests)
 
 /**
  * The rain's centre at game time t (s): it drifts east about 0.4 m/s across the ground, its latitude
