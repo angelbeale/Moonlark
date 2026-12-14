@@ -72,7 +72,7 @@ function gaussian(r) {
 
 function makeStars() {
   const r = rng(9001);
-  const n = 22000;
+  const n = 34000;
   const pos = new Float32Array(n * 3);
   const col = new Float32Array(n * 3);
   const size = new Float32Array(n);
@@ -96,10 +96,10 @@ function makeStars() {
     v.normalize().multiplyScalar(STAR_RADIUS).toArray(pos, i * 3);
     // Mostly faint; a few bright ones. Blue-white, white, and warm toward the core.
     const bright = r() ** 7;
-    size[i] = 0.75 + bright * 3.4;
+    size[i] = 0.75 + bright * 3.8;
     const warm = THREE.MathUtils.clamp(v.dot(t1) / STAR_RADIUS, 0, 1) * 0.5 + r() * 0.5;
     c.setHSL(THREE.MathUtils.lerp(0.6, 0.09, warm * warm), 0.25 + 0.35 * r(), 0.55 + 0.45 * bright + r() * 0.2);
-    c.multiplyScalar(0.35 + 0.65 * Math.max(bright * 3, r()));
+    c.multiplyScalar((0.35 + 0.65 * Math.max(bright * 3, r())) * (1 + 1.0 * bright * bright)); // the brightest catch the bloom
     c.toArray(col, i * 3);
   }
   const g = new THREE.BufferGeometry();
@@ -123,7 +123,7 @@ function makeStarMaterial(opacity) {
       varying vec3 vColor;
       void main() {
         // The brightest stars twinkle slightly.
-        float tw = 1.0 + 0.25 * step(2.0, aSize) * sin(uTime * 3.0 + position.x * 0.37 + position.z * 0.11);
+        float tw = 1.0 + 0.35 * step(1.6, aSize) * sin(uTime * (2.5 + fract(position.y * 0.013) * 3.0) + position.x * 0.37 + position.z * 0.11);
         vColor = color * tw;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         gl_PointSize = aSize * uPixel;
@@ -133,7 +133,7 @@ function makeStarMaterial(opacity) {
       varying vec3 vColor;
       void main() {
         float d = length(gl_PointCoord - 0.5) * 2.0;
-        float a = exp(-d * d * 4.0) * uOpacity;
+        float a = exp(-d * d * 4.0) * uOpacity * uOpacity; // (squared: gone by day, even the brightest)
         gl_FragColor = vec4(pow(vColor, vec3(2.2)) * a * 1.6, a);
       }`,
   });
@@ -178,14 +178,18 @@ function makeGalaxyMaterial(opacity) {
         float wobble = (fbm(d * 3.0) - 0.5) * 0.12;
         float width = 0.09 + 0.12 * coreGlow;
         float band = exp(-pow((lat + wobble) / width, 2.0));
-        float clouds = fbm(d * 7.0 + 3.1);
+        float clouds = fbm(d * 7.0 + 3.1) * 0.72 + fbm(d * 19.0 - 2.3) * 0.38; // big star clouds, fine wisps
         float glow = band * (0.2 + 1.1 * clouds * clouds) * (1.0 + 1.6 * coreGlow);
         glow += exp(-pow(lat / 0.07, 2.0)) * pow(toCore, 30.0) * 1.2; // the bright bulge
         // Dark dust lanes along the middle of the band.
-        float dust = smoothstep(0.45, 0.7, fbm(d * 11.0 + 7.7)) * exp(-pow((lat - 0.015 + wobble * 0.5) / (width * 0.45), 2.0));
-        glow *= 1.0 - 0.85 * dust;
-        vec3 col = mix(vec3(0.72, 0.8, 1.0), vec3(1.0, 0.78, 0.55), coreGlow);
-        col *= glow * 0.22 * uOpacity;
+        float dust = smoothstep(0.42, 0.62, fbm(d * 11.0 + 7.7) + 0.25 * (fbm(d * 27.0 + 1.3) - 0.5)) * exp(-pow((lat - 0.015 + wobble * 0.5) / (width * 0.5), 2.0));
+        glow *= 1.0 - 0.94 * dust;
+        vec3 col = mix(vec3(0.72, 0.8, 1.0), vec3(1.0, 0.78, 0.55), coreGlow) * glow;
+        // Glowing gas: rosy knots and faint blue star clouds strung along the band.
+        float rose = smoothstep(0.6, 0.78, fbm(d * 13.0 + 5.3)) * band * (1.0 - 0.8 * dust);
+        float blue = smoothstep(0.55, 0.75, fbm(d * 5.0 - 9.1)) * band * (1.0 - coreGlow);
+        col += vec3(1.0, 0.32, 0.42) * rose * 0.55 + vec3(0.35, 0.55, 1.0) * blue * 0.35;
+        col *= 0.34 * uOpacity;
         gl_FragColor = vec4(pow(col, vec3(2.2)) * 3.0, 1.0);
       }`,
   });

@@ -72,12 +72,20 @@ function makeTerrain(seed = 7) {
   // point's distance from the pond's centre as a fraction of its (lumpy) shoreline: < 1 is in the pond.
   const POND_X = 1.8, POND_Z = pathZ(POND_X), POND_R = 1.7, POND_DEPTH = 1.15;
   const POND_TILT = 0.5, RIM_FLAT = 1.3, RIM_OUT = 1.95;
+  // Long and narrow, lying along the path where it runs in (POND_LONG and POND_WIDE times the
+  // radius: about the same area as a round pond of radius POND_R).
+  const POND_LONG = 1.45, POND_WIDE = 0.7;
+  const POND_ANGLE = Math.atan(1.7 * 0.28 * Math.cos(POND_X * 0.28 + 0.6)); // the path's heading there (pathZ's slope)
+  const PA_C = Math.cos(POND_ANGLE), PA_S = Math.sin(POND_ANGLE);
   /** The shoreline's distance from the pond's centre along plan direction (c, s). */
-  const pondShore = (c, s) =>
-    POND_R * (1 + 0.2 * n2(c * 1.3 + 20, s * 1.3 - 20) + 0.09 * n2(c * 3 + 30, s * 3 - 30) + 0.035 * n2(c * 7 - 40, s * 7 + 40));
+  const pondShore = (c, s) => {
+    const u = c * PA_C + s * PA_S, v = s * PA_C - c * PA_S; // along and across the pond
+    const oval = 1 / Math.hypot(u / POND_LONG, v / POND_WIDE);
+    return POND_R * oval * (1 + 0.2 * n2(c * 1.3 + 20, s * 1.3 - 20) + 0.09 * n2(c * 3 + 30, s * 3 - 30) + 0.035 * n2(c * 7 - 40, s * 7 + 40));
+  };
   const pondD = (x, z) => {
     const dx = x - POND_X, dz = z - POND_Z, d = Math.hypot(dx, dz);
-    if (d > 3 * POND_R) return d / POND_R;
+    if (d > 5 * POND_R) return d / (2 * POND_R); // (well clear of it: anything over RIM_OUT will do)
     return d / pondShore(dx / (d || 1), dz / (d || 1));
   };
   // The plane of the ground round the pond: a least-squares fit over rings about its shore (the
@@ -91,13 +99,21 @@ function makeTerrain(seed = 7) {
   const POND_LEVEL = sy / sn, POND_GX = POND_TILT * sxy / sxx, POND_GZ = POND_TILT * szy / szz;
   const pondPlane = (x, z) => POND_LEVEL + POND_GX * (x - POND_X) + POND_GZ * (z - POND_Z);
   // water: the surface, a little below the bank; gx, gz: its tilt (rise per unit along x and z).
-  const pond = { x: POND_X, z: POND_Z, r: POND_R, depth: POND_DEPTH, level: POND_LEVEL, gx: POND_GX, gz: POND_GZ, water: POND_LEVEL - 0.06, waterAt: (x, z) => pondPlane(x, z) - 0.06, shore: pondShore };
+  // A boulder stands in the water a little off the middle, on a shoal that rises to just under
+  // the surface round it.
+  const ROCK_A = POND_ANGLE + 1.9, ROCK_F = 0.42;
+  const rockAt = { x: POND_X + Math.cos(ROCK_A) * ROCK_F * pondShore(Math.cos(ROCK_A), Math.sin(ROCK_A)),
+                   z: POND_Z + Math.sin(ROCK_A) * ROCK_F * pondShore(Math.cos(ROCK_A), Math.sin(ROCK_A)) };
+  const pond = { x: POND_X, z: POND_Z, r: POND_R, depth: POND_DEPTH, level: POND_LEVEL, gx: POND_GX, gz: POND_GZ, water: POND_LEVEL - 0.06, waterAt: (x, z) => pondPlane(x, z) - 0.06, shore: pondShore, rock: rockAt };
   const height = (x, z) => {
     const h = ground(x, z);
     const d = pondD(x, z);
     if (d > RIM_OUT) return h;
     const level = h + (pondPlane(x, z) - h) * smooth(RIM_OUT, RIM_FLAT, d);
-    return level - POND_DEPTH * smooth(1.0, 0.55, d);
+    const bed = level - POND_DEPTH * smooth(1.0, 0.55, d);
+    const shoal = pondPlane(x, z) - 0.16 - bed;
+    const near = Math.exp(-((x - rockAt.x) ** 2 + (z - rockAt.z) ** 2) / 0.28);
+    return shoal > 0 && near > 0.01 ? bed + shoal * near : bed;
   };
   const normal = (x, z) => {
     const e = 0.05;
@@ -119,7 +135,7 @@ function makeTerrain(seed = 7) {
     const zz = z / WIDTH, xx = (x - SHEAR * z) / LENGTH;
     return [Math.atan2(zz, xx), Math.hypot(xx, zz)];
   };
-  return { n2, n3, fbm, smooth, radius, plan, unplan, path, green, ground, height, pond, pondD, normal, thickness, bottom, top, randomTop };
+  return { n2, n3, fbm, smooth, radius, plan, unplan, path, pathZ, green, ground, height, pond, pondD, normal, thickness, bottom, top, randomTop };
 }
 
 export const T = makeTerrain(7);

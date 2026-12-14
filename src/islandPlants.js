@@ -25,6 +25,8 @@ const pick = (rand, list) => new THREE.Color(list[Math.floor(rand() * list.lengt
 // densely as the study's do.
 export const PLANT_SIZE = 0.6;
 const K = PLANT_SIZE, MORE = 1 / (K * K);
+// The trees (grove and savanna) are drawn larger than the rest of the planting.
+const TREE = 1.6;
 // Clear of the pond by at least `margin` (study units) out from its shore.
 const dry = (x, z, margin) => (T.pondD(x, z) - 1) * T.pond.r > margin;
 
@@ -35,13 +37,14 @@ const dry = (x, z, margin) => (T.pondD(x, z) - 1) * T.pond.r > margin;
  *   flowers: blossom clusters        { p, size, color }
  *   tufts:   grass tufts             { p, scale, rot, lean, color }
  *   rocks:   boulders                { p, scale }
+ *   steps:   flat stones on the path  { p, scale (Vector3), yaw, shape }
  */
 let PLANTS = null;
 export const islandPlants = () => (PLANTS ??= growVegetation(7));
 
 function growVegetation(seed) {
   const rand = rng(seed * 31 + 5);
-  const trees = [], foliage = [], flowers = [], tufts = [], rocks = [];
+  const trees = [], foliage = [], flowers = [], tufts = [], rocks = [], steps = [];
   const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
   const ground = (x, z, sink = 0.08 * K) => v3(x, T.height(x, z) - sink, z);
   const plant = (kind, x, z, scale) =>
@@ -70,14 +73,14 @@ function growVegetation(seed) {
   const spots = [];
   for (let tries = 0; spots.length < 4 && tries < 2000; tries++) {
     const p = T.randomTop(rand, 0.25);
-    if (T.green(p.x, p.z) > 0.8 && dry(p.x, p.z, 2.6 * K) && spots.every((q) => q.distanceTo(p) > 1.4 * K && q.distanceTo(p) < 4.5 * K)) spots.push(p);
+    if (T.green(p.x, p.z) > 0.8 && dry(p.x, p.z, 2.6 * K * TREE) && T.path(p.x, p.z) < 0.3 && spots.every((q) => q.distanceTo(p) > 1.4 * K * TREE && q.distanceTo(p) < 4.5 * K * TREE)) spots.push(p);
   }
-  spots.forEach((p, i) => plant('grove', p.x, p.z, 0.85 + rand() * 0.3 + (i === 0 ? 0.2 : 0)));
+  spots.forEach((p, i) => plant('grove', p.x, p.z, (0.85 + rand() * 0.3 + (i === 0 ? 0.2 : 0)) * TREE));
 
   // One airy tree on the dry slope.
   for (let tries = 0; tries < 400; tries++) {
     const p = T.randomTop(rand, 0.2);
-    if (p.x > 6 && T.green(p.x, p.z) < 0.05 && T.path(p.x, p.z) < 0.05) { plant('savanna', p.x, p.z, 1); break; }
+    if (p.x > 6 && T.green(p.x, p.z) < 0.05 && T.path(p.x, p.z) < 0.05) { plant('savanna', p.x, p.z, TREE); break; }
   }
 
   // Twiggy bushes on the dry grass.
@@ -101,9 +104,49 @@ function growVegetation(seed) {
   // A boulder in among the shrubs.
   for (let tries = 0; tries < 300; tries++) {
     const p = T.randomTop(rand, 0.3);
-    if (T.green(p.x, p.z) > 0.6 && dry(p.x, p.z, 0.6) && spots.every((q) => q.distanceTo(p) > 1.5 * K)) {
+    if (T.green(p.x, p.z) > 0.6 && T.path(p.x, p.z) < 0.02 && dry(p.x, p.z, 0.6) && spots.every((q) => q.distanceTo(p) > 1.5 * K)) {
       rocks.push({ p: v3(p.x, p.y + 0.25 * K, p.z), scale: 0.75 * K });
       break;
+    }
+  }
+  // And one standing in the pond, off its middle, on the shoal there (T.pond.rock).
+  const pr = T.pond.rock;
+  rocks.push({ p: v3(pr.x, T.pond.waterAt(pr.x, pr.z) + 0.02, pr.z), scale: 0.34, rot: 2.6 });
+
+  // Rustic steps: flat stones laid level down the steepest stretch of the path to the pond, one
+  // rise apart, two or three side by side across the path.
+  {
+    const along = (x) => [x, T.pathZ(x)];
+    const hAt = (x) => T.height(...along(x));
+    let end = -9; // where the path meets the pond's level bank
+    for (let x = -9; x < T.pond.x; x += 0.05) if (T.pondD(...along(x)) > 1.35) end = x;
+    const SPAN = 1.6;
+    let best = -Infinity, from = end - SPAN;
+    for (let x = -8; x + SPAN <= end; x += 0.05) {
+      const rise = Math.abs(hAt(x + SPAN) - hAt(x));
+      if (rise > best) { best = rise; from = x; }
+    }
+    const RISE = 0.075;
+    const n = Math.max(4, Math.min(10, Math.round(best / RISE)));
+    const h0 = hAt(from), h1 = hAt(from + SPAN);
+    let x = from;
+    for (let i = 0; i <= n; i++) {
+      const goal = h0 + ((h1 - h0) * i) / n;
+      while (x < from + SPAN && Math.abs(hAt(x) - h0) < Math.abs(goal - h0)) x += 0.01; // equal rises, not equal runs
+      const [cx, cz] = along(x);
+      const yaw = Math.atan2(T.pathZ(x + 0.05) - T.pathZ(x - 0.05), 0.1);
+      const across = [-Math.sin(yaw), Math.cos(yaw)]; // plan direction across the path (x, z)
+      const count = 2 + (rand() < 0.35 ? 1 : 0);
+      for (let k = 0; k < count; k++) {
+        const off = (k - (count - 1) / 2) * 0.34 + (rand() - 0.5) * 0.05;
+        const sx = cx + across[0] * off + (rand() - 0.5) * 0.03, sz = cz + across[1] * off + (rand() - 0.5) * 0.03;
+        steps.push({
+          p: v3(sx, T.height(sx, sz) - 0.005, sz),
+          scale: v3(0.13 + rand() * 0.04, 0.045 + rand() * 0.012, 0.17 + rand() * 0.05),
+          yaw: -yaw + (rand() - 0.5) * 0.35,
+          shape: Math.floor(rand() * 4),
+        });
+      }
     }
   }
   // The boulder stands in the open, as the planet's do: no shrubs growing over it.
@@ -121,6 +164,7 @@ function growVegetation(seed) {
     const p = T.randomTop(rand, 0.005);
     if (rand() < T.path(p.x, p.z) * 1.3) continue;
     if (!dry(p.x, p.z, 0.03) || !clear(p, -0.2)) continue; // grass right up to the boulder
+    if (steps.some((s) => Math.hypot(p.x - s.p.x, p.z - s.p.z) < s.scale.z * 1.1)) continue; // not through the steps
     const g = T.green(p.x, p.z);
     if (g > 0.5 && rand() < 0.6 && dry(p.x, p.z, 1.0)) continue; // shrubs take over the planting zone
     tufts.push({
@@ -132,7 +176,7 @@ function growVegetation(seed) {
     });
   }
 
-  return { trees, foliage, flowers, tufts, rocks };
+  return { trees, foliage, flowers, tufts, rocks, steps };
 }
 
 /* ---------- Builders (BLDG plants.js) ---------- */

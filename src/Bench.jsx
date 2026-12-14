@@ -119,6 +119,17 @@ function islandView() {
 export default function Bench() {
   const { camera, gl } = useThree();
   const view = useMemo(() => {
+    if (BENCH === 'night') {
+      // Deep on the night side, on high ground, looking up toward the galaxy's core (Sky.jsx).
+      const core = new THREE.Vector3().crossVectors(new THREE.Vector3(0.35, 0.62, -0.7).normalize(), new THREE.Vector3(1, 0, 0)).normalize();
+      const r = rng(12);
+      for (let i = 0; i < 100000; i++) {
+        const d = randomUnit(r);
+        if (d.dot(SUN_DIR) > -0.6 || PLANET.height(d) < 1 || d.dot(core) < 0.2) continue;
+        const ground = d.clone().multiplyScalar(PLANET.radius + PLANET.height(d) + 4);
+        return { pos: ground, look: ground.clone().addScaledVector(core, 100).addScaledVector(d, 25), up: d };
+      }
+    }
     if (BENCH === 'sky' || BENCH === 'dusk') {
       // Standing on open ground, looking up across the sky (sky: midday; dusk: near the day/night line).
       const r = rng(11);
@@ -138,6 +149,14 @@ export default function Bench() {
       const side = new THREE.Vector3().crossVectors(toMoon, new THREE.Vector3(0, 1, 0)).normalize();
       const pos = MOON.center.clone().addScaledVector(SUN_DIR, 150).addScaledVector(side, 60); // from its sunlit side
       return { pos, look: MOON.center.clone(), up: toMoon };
+    }
+    if (BENCH === 'moonsky') {
+      // Standing on the planet, looking up at the moon about 40° above the horizon.
+      const toMoon = MOON.center.clone().normalize();
+      const side = new THREE.Vector3().crossVectors(toMoon, new THREE.Vector3(0, 1, 0)).normalize();
+      const d = toMoon.clone().applyAxisAngle(side, 0.75);
+      const pos = d.clone().multiplyScalar(PLANET.radius + Math.max(SEA, PLANET.height(d)) + 30);
+      return { pos, look: MOON.center.clone(), up: d };
     }
     if (ISLAND_VIEW) return null; // worked out every frame: the island moves
     if (BENCH === 'sun') {

@@ -152,7 +152,16 @@ const ROCK_MATERIAL = new THREE.MeshStandardMaterial({ vertexColors: true, rough
 function Rocks({ rocks }) {
   const geometry = useMemo(() => rock(rng(5), { angular: false, moss: true, base: new THREE.Color('#8a857c'), detailLevel: 3 }), []);
   return rocks.map((r, i) => (
-    <mesh key={i} geometry={geometry} material={ROCK_MATERIAL} position={r.p} scale={r.scale} rotation={[0, 1.3, 0.1]} />
+    <mesh key={i} geometry={geometry} material={ROCK_MATERIAL} position={r.p} scale={r.scale} rotation={[0, r.rot ?? 1.3, 0.1]} />
+  ));
+}
+
+// The path's steps: flat stones of the planet's kind (Props.jsx's "desertShard", the paler grey that
+// reads against the pale path; no moss, which would cover a flat top).
+function Steps({ steps }) {
+  const shapes = useMemo(() => [0, 1, 2, 3].map((i) => rock(rng(40 + i), { angular: true, moss: false, base: new THREE.Color('#a29482'), detailLevel: 2 })), []);
+  return steps.map((s, i) => (
+    <mesh key={i} geometry={shapes[s.shape]} material={ROCK_MATERIAL} position={s.p} scale={s.scale} rotation={[0, s.yaw, 0]} />
   ));
 }
 
@@ -226,10 +235,10 @@ float pRipple( vec3 p ) {
         float wDepth = max( 0.0, vDepth );
         float wCosV = dot( pUpV, normalize( vViewPosition ) ); // 1 looking straight down, 0 grazing
         {
-          // The sea's colours: dark slate-green over the shallows, falling away to near-black blue.
-          vec3 shallow = vec3( 0.05, 0.13, 0.13 );
-          vec3 mid = vec3( 0.015, 0.055, 0.075 );
-          vec3 deep = vec3( 0.003, 0.014, 0.03 );
+                    // (A pond, not the open sea: duller, greyer and a touch green rather than blue.)
+          vec3 shallow = vec3( 0.07, 0.095, 0.08 );
+          vec3 mid = vec3( 0.03, 0.042, 0.04 );
+          vec3 deep = vec3( 0.011, 0.016, 0.017 );
           diffuseColor.rgb = mix( mix( shallow, mid, smoothstep( 0.0, 1.8, wDepth ) ), deep, smoothstep( 1.8, 7.0, wDepth ) );
           // Refraction (Snell, water 1.33): a slanting view goes farther through the water.
           float wCosT = sqrt( max( 0.0, 1.0 - ( 1.0 - wCosV * wCosV ) / 1.77 ) );
@@ -269,6 +278,80 @@ float pRipple( vec3 p ) {
   return mat;
 }
 
+// Lily pads: round leaves with a notch cut to the middle, lying flat on the water in a few loose
+// clumps round the shallower half of the pond (clear of the rock), some with a pale flower.
+function padGeometry() {
+  const SEG = 22, NOTCH = 0.32;
+  const pos = [0, 0, 0], idx = [];
+  for (let i = 0; i <= SEG; i++) {
+    const a = NOTCH / 2 + (i / SEG) * (Math.PI * 2 - NOTCH);
+    const r = 1 + 0.04 * Math.sin(a * 5);
+    pos.push(Math.cos(a) * r, 0.04 * (1 - r), Math.sin(a) * r);
+    if (i > 0) idx.push(0, i + 1, i);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+function lilies() {
+  const P = T.pond, rand = rng(21), pads = [], blooms = [];
+  const up = new THREE.Vector3(-P.gx, 1, -P.gz).normalize();
+  const tilt = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), up);
+  for (let c = 0, tries = 0; c < 6 && tries < 200; tries++) {
+    const a = rand() * Math.PI * 2, f = 0.45 + rand() * 0.4, R = P.shore(Math.cos(a), Math.sin(a));
+    const cx = P.x + Math.cos(a) * R * f, cz = P.z + Math.sin(a) * R * f;
+    if (Math.hypot(cx - P.rock.x, cz - P.rock.z) < 0.6) continue;
+    c++;
+    const n = 4 + Math.floor(rand() * 6);
+    for (let k = 0, t2 = 0; k < n && t2 < 60; t2++) {
+      const x = cx + (rand() - 0.5) * 0.6, z = cz + (rand() - 0.5) * 0.6;
+      const size = 0.05 + rand() * 0.05;
+      if (T.pondD(x, z) > 0.9 || Math.hypot(x - P.rock.x, z - P.rock.z) < 0.4) continue;
+      if (pads.some((q) => Math.hypot(q.x - x, q.z - z) < (q.size + size) * 0.9)) continue;
+      pads.push({ x, z, size, spin: rand() * Math.PI * 2, shade: rand() });
+      if (rand() < 0.22) blooms.push({ x: x + size * 0.2, z: z - size * 0.15, size: 0.022 + rand() * 0.012, pink: rand() < 0.5 });
+      k++;
+    }
+  }
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
+  const spin = new THREE.Quaternion();
+  const place = (it, lift) => {
+    spin.setFromAxisAngle(new THREE.Vector3(0, 1, 0), it.spin ?? 0);
+    q.copy(tilt).multiply(spin);
+    p.set(it.x, P.waterAt(it.x, it.z) + lift, it.z);
+    return m.compose(p, q, s.setScalar(it.size)).clone();
+  };
+  const GREENS = ['#3d6526', '#4a742c', '#57803a', '#6b7a2e'].map((h) => new THREE.Color(h));
+  return {
+    pads: pads.map((it) => ({ matrix: place(it, 0.004), color: GREENS[Math.floor(it.shade * GREENS.length)] })),
+    blooms: blooms.map((it) => ({ matrix: place(it, 0.012), color: new THREE.Color(it.pink ? '#f3c3cf' : '#f6f1e4') })),
+  };
+}
+function Instanced({ items, geometry, material }) {
+  const ref = useRef();
+  useLayoutEffect(() => {
+    items.forEach((it, i) => { ref.current.setMatrixAt(i, it.matrix); ref.current.setColorAt(i, it.color); });
+    ref.current.instanceMatrix.needsUpdate = true;
+    if (ref.current.instanceColor) ref.current.instanceColor.needsUpdate = true;
+  }, [items]);
+  return <instancedMesh ref={ref} args={[geometry, material, items.length]} frustumCulled={false} />;
+}
+function Lilies() {
+  const { pads, blooms } = useMemo(lilies, []);
+  const padGeo = useMemo(padGeometry, []);
+  const bloomGeo = useMemo(() => new THREE.SphereGeometry(1, 8, 5, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.7, 1), []);
+  const padMat = useMemo(() => new THREE.MeshStandardMaterial({ roughness: 0.45, side: THREE.DoubleSide }), []);
+  const bloomMat = useMemo(() => new THREE.MeshStandardMaterial({ roughness: 0.6 }), []);
+  return (
+    <>
+      <Instanced items={pads} geometry={padGeo} material={padMat} />
+      <Instanced items={blooms} geometry={bloomGeo} material={bloomMat} />
+    </>
+  );
+}
+
 function Pond() {
   const geometry = useMemo(pondGeometry, []);
   const material = useMemo(makePondMaterial, []);
@@ -291,7 +374,9 @@ export default function IslandPlants() {
       <Foliage foliage={plants.foliage} />
       <Flowers flowers={plants.flowers} />
       <Rocks rocks={plants.rocks} />
+      <Steps steps={plants.steps} />
       <Pond />
+      <Lilies />
     </group>
   );
 }

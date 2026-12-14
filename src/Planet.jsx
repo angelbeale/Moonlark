@@ -392,67 +392,10 @@ function Moon() {
   );
 }
 
+// The rock satellites: drawn like the planet's own stones (Props.jsx), whose vertex colours carry
+// the grey, the darker crevices and the moss.
+const SATELLITE_MATERIAL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
 /** Rock satellites: a dozen irregular rock shapes, each instanced, stretched per rock, moved and spun every frame. */
-// The orbiting rocks: the planet's procedural ground texture (layered noise: broad patches,
-// finer mottling, grain), in shades of grey, worked out in each rock's own space so the pattern
-// turns with it. Dark enough not to glare against the night sky, with the noise as a bump.
-function makeSatelliteMaterial(noiseScale = 2.2, facetRef = 0.136) {
-  // No ground haze: the rocks orbit above it, and the haze would wash them out to pale blobs.
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, flatShading: true, fog: false });
-  mat.onBeforeCompile = (shader) => {
-    shader.vertexShader = 'varying vec3 vRockPos;\n' + shader.vertexShader.replace(
-      '#include <begin_vertex>',
-      '#include <begin_vertex>\n  vRockPos = position;',
-    );
-    shader.fragmentShader = /* glsl */ `varying vec3 vRockPos;
-float rHash( vec3 p ) { return fract( sin( dot( p, vec3( 127.1, 311.7, 74.7 ) ) ) * 43758.5453 ); }
-float rNoise( vec3 p ) {
-  vec3 i = floor( p ), f = fract( p );
-  f = f * f * ( 3.0 - 2.0 * f );
-  return mix( mix( mix( rHash( i ), rHash( i + vec3( 1, 0, 0 ) ), f.x ), mix( rHash( i + vec3( 0, 1, 0 ) ), rHash( i + vec3( 1, 1, 0 ) ), f.x ), f.y ),
-              mix( mix( rHash( i + vec3( 0, 0, 1 ) ), rHash( i + vec3( 1, 0, 1 ) ), f.x ), mix( rHash( i + vec3( 0, 1, 1 ) ), rHash( i + vec3( 1, 1, 1 ) ), f.x ), f.y ), f.z );
-}
-float rFbm( vec3 p ) { return 0.5 * rNoise( p ) + 0.25 * rNoise( p * 2.03 ) + 0.125 * rNoise( p * 4.07 ) + 0.0625 * rNoise( p * 8.13 ); }
-` + shader.fragmentShader
-      .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-        float rockH;
-        {
-          vec3 p = vRockPos * ${noiseScale.toFixed(3)};
-          float broad = rFbm( p );
-          float fine = rFbm( p * 4.0 );
-          float grain = rNoise( p * 22.0 );
-          rockH = broad * 0.6 + fine * 0.3 + grain * 0.1;
-          // The planet's ground colours (linear): rock, with sandy and grassy patches.
-          vec3 grey = mix( vec3( 0.13, 0.115, 0.10 ), vec3( 0.20, 0.18, 0.155 ), smoothstep( 0.32, 0.55, broad ) );
-          grey = mix( grey, vec3( 0.55, 0.46, 0.27 ), smoothstep( 0.6, 0.78, broad ) * 0.8 );   // sand
-          grey = mix( grey, vec3( 0.12, 0.22, 0.06 ), smoothstep( 0.62, 0.8, fine ) * 0.75 );   // grass
-          grey *= 0.78 + 0.42 * fine + 0.12 * ( grain - 0.5 );
-          // Keep the rock's own facet-to-facet shading (its vertex colours, around facetRef).
-          float facet = clamp( dot( diffuseColor.rgb, vec3( 0.3333 ) ) / ${facetRef.toFixed(3)}, 0.7, 1.3 );
-          diffuseColor.rgb = grey * facet;
-        }`,
-      )
-      .replace(
-        '#include <normal_fragment_maps>',
-        `#include <normal_fragment_maps>
-        {
-          // Bump from the same noise, via screen-space derivatives.
-          vec3 surfPos = -vViewPosition;
-          vec3 sx = dFdx( surfPos ), sy = dFdy( surfPos );
-          vec2 dh = vec2( dFdx( rockH ), dFdy( rockH ) ) * 0.9;
-          vec3 r1 = cross( sy, normal ), r2 = cross( normal, sx );
-          float det = dot( sx, r1 );
-          vec3 grad = sign( det ) * ( dh.x * r1 + dh.y * r2 );
-          vec3 bumped = abs( det ) * normal - grad;
-          if ( dot( bumped, bumped ) > 1e-24 && abs( det ) > 1e-12 ) normal = normalize( bumped );
-        }`,
-      );
-  };
-  return mat;
-}
-const SATELLITE_MATERIAL = makeSatelliteMaterial();
 function SatelliteShape({ shape }) {
   const ref = useRef();
   const items = useMemo(() => SATELLITES.filter((s) => s.shape === shape), [shape]);

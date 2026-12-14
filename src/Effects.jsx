@@ -3,10 +3,12 @@
 // washed-out, painterly feel of games like Shadow of the Colossus.
 import { EffectComposer, Bloom, ToneMapping, HueSaturation, BrightnessContrast, Vignette, Noise } from '@react-three/postprocessing';
 import { BlendFunction, ToneMappingMode } from 'postprocessing';
+import { Shimmer } from './Shimmer.jsx';
 
 export default function Effects() {
   return (
     <EffectComposer multisampling={2}>
+      <Shimmer />
       <Bloom mipmapBlur luminanceThreshold={1.05} luminanceSmoothing={0.3} intensity={0.9} radius={0.8} />
       <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
       <HueSaturation saturation={-0.1} />

@@ -1,7 +1,7 @@
 // Rock satellites: 200 irregular rocks spread evenly around the planet, 50–200 m above the
 // surface. They orbit with the moon (same axis, same period) and each tumbles slowly.
 import * as THREE from 'three';
-import { facetedRock } from './stone.js';
+import { rock } from './Props.jsx';
 import { rng, PLANET_RADIUS, MOON_REACH, MOON_DIR, MOON_DISTANCE, MOON_AXIS, orbitAngle } from './world.js';
 
 const COUNT = 200;
@@ -64,10 +64,19 @@ updateSatellites(0);
 
 /* ---------- Shapes, shared by the renderer and the collision test ---------- */
 export const SATELLITE_GEOMETRIES = Array.from({ length: SATELLITE_SHAPES }, (_, shape) => {
-  // Fractured basalt: some long and pointed, some squat and blocky.
+  // The planet's own stones (Props.jsx): rounded boulders and split shards, grey with moss, some
+  // long, some squat. Stretched, then fitted inside ROCK_BULGE (the collision test relies on it),
+  // and unindexed: satelliteContact walks the triangles three corners at a time.
   const r = rng(2000 + shape * 31);
-  const axes = new THREE.Vector3(0.65 + r() * 0.45, 1.0 + r() * 1.1, 0.55 + r() * 0.45);
-  return facetedRock(r, { axes, cleaves: 12 + Math.floor(r() * 8), chips: 18 + Math.floor(r() * 14), base: new THREE.Color('#67676c'), maxRadius: 1.3 });
+  const angular = shape % 2 === 1;
+  const g = rock(r, { angular, moss: true, base: new THREE.Color(angular ? '#7a7672' : '#8a857c'), detailLevel: 2 });
+  g.scale(0.8 + r() * 0.35, 0.9 + r() * 0.6, 0.75 + r() * 0.35);
+  const p = g.attributes.position;
+  let far = 0;
+  for (let i = 0; i < p.count; i++) far = Math.max(far, Math.hypot(p.getX(i), p.getY(i), p.getZ(i)));
+  if (far > 1.3) g.scale(1.3 / far, 1.3 / far, 1.3 / far);
+  g.computeVertexNormals();
+  return g.index ? g.toNonIndexed() : g;
 });
 
 const qInv = new THREE.Quaternion();

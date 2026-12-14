@@ -60,3 +60,35 @@ THREE.ShaderChunk.lights_fragment_end =
   irradiance *= mix( 1.0, 0.42, cnpCover );
 #endif
 ` + THREE.ShaderChunk.lights_fragment_end;
+
+// Haze (scene fog): three.js thickens it with straight-line distance, as if all the air on the
+// way were as thick as the air at the camera. Looking up, most of the way runs through thin high
+// air, so the moon and anything high up came out washed nearly white by day. Here the distance
+// is weighted by how dense the air is along the way (sampled along the line of sight), relative
+// to the air at the camera; it never adds haze (looking down keeps the old look), only takes it
+// away. Underwater (camera below sea level) is left as it was. AIR_H matches Sky.jsx's
+// AIR_SCALE_HEIGHT, which already thins the fog with the camera's own height.
+const AIR_H = '70.0';
+THREE.ShaderChunk.fog_fragment = /* glsl */ `
+#ifdef USE_FOG
+  float airDepth = vFogDepth;
+  {
+    float camAlt = length( cameraPosition ) - ${R};
+    if ( camAlt > 0.0 ) {
+      float camAir = exp( -camAlt / ${AIR_H} );
+      float air = 0.0;
+      for ( int i = 0; i < 6; i++ ) {
+        vec3 p = mix( cameraPosition, vPlanetWorld, ( float( i ) + 0.5 ) / 6.0 );
+        air += exp( -max( length( p ) - ${R}, 0.0 ) / ${AIR_H} );
+      }
+      airDepth *= min( 1.0, ( air / 6.0 ) / camAir );
+    }
+  }
+  #ifdef FOG_EXP2
+    float fogFactor = 1.0 - exp( - fogDensity * fogDensity * airDepth * airDepth );
+  #else
+    float fogFactor = smoothstep( fogNear, fogFar, airDepth );
+  #endif
+  gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
+#endif
+`;
