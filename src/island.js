@@ -342,6 +342,14 @@ export const overPond = (q) => T.pondD(q.x / S, q.z / S) < 0.97;
 /** The centre of the island's own (study-unit) frame, in metres from the moon's centre: plants are placed in study units under this. */
 export const ISLAND_OFFSET_Y = -CY;
 
+/** n points round the rim of the planted top, in island metres (for the light falling from it). */
+export function rimPoints(n) {
+  return Array.from({ length: n }, (_, i) => {
+    const e = T.top((i / n) * Math.PI * 2, 1);
+    return new THREE.Vector3(S * e.x, S * e.y - CY, S * e.z);
+  });
+}
+
 /**
  * Where island point q (metres) is over the planted top: `edge` is how far out toward the rim it
  * is (1 = right over the edge) and `h` its height above the top surface (measured over the rim's
