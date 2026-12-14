@@ -2,7 +2,7 @@
 // burst outward, then tumble and flutter slowly down through the air (in space they just drift on)
 // and come to rest on the ground or float on the sea. Dust is soft puffs that billow out and fade.
 // Splashes: water thrown up when the bird plunges into the sea, and froth spreading on the surface.
-// Call emitImpact() / emitCrash() / emitSplash() from the simulation; <Feathers /> draws and moves them.
+// Call emitImpact() / emitCrash() / emitSplash() / emitWake() from the simulation; <Feathers /> draws and moves them.
 import { useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -30,7 +30,7 @@ for (let i = 0; i < MAX_FEATHERS; i++) {
 const splash = [];
 let nextSplash = 0;
 for (let i = 0; i < MAX_SPLASH; i++) {
-  splash.push({ seed: Math.random() * 100, alive: false, froth: false, age: 0, life: 0, size: 1, grow: 0, pos: new THREE.Vector3(), vel: new THREE.Vector3(), up: new THREE.Vector3() });
+  splash.push({ seed: Math.random() * 100, alive: false, froth: false, strength: 1, age: 0, life: 0, size: 1, grow: 0, pos: new THREE.Vector3(), vel: new THREE.Vector3(), up: new THREE.Vector3() });
 }
 for (let i = 0; i < MAX_DUST; i++) {
   dust.push({ seed: Math.random() * 100, alive: false, age: 0, life: 0, size: 1, grow: 1, pos: new THREE.Vector3(), vel: new THREE.Vector3() });
@@ -110,14 +110,16 @@ function spawnSplash(at, up, froth) {
   p.up.copy(up);
   return p;
 }
-function spawnFroth(at, up, spread, size) {
+function spawnFroth(at, up, spread, size, life = 4, strength = 1) {
   const p = spawnSplash(at, up, true);
   randomUnit(tmpA).projectOnPlane(up).normalize();
   p.pos.addScaledVector(tmpA, rand(0, 0.5) * spread).addScaledVector(up, 0.06);
   p.vel.copy(tmpA).multiplyScalar(rand(0.4, 1.8) * spread);
-  p.life = rand(3, 5.5);
+  p.life = life * rand(0.75, 1.35);
   p.size = size * rand(0.6, 1.2);
   p.grow = rand(0.6, 1.4);
+  p.strength = strength;
+  return p;
 }
 
 /**
@@ -135,7 +137,33 @@ export function emitSplash(at, up, speed) {
     p.life = 4;
     p.size = rand(0.06, 0.16) * (0.8 + 0.3 * k);
   }
-  for (let i = 0, n = Math.round(24 + 18 * k); i < n; i++) spawnFroth(at, up, 1 + k, 0.7 + 0.4 * k);
+  for (let i = 0, n = Math.round(10 + 8 * k); i < n; i++) spawnFroth(at, up, 0.5 + 0.5 * k, 0.4 + 0.2 * k, 3.5, 0.6);
+}
+
+/**
+ * Swimming on the water: a loose collar of froth round the bird, and a short trail of it behind
+ * as it paddles along. Call every frame while it floats. at: the bird on the surface; up: out of
+ * the water; vel: its velocity; dt: the frame time.
+ */
+const wake = { collar: 0, trail: 0 };
+export function emitWake(at, up, vel, dt) {
+  wake.collar += dt * 7;
+  for (; wake.collar >= 1; wake.collar--) {
+    const p = spawnFroth(at, up, 0.25, 0.28, 1.6, 0.55);
+    randomUnit(tmpA).projectOnPlane(up).normalize();
+    p.pos.copy(at).addScaledVector(tmpA, rand(0.25, 0.45)).addScaledVector(up, 0.05); // round the body, not under it
+    p.vel.copy(tmpA).multiplyScalar(rand(0.05, 0.2));
+  }
+  const speed = tmpB.copy(vel).projectOnPlane(up).length();
+  if (speed < 0.3) return;
+  wake.trail += dt * (4 + 6 * speed);
+  for (; wake.trail >= 1; wake.trail--) {
+    const back = tmpB.copy(vel).projectOnPlane(up).normalize().negate();
+    const side = tmpC.copy(back).cross(up);
+    const p = spawnFroth(at, up, 0, 0.22, 0.9, 0.5); // short-lived: a few metres of trail
+    p.pos.copy(at).addScaledVector(back, rand(0.2, 0.45)).addScaledVector(side, rand(-0.25, 0.25)).addScaledVector(up, 0.05);
+    p.vel.copy(side).multiplyScalar(rand(-0.3, 0.3)); // spreading out a little behind
+  }
 }
 
 /* ---------- Textures ---------- */
@@ -445,7 +473,7 @@ export default function Feathers() {
           p.pos.addScaledVector(p.vel, dt);
           if (p.pos.length() < seaR && p.vel.dot(p.up) < 0) {
             p.alive = false;
-            if (Math.random() < 0.15) spawnFroth(tmpB.copy(p.pos).setLength(seaR), p.up, 0.4, 0.35);
+            if (Math.random() < 0.1) spawnFroth(tmpB.copy(p.pos).setLength(seaR), p.up, 0.3, 0.25, 2.5, 0.5);
           }
         } else if (p.alive) {
           p.vel.multiplyScalar(Math.exp(-0.9 * dt));
@@ -469,7 +497,7 @@ export default function Feathers() {
           dummy.scale.setScalar(p.size * (1 + p.grow * Math.sqrt(t)) * 1.6);
           dummy.updateMatrix();
           froth.setMatrixAt(i, dummy.matrix);
-          fa[i] = 0.9 * Math.min(1, t * 8) * (1 - t) ** 1.3;
+          fa[i] = 0.9 * p.strength * Math.min(1, t * 8) * (1 - t) ** 1.3;
           continue;
         }
         froth.setMatrixAt(i, ZERO);

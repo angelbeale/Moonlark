@@ -5,7 +5,7 @@ import { Character, useCharacterRefs, animateCharacter } from './Bird.jsx';
 import { COLLIDERS, FLORA } from './flora.js';
 import { SATELLITES, updateSatellites, satelliteContact } from './satellites.js';
 import * as THREE from 'three';
-import Feathers, { emitImpact, emitCrash, emitSplash } from './Feathers.jsx';
+import Feathers, { emitImpact, emitCrash, emitSplash, emitWake } from './Feathers.jsx';
 import Craters, { addCrater } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import {
@@ -1031,12 +1031,14 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     }
     // Animation: walk, skim, take off, flap, glide, land, swim, dive.
     const grounded = !!s.ground || !!s.onSatStand;
+    const floating = (s.ground === PLANET && !s.under && SEA - PLANET.height(rel.copy(s.pos).sub(PLANET.center).normalize()) > FLOAT_DEPTH)
+      || (s.ground === MOON && groundFrame(MOON, s.pos, moonGF).water); // on the island's pond
+    if (floating) emitWake(s.pos, up, s.vel, dt); // froth round the bird and behind it as it swims
     animateCharacter(
       refs,
       {
         grounded,
-        floating: (s.ground === PLANET && !s.under && SEA - PLANET.height(rel.copy(s.pos).sub(PLANET.center).normalize()) > FLOAT_DEPTH)
-          || (s.ground === MOON && groundFrame(MOON, s.pos, moonGF).water), // on the island's pond
+        floating,
         under: s.under,
         speed: hSpeed,
         vUp: s.vel.dot(up),
