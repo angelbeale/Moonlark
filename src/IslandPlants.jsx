@@ -1,11 +1,11 @@
 // Everything growing on the island moon, drawn the way the BLDG study draws it (BLDG
 // src/island/Island.jsx): instanced grass tufts, merged trees and twiggy bushes, shrubs made of
-// leaf cards, yellow blossom, a boulder; plus the pond's water. Built in the study's units and
+// leaf cards, yellow blossom, a boulder (the planet's kind); plus the pond's water. Built in the study's units and
 // scaled up with the island, so it all keeps the study's proportions. Goes inside the moon's group.
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { createNoise3D } from './vendor/simplex-noise.js';
+import { rock } from './Props.jsx';
 import { T, rng, ISLAND_SCALE, ISLAND_OFFSET_Y } from './island.js';
 import { islandPlants, buildTrees, buildCardCloud, PLANT_SIZE } from './islandPlants.js';
 import { leafTexture } from './islandTree.js';
@@ -52,20 +52,6 @@ function tuftGeometry() {
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   g.setIndex(idx);
-  g.computeVertexNormals();
-  return g;
-}
-
-function rockGeometry() {
-  const g = new THREE.IcosahedronGeometry(1, 6);
-  const noise = createNoise3D(rng(5));
-  const p = g.attributes.position, v = new THREE.Vector3();
-  for (let i = 0; i < p.count; i++) {
-    v.fromBufferAttribute(p, i);
-    v.multiplyScalar(1 + 0.2 * noise(v.x * 1.1, v.y * 1.1, v.z * 1.1) + 0.05 * noise(v.x * 4, v.y * 4, v.z * 4) + 0.015 * noise(v.x * 12, v.y * 12, v.z * 12));
-    v.y *= 0.7;
-    p.setXYZ(i, v.x, v.y, v.z);
-  }
   g.computeVertexNormals();
   return g;
 }
@@ -161,12 +147,12 @@ function Flowers({ flowers }) {
   return <mesh geometry={g} material={leafMaterial('flower')} />;
 }
 
+// Boulders: the planet's own boulder (Props.jsx), grey stone with dark crevices and moss on top.
+const ROCK_MATERIAL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
 function Rocks({ rocks }) {
-  const geometry = useMemo(rockGeometry, []);
+  const geometry = useMemo(() => rock(rng(5), { angular: false, moss: true, base: new THREE.Color('#8a857c'), detailLevel: 3 }), []);
   return rocks.map((r, i) => (
-    <mesh key={i} geometry={geometry} position={r.p} scale={r.scale} rotation={[0, 1.3, 0.1]}>
-      <meshStandardMaterial color="#a8968f" roughness={0.85} />
-    </mesh>
+    <mesh key={i} geometry={geometry} material={ROCK_MATERIAL} position={r.p} scale={r.scale} rotation={[0, 1.3, 0.1]} />
   ));
 }
 

@@ -106,6 +106,13 @@ function growVegetation(seed) {
       break;
     }
   }
+  // The boulder stands in the open, as the planet's do: no shrubs growing over it.
+  const clear = (q, pad) => rocks.every((b) => Math.hypot(q.x - b.p.x, q.z - b.p.z) > b.scale * 1.25 + pad);
+  for (const list of [foliage, flowers]) {
+    const kept = list.filter((f) => clear(f.p, f.r ?? f.size));
+    list.length = 0;
+    list.push(...kept);
+  }
 
   // Grass tufts everywhere but the path and the pond; dry straw on the open ground, greener in the
   // planting, and a grassy margin round the pond.
@@ -113,7 +120,7 @@ function growVegetation(seed) {
   for (let tries = 0; tufts.length < TUFTS && tries < 40000 * MORE; tries++) {
     const p = T.randomTop(rand, 0.005);
     if (rand() < T.path(p.x, p.z) * 1.3) continue;
-    if (!dry(p.x, p.z, 0.03)) continue;
+    if (!dry(p.x, p.z, 0.03) || !clear(p, 0)) continue;
     const g = T.green(p.x, p.z);
     if (g > 0.5 && rand() < 0.6 && dry(p.x, p.z, 1.0)) continue; // shrubs take over the planting zone
     tufts.push({

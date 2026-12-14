@@ -83,6 +83,13 @@ const ISLAND_DRAG = 0.4; // per second, in the island's air: a fall onto it leve
 const RETURN_RADIUS = 340; // m from the planet's centre (just past the island's far side)
 const RETURN_BRAKE = 2; // per second: outward speed lost beyond it
 const RETURN_PULL = 6; // m/s²: extra pull home beyond it
+// Landing on the island: coming in over the garden (within 90 m of it), the bird dives nose-first
+// straight at it, then at FLARE_HEIGHT swings level and floats down onto it. Space takes back control.
+const LAND_DIVE_SPEED = 18; // m/s: the dive
+const FLARE_HEIGHT = 20; // m above the ground: level out here
+const TOUCH_SPEED = 3; // m/s: the descent at touchdown
+const FLARE_GLIDE = 4; // m/s: a little forward glide through the flare
+const LAND_SLIDE = 8; // m/s: how fast WASD moves you across the garden in the dive
 const moonGF = newGroundFrame();
 function moonAir(p) {
   groundFrame(MOON, p, moonGF);
@@ -205,6 +212,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     window.zoneInfo = () => islandOverTop(st.current.pos);
     window.islandUpNow = () => islandUp(new THREE.Vector3());
     window.moonCentre = () => MOON.center.clone();
+    window.islandPoint = (x, y, z) => islandToWorld(new THREE.Vector3(x, y, z), new THREE.Vector3(), true); // island-frame metres to world
     window.pondCentre = () => islandToWorld(new THREE.Vector3(T.pond.x * ISLAND_SCALE, POND_WATER_Y, T.pond.z * ISLAND_SCALE), new THREE.Vector3(), true);
     window.groundNow = () => { const gf = groundFrame(st.current.ground ?? MOON, st.current.pos, newGroundFrame()); return { water: gf.water, gap: +(gf.r - gf.ground).toFixed(2) }; };
   }
@@ -425,6 +433,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       const o = islandOverTop(s.pos);
       s.onIsland = !!o && o.edge <= 1.02 && o.h >= -1.5;
       s.overIsland = s.onIsland && o.h < 90; // the whole way in: it doesn't turn away under you
+      s.islandH = o ? o.h : Infinity;
       if (s.ground === MOON && o && o.edge > 1.0) {
         // Stepping off the rim: a leap out and toward the planet, to fly home.
         const iu = islandUp(tmp.islandUp);
@@ -743,6 +752,32 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         s.vel.addScaledVector(rel, -RETURN_PULL * k * dt);
       }
     }
+    // Landing on the island (see LAND_DIVE_SPEED): steered straight in, then a flare.
+    const wasLanding = s.landing; // once begun, a landing carries on (unless you take over with Space)
+    s.landing = null;
+    // It starts once you're over the garden and coming in toward it (or its pull has you).
+    islandUp(tmp.islandUp);
+    if (!standing && s.onIsland && s.islandH < 90 && !space && !s.limp && !s.broken && !s.under
+      && (wasLanding || g.dot(tmp.islandUp) < 0 || s.vel.dot(tmp.islandUp) < -1)) {
+      const iu = tmp.islandUp;
+      const h = Math.max(0, s.islandH);
+      const flare = h < FLARE_HEIGHT;
+      s.landing = flare ? 'flare' : 'dive';
+      const f = flare ? h / FLARE_HEIGHT : 1; // 1 at the top of the flare … 0 at the ground
+      const kk = 1 - Math.exp(-(flare ? 8 : 3) * dt);
+      // Down: a steady dive, easing off through the flare to a soft touchdown.
+      const down = -s.vel.dot(iu);
+      const downGoal = TOUCH_SPEED + (LAND_DIVE_SPEED - TOUCH_SPEED) * f;
+      // Across: WASD slides you over the garden; through the flare, a slow glide the way you face.
+      const across = tmp.across.copy(s.vel).addScaledVector(iu, down);
+      const acrossGoal = tmp.thrust.copy(wish).projectOnPlane(iu).multiplyScalar(LAND_SLIDE);
+      if (flare && acrossGoal.lengthSq() < 1) acrossGoal.copy(s.face).projectOnPlane(iu).normalize().multiplyScalar(FLARE_GLIDE * (1 - f));
+      across.lerp(acrossGoal, kk);
+      s.vel.copy(across).addScaledVector(iu, -(down + (downGoal - down) * kk));
+      // Wings: tucked in the dive, spread for the flare.
+      s.diveMix = flare ? Math.max(0, (s.diveMix || 0) - dt / DIVE_OPEN) : Math.min(1, (s.diveMix || 0) + dt / 0.6);
+      s.swoop = 0;
+    }
     if (s.limp) {
       // ...and any speed carrying you away from the planet bleeds off, so you can't drift away forever.
       rel.copy(s.pos).normalize();
@@ -930,6 +965,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         diving: !grounded && !!s.diving,
         diveMix: grounded ? 0 : s.diveMix || 0,
         aoa: grounded ? 0 : s.aoa || 0,
+        landing: grounded ? null : s.landing, // landing on the island: 'dive' nose down, 'flare' level
         inSpace: !grounded && !!s.inSpace,
         limp: s.limp,
         rising: s.vel.dot(up) > 1,
