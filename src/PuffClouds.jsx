@@ -13,6 +13,8 @@ import * as THREE from 'three';
 import { PLANET, SUN_DIR, VIEW, rng } from './world.js';
 import { WEATHER } from './weather.js';
 
+if (typeof window !== 'undefined') window.sunDir = SUN_DIR; // (for tests)
+
 const R = PLANET.radius;
 const BASE_LOW = 47; // m above the planet's radius: the lowest cloud bases (the rain starts at 45)
 const BASE_SPREAD = 9; // m: bases vary over this much from area to area
@@ -64,6 +66,51 @@ function makePuffs() {
     if (t1.lengthSq() < 1e-6) t1.set(1, 0, 0).cross(dir);
     t1.normalize();
     t2.crossVectors(dir, t1);
+    const at = (alt, x, y) => dir.clone().multiplyScalar(alt).addScaledVector(t1, x).addScaledVector(t2, y);
+    const add = (pos, centre, size, hn) => puffs.push({ pos, centre, size, hn, variant: Math.floor(r() * 4), rot: r() * Math.PI * 2 });
+    if (kind > 0.6 && r() < 0.5) {
+      // A towering heap: a broad, flat, spreading skirt; a billowing column rising from it, leaning
+      // a little, with shelves jutting from its sides; a cauliflower head on top.
+      // (Each puff is shaded outward from the column's axis at its own height, so the tower is lit
+      // round like a column, not as one ball.)
+      const H = 55 + 40 * r(); // m from the skirt to the head
+      const W = 26 + 18 * r(); // the skirt's reach
+      const C = 13 + 6 * r(); // the column's radius
+      const la = r() * Math.PI * 2, lean = 0.12 + 0.2 * r();
+      const lx = Math.cos(la) * lean, ly = Math.sin(la) * lean; // sideways per metre up
+      const stretch = 1.2 + 0.4 * r(), sa = r() * Math.PI; // the skirt drawn out one way
+      const foot = base + 6;
+      for (let k = 0; k < 26; k++) {
+        const a = r() * Math.PI * 2, rad = W * Math.sqrt(r());
+        let x = Math.cos(a) * rad * stretch, y = Math.sin(a) * rad;
+        [x, y] = [x * Math.cos(sa) - y * Math.sin(sa), x * Math.sin(sa) + y * Math.cos(sa)];
+        const size = 8 + 6 * r() * (1 - (0.5 * rad) / W);
+        const alt = base + size * 0.4 + r() * 4;
+        add(at(alt, x, y), at(base - 8, x * 0.3, y * 0.3), size, 0.04 + 0.12 * r());
+      }
+      for (let k = 0; k < 44; k++) {
+        const h = r(), y0 = h * H, taper = C * (1 - 0.25 * h);
+        const a = r() * Math.PI * 2, rad = taper * (0.3 + 0.7 * Math.sqrt(r()));
+        const alt = foot + y0;
+        add(at(alt, lx * y0 + Math.cos(a) * rad, ly * y0 + Math.sin(a) * rad), at(alt, lx * y0, ly * y0), (0.7 + 0.35 * r()) * taper * 0.9, 0.15 + 0.75 * h);
+      }
+      for (let sh = 0; sh < 2; sh++) {
+        const hs = H * (0.3 + 0.32 * sh + 0.1 * r()), da = r() * Math.PI * 2, len = C * (1.5 + 1.3 * r());
+        for (let k = 0; k < 8; k++) {
+          const t = k / 7, along = C * 0.5 + t * len, side = (r() - 0.5) * C * 0.9;
+          const px = Math.cos(da) * along - Math.sin(da) * side, py = Math.sin(da) * along + Math.cos(da) * side;
+          const alt = foot + hs + (r() - 0.5) * 3 - t * 2;
+          add(at(alt, lx * hs + px, ly * hs + py), at(alt - 5, lx * hs + px * 0.5, ly * hs + py * 0.5), C * (0.7 - 0.3 * t), (hs / H) * 0.9);
+        }
+      }
+      const hx = lx * H, hy = ly * H;
+      for (let k = 0; k < 24; k++) {
+        const u = r() * 2 - 1, a = r() * Math.PI * 2, s2 = Math.sqrt(1 - u * u), rr = C * 1.45 * Math.cbrt(r());
+        const oz = Math.abs(u) * rr * (u < 0 ? -0.4 : 1);
+        add(at(foot + H + oz, hx + Math.cos(a) * s2 * rr, hy + Math.sin(a) * s2 * rr), at(foot + H - 3, hx, hy), C * (0.6 + 0.35 * r()), Math.min(1, 0.9 + oz / (C * 8)));
+      }
+      continue;
+    }
     const centre = dir.clone().multiplyScalar(base + height * 0.4);
     for (let k = 0; k < n; k++) {
       // A dome: most puffs low and wide, fewer and narrower toward the top.
@@ -185,14 +232,28 @@ const fragmentShader = /* glsl */ `
     // the whole cloud is lit as one heap: bright on the sun's side, grey on the far side.
     vec3 nv = vec3(vQuad, sqrt(max(0.0, 1.0 - dot(vQuad, vQuad))));
     vec3 n = normalize(transpose(mat3(viewMatrix)) * nv + vOut * 1.3);
-    float diff = clamp(dot(n, uSun) * 0.6 + 0.4, 0.0, 1.0);
-    vec3 sunCol = mix(vec3(1.0, 0.55, 0.3), vec3(1.0, 0.97, 0.92), smoothstep(0.0, 0.4, vSunH)) * 2.2;
-    vec3 amb = mix(vec3(0.55, 0.42, 0.4), vec3(0.5, 0.58, 0.7), smoothstep(0.0, 0.35, vSunH)) * (0.55 + 0.45 * vHn);
+    float diff = clamp(dot(n, uSun) * 0.55 + 0.45, 0.0, 1.0);
+    diff *= diff; // a firmer line between the lit and the shaded side
+    // Colour play. Golden hour: the lower the sun over this cloud, the warmer its light.
+    float gold = 1.0 - smoothstep(0.02, 0.55, vSunH);
+    // The light: cream at the tops, gold through the middle, pink and salmon low down (light that
+    // reaches the low parts has come the longest way through the air). Faint by day, strong at
+    // sunrise and sunset; and everything reddens as the sun touches the horizon.
+    vec3 warm = vHn > 0.5 ? mix(vec3(1.0, 0.68, 0.3), vec3(1.0, 0.9, 0.78), vHn * 2.0 - 1.0)
+                          : mix(vec3(1.0, 0.4, 0.38), vec3(1.0, 0.68, 0.3), vHn * 2.0);
+    vec3 sunCol = mix(vec3(1.0, 0.97, 0.92), warm, 0.2 + 0.8 * gold);
+    sunCol *= mix(vec3(1.0, 0.5, 0.35), vec3(1.0), smoothstep(-0.03, 0.14, vSunH)) * 2.2;
+    // Shadows: cool lavender-blue by day, violet-pink at sunset.
+    vec3 amb = mix(vec3(0.5, 0.32, 0.36), mix(vec3(0.42, 0.48, 0.66), vec3(0.4, 0.3, 0.46), gold), smoothstep(0.0, 0.25, vSunH)) * (0.45 + 0.45 * vHn);
     float cosSun = max(dot(normalize(vWorld - cameraPosition), uSun), 0.0);
     float phase = 0.6 + 0.8 * pow(cosSun, 5.0) + 0.3 * pow(cosSun, 32.0);
-    // Less sun reaches deep and low in a cloud; thin edges glow against the sun (silver lining).
-    vec3 col = sunCol * diff * mix(0.4, 1.0, vHn) * phase * 0.5 + amb;
-    col += sunCol * (1.0 - d) * pow(cosSun, 8.0) * 0.6;
+    // Less sun reaches deep and low in a cloud.
+    vec3 col = sunCol * diff * mix(0.45, 1.0, vHn) * phase * mix(0.6, 0.8, gold) + amb;
+    // Light through the cloud: against the sun the whole cloud glows (silver by day, molten gold at
+    // sunset); and at golden hour its sunlit side glows warm. (Per puff, a bright rim round each
+    // made the clouds look like bubbles.)
+    vec3 glowCol = sunCol * mix(vec3(1.0), vec3(1.0, 0.72, 0.38), gold);
+    col += glowCol * (pow(cosSun, 6.0) * 0.35 * (1.0 - 0.5 * vHn) + gold * diff * 0.2);
     // In the wandering rain (weather.js): heavy grey rain cloud; lightning lights them up.
     col = mix(col, uMist, uRain * 0.9);
     col += vec3(0.75, 0.8, 1.0) * uFlash * 1.5;
