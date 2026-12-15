@@ -414,7 +414,6 @@ const BUILDERS = {
   tall: (r) => ezTree('tall', r),
   twig: (r) => ezTree('twig', r),
   stonePine: (r) => ezTree('stonePine', r),
-  ancient: (r) => ezTree('ancient', r),
 };
 
 function softLeaves(mat) {
