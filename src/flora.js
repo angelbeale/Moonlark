@@ -23,7 +23,9 @@ export const SPECIES = {
   giant: { variants: 6, collide: 0.85 }, // canopy trees: tall trunks holding up the high canopy
   tall: { variants: 4, collide: 0.55 }, // tall broadleaf: a long trunk under the island's crown (as tall as the old giants)
   savanna: { variants: 3, collide: 0.4 }, // airy, flat-crowned trees out on the arid ground
-  twig: { variants: 3, collide: 0 }, // dry, twiggy bushes on the arid ground
+  twig: { variants: 3, collide: 0 },
+  stonePine: { variants: 5, collide: 0.42 },
+  ancient: { variants: 5, collide: 2.2 }, // ten huge old trees on open hilltops (placed on their own, below) // leaning rust-barked trunk, flat layered pads of needles // dry, twiggy bushes on the arid ground
   desertBoulder: { variants: 4, collide: 0.8 }, // bare, sand-coloured stones (no moss)
   desertShard: { variants: 4, collide: 0.7 },
 };
@@ -48,8 +50,8 @@ function slopeAt(body, d) {
 }
 
 
-const SINK = { spreader: 0.2, broadleaf: 0.15, birch: 0.12, pine: 0.15, palm: 0.1, kelp: 0.1, coral: 0.12, dead: 0.15, bush: 0.15, flowerBush: 0.15, boulder: 0.32, shard: 0.3, moonRock: 0.35, giant: 0.25, savanna: 0.15, twig: 0.1, tall: 0.22, desertBoulder: 0.32, desertShard: 0.3 };
-const TREE_HEIGHT = { broadleaf: 12, birch: 14, pine: 18, spreader: 15, giant: 28, savanna: 9, twig: 2, tall: 24 };
+const SINK = { spreader: 0.2, broadleaf: 0.15, birch: 0.12, pine: 0.15, palm: 0.1, kelp: 0.1, coral: 0.12, dead: 0.15, bush: 0.15, flowerBush: 0.15, boulder: 0.32, shard: 0.3, moonRock: 0.35, giant: 0.25, savanna: 0.15, twig: 0.1, tall: 0.22, desertBoulder: 0.32, desertShard: 0.3, stonePine: 0.2, ancient: 0.5 };
+const TREE_HEIGHT = { broadleaf: 12, birch: 14, pine: 18, spreader: 15, giant: 28, savanna: 9, twig: 2, tall: 24, stonePine: 13, ancient: 22 };
 const EZ_TREES = new Set(Object.keys(TREE_HEIGHT));
 const ROCKS = new Set(['boulder', 'shard', 'moonRock', 'desertBoulder', 'desertShard']);
 
@@ -189,12 +191,16 @@ function generatePlanet() {
   // trees (still placed above, so every other plant keeps its spot), and one tree in five thinned out.
   const thin = rng(5150);
   const kept = out.filter((item) => ISLAND_KINDS.has(item.species) && !(TREE_KINDS.has(item.species) && thin() < 0.2));
-  // Half the leafy trees grow tall, like the old forest's tallest.
-  return kept.map((item) => (item.species === 'broadleaf' && thin() < 0.5 ? makeItem('tall', PLANET, item.dir, thin, 0.8 + thin() * 0.35) : item));
+  // Half the leafy trees grow tall, like the old forest's tallest; one tree in ten is a stone pine.
+  const pine = rng(6262);
+  return kept
+    .map((item) => (item.species === 'broadleaf' && thin() < 0.5 ? makeItem('tall', PLANET, item.dir, thin, 0.8 + thin() * 0.35) : item))
+    .map((item) => (TREES_ALL.has(item.species) && pine() < 0.1 ? makeItem('stonePine', PLANET, item.dir, pine, 0.85 + pine() * 0.35) : item));
 }
 
 const ISLAND_KINDS = new Set(['broadleaf', 'tall', 'savanna', 'twig', 'bush', 'flowerBush', 'boulder', 'shard', 'desertBoulder', 'desertShard', 'moonRock']);
 const TREE_KINDS = new Set(['broadleaf', 'savanna']);
+const TREES_ALL = new Set(['broadleaf', 'tall', 'savanna']);
 const ZONE_TOP = 8;
 const z0 = (d) => shoreType(d).veg; // zones apply below this height (above it: pines and alpine rock)
 
@@ -272,7 +278,51 @@ function generateCanopyTrees() {
   return out;
 }
 
-export const FLORA = generatePlanet(); // the island moon's plants are its own (see IslandPlants.jsx)
+/*
+ * Ancient trees: ten huge old trees, each standing alone on open high ground (the spots farthest
+ * from other trees, highest first), at least 40 m apart, a few boulders about the foot.
+ */
+const ANCIENT_FROM = new Set(['broadleaf', 'tall', 'savanna', 'stonePine', 'palm', 'dead']);
+function placeAncients(plants) {
+  const r = rng(8181);
+  const R = PLANET.radius;
+  const trees = plants.filter((it) => ANCIENT_FROM.has(it.species)).map((it) => it.dir);
+  const spots = [];
+  for (let i = 0; i < 6000; i++) {
+    const d = randomUnit(r);
+    const h = PLANET.height(d);
+    if (h < SEA + 3 || slopeAt(PLANET, d) > 0.3) continue;
+    let near = -1;
+    for (const t of trees) near = Math.max(near, t.dot(d));
+    const clear = Math.acos(Math.min(1, near)) * R;
+    if (clear > 14) spots.push({ d, score: clear + h * 1.5 });
+  }
+  spots.sort((a, b) => b.score - a.score);
+  const out = [];
+  for (const { d } of spots) {
+    if (out.filter((o) => o.species === 'ancient').length >= 10) break;
+    if (out.some((o) => o.species === 'ancient' && o.dir.angleTo(d) < 40 / R)) continue;
+    const it = makeItem('ancient', PLANET, d, r, 0.85 + r() * 0.3);
+    it.lean *= 0.3;
+    it.footprint = 7 * it.scale.x;
+    out.push(it);
+    // A few boulders about the foot.
+    const [t1, t2] = tangents(d);
+    const n = 2 + Math.floor(r() * 3);
+    for (let k = 0; k < n; k++) {
+      const a = r() * Math.PI * 2, dist = (6 + r() * 6) / R;
+      const p = d.clone().addScaledVector(t1, Math.cos(a) * dist).addScaledVector(t2, Math.sin(a) * dist).normalize();
+      out.push(makeItem(r() < 0.5 ? 'shard' : 'boulder', PLANET, p, r, 0.7 + r() * 1.1));
+    }
+  }
+  return out;
+}
+
+const PLANTS = generatePlanet();
+const ANCIENTS = placeAncients(PLANTS);
+export const FLORA = PLANTS
+  .filter((it) => !ANCIENTS.some((a) => a.footprint && it.dir.angleTo(a.dir) * PLANET.radius < a.footprint)) // clear ground under them
+  .concat(ANCIENTS); // the island moon's plants are its own (see IslandPlants.jsx)
 export { forestNoise, slopeAt };
 
 /** Things you bump into: tree trunks and sizeable rocks. */

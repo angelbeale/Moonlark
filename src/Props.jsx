@@ -290,6 +290,22 @@ function buttressRoots(r) {
   return parts;
 }
 
+/** The ancient tree's foot: thick roots flaring out over the ground. */
+function ancientRoots(r) {
+  const noise = makeNoise(r);
+  const bark = col('#6e5a48');
+  const bark2 = col('#3e3127');
+  const parts = [];
+  const roots = 6 + Math.floor(r() * 3);
+  for (let i = 0; i < roots; i++) {
+    const a = (i / roots) * Math.PI * 2 + r() * 0.4;
+    const from = V(Math.cos(a) * 0.8, 3.2 + r() * 1.5, Math.sin(a) * 0.8);
+    const out = 3.8 + r() * 2;
+    parts.push(limb(from, V(Math.cos(a) * out, -0.4, Math.sin(a) * out), 1.0 + r() * 0.3, 0.25, noise, { radial: 7, segments: 4, bend: 0.25, bendDir: V(Math.cos(a), 0.7, Math.sin(a)), barkColor: bark, barkColor2: bark2 }));
+  }
+  return parts;
+}
+
 /** Boulder or fractured rock: lumpy sphere, optionally sliced by planes; crevices darker, moss on top. */
 export function rock(r, { angular, moss, base, detailLevel = 3 }) {
   const noise = makeNoise(r);
@@ -413,6 +429,8 @@ const BUILDERS = {
   savanna: (r) => ezTree('savanna', r),
   tall: (r) => ezTree('tall', r),
   twig: (r) => ezTree('twig', r),
+  stonePine: (r) => ezTree('stonePine', r),
+  ancient: (r) => ezTree('ancient', r, ancientRoots),
 };
 
 function softLeaves(mat) {

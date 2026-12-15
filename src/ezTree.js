@@ -23,7 +23,9 @@ export function growTree(o, r) {
   const barkA = new THREE.Color(o.bark[0]);
   const barkB = new THREE.Color(o.bark[1]);
 
-  const queue = [{ origin: new THREE.Vector3(), q: new THREE.Quaternion(), length: at(o.length, 0), radius: at(o.radius, 0), level: 0 }];
+  // (trunkLean: the trunk sets off tilted by this many radians; the growth force bends it back up.)
+  const q0 = new THREE.Quaternion().setFromAxisAngle(X, o.trunkLean ?? 0);
+  const queue = [{ origin: new THREE.Vector3(), q: q0, length: at(o.length, 0), radius: at(o.radius, 0), level: 0 }];
 
   const v = new THREE.Vector3();
   const n = new THREE.Vector3();
@@ -99,12 +101,19 @@ export function growTree(o, r) {
     q.clone().multiply(new THREE.Quaternion().setFromAxisAngle(Y, turn)).multiply(new THREE.Quaternion().setFromAxisAngle(X, THREE.MathUtils.degToRad(angleDeg)));
 
   function addLeaf(origin, q, size) {
-    // A card standing out from the twig along its local +Y, rolled at random.
-    const roll = new THREE.Quaternion().setFromAxisAngle(Y, rand(0, Math.PI));
-    const qq = q.clone().multiply(roll);
     const w = size * 0.5;
     const corners = [[-w, 0], [w, 0], [w, size], [-w, size]];
-    const pts = corners.map(([x, y]) => new THREE.Vector3(x, y, 0).applyQuaternion(qq).add(origin));
+    let pts;
+    if (o.leaves.flat) {
+      // A flat pad, lying level (tipped a little), centred on the twig: layered, cloud-like foliage.
+      const qq = new THREE.Quaternion().setFromEuler(e.set(-Math.PI / 2 + rand(-0.15, 0.15), rand(0, Math.PI * 2), rand(-0.15, 0.15), 'YXZ'));
+      pts = corners.map(([x, y]) => new THREE.Vector3(x, y - size * 0.5, 0).applyQuaternion(qq).add(origin));
+    } else {
+      // A card standing out from the twig along its local +Y, rolled at random.
+      const roll = new THREE.Quaternion().setFromAxisAngle(Y, rand(0, Math.PI));
+      const qq = q.clone().multiply(roll);
+      pts = corners.map(([x, y]) => new THREE.Vector3(x, y, 0).applyQuaternion(qq).add(origin));
+    }
     const tint = c.set(o.leafColor).offsetHSL(rand(-0.03, 0.03), rand(-0.05, 0.05), rand(-0.07, 0.07)).clone();
     for (const k of [0, 1, 2, 0, 2, 3]) {
       leaves.pos.push(pts[k].x, pts[k].y, pts[k].z);
@@ -168,7 +177,7 @@ export function growTree(o, r) {
   for (let i = 0; i < cnt; i++) {
     v.fromArray(leaves.pos, i * 3).sub(centre).divide(spread);
     const outer = Math.min(1, v.length());
-    n.copy(v).normalize().lerp(Y, 0.25).normalize();
+    n.copy(v).normalize().lerp(Y, o.leaves.flat ? 0.7 : 0.25).normalize();
     nor.push(n.x, n.y, n.z);
     // Darker in the heart and underside of the crown.
     const k = 0.55 + 0.35 * outer + 0.15 * n.y;
@@ -351,6 +360,49 @@ export const TREE_PRESETS = {
     leaves: { count: 10, size: 1.8, angle: 45, start: 0.1 },
     texture: 'small',
   },
+  // Stone pine (about 13 m): a tall trunk in rust-orange bark, leaning and twisting, long limbs
+  // only up top reaching outward, and the needles in flat, layered dark blue-green pads.
+  stonePine: {
+    levels: 3,
+    length: [9.5, 7.5, 3.2, 1.4],
+    radius: [0.7, 0.45, 0.5, 0.55],
+    taper: 0.72,
+    sections: [10, 6, 4, 2],
+    segments: [10, 6, 4, 3],
+    angle: [0, 66, 50, 40],
+    children: [7, 4, 3],
+    start: [0, 0.55, 0.3, 0.3],
+    falloff: [0, 0.2, 0.15, 0.1],
+    twist: [0.06, 0.06, 0, 0],
+    gnarliness: [0.06, 0.1, 0.1, 0.1],
+    force: { direction: UP, strength: 0.0025 },
+    trunkLean: 0.38,
+    bark: ['#b8622e', '#7a3a1c'],
+    leafColor: '#4d7d68',
+    leaves: { count: 5, size: 3.2, angle: 30, start: 0.2, flat: true },
+    texture: 'pad',
+  },
+  // Ancient tree (about 22 m, its crown some 30 m across): a huge squat, gnarled trunk, long
+  // twisting limbs reaching out low and wide, and a broad dome of golden-olive leaves.
+  ancient: {
+    levels: 3,
+    length: [8, 12, 4.2, 1.8],
+    radius: [2.1, 0.42, 0.5, 0.55],
+    taper: 0.62,
+    sections: [10, 8, 4, 2],
+    segments: [14, 7, 4, 3],
+    angle: [0, 62, 48, 45],
+    children: [8, 6, 4],
+    start: [0, 0.55, 0.25, 0.2],
+    falloff: [0, 0.2, 0.15, 0.1],
+    twist: [0.09, 0.06, 0, 0],
+    gnarliness: [0.05, 0.12, 0.12, 0.1],
+    force: { direction: UP, strength: 0.004 },
+    bark: ['#6e5a48', '#3e3127'],
+    leafColor: '#9a9a3c',
+    leaves: { count: 12, size: 2.9, angle: 40, start: 0.05 },
+    texture: 'broad',
+  },
   // Twiggy dry bush: many thin grey stems, a few small grey-green leaves (about 1.5 m tall).
   twig: {
     levels: 3,
@@ -379,7 +431,7 @@ function paintLeaves(kind) {
   const cv = document.createElement('canvas');
   cv.width = cv.height = S;
   const g = cv.getContext('2d');
-  let seed = { needle: 7, broad: 3, small: 5, flower: 9 }[kind] ?? 1;
+  let seed = { needle: 7, broad: 3, small: 5, flower: 9, pad: 11 }[kind] ?? 1;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   g.lineCap = 'round';
 
@@ -399,7 +451,22 @@ function paintLeaves(kind) {
     g.restore();
   };
 
-  if (kind === 'needle') {
+  if (kind === 'pad') {
+    // A flat pad of needles seen from above: tufts radiating from many points, dense in the middle,
+    // ragged at the edge.
+    for (let i = 0; i < 70; i++) {
+      const a = rnd() * Math.PI * 2, d = Math.pow(rnd(), 0.8) * S * 0.36;
+      const x = S / 2 + Math.cos(a) * d, y = S / 2 + Math.sin(a) * d;
+      const reach = S * (0.05 + 0.07 * rnd()) * (1.1 - d / (S * 0.5));
+      for (let k = 0; k < 14; k++) {
+        const b = rnd() * Math.PI * 2, len = reach * (0.5 + 0.6 * rnd());
+        const l = 120 + rnd() * 135;
+        g.strokeStyle = `rgb(${l | 0},${l | 0},${l | 0})`;
+        g.lineWidth = 1.4 + rnd() * 1.4;
+        g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(b) * len, y + Math.sin(b) * len); g.stroke();
+      }
+    }
+  } else if (kind === 'needle') {
     // A twig with tufts of needles fanning out.
     g.strokeStyle = '#6b5a48';
     g.lineWidth = 4;
