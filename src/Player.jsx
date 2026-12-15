@@ -44,6 +44,7 @@ const V = () => new THREE.Vector3();
 const MOON_FRAME_RADIUS = MOON_REACH + 60; // from the moon's center (covers its landing zone)
 const hitGF = newGroundFrame(); // ground under the player, per body
 const camGF = newGroundFrame(); // ground under the camera
+const capPos = new THREE.Vector3(), capOff = new THREE.Vector3(), capUp = new THREE.Vector3(), capFree = new THREE.Vector3();
 const moonPrev = new THREE.Vector3();
 const moonPrevQ = new THREE.Quaternion();
 const moonSpin = new THREE.Quaternion();
@@ -1126,13 +1127,32 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // Under the clouds, the camera stays under them too. It trails higher the higher the bird flies,
     // so with the bird at 30 m it sat up in the cloud base (45 m) and looked down through it: cloud
     // drawn over the trees right by the bird. (Once the bird climbs into the clouds, so may it.)
+    // Lowered, it moves further back so it stays as far from the bird; and the limit fades out
+    // gradually as the bird nears the base (switched off at once, the camera leapt up and away).
     {
       const camCap = PLANET.radius + RAIN_BASE - 1.5;
       const birdR = rel.copy(s.pos).sub(PLANET.center).length();
-      rel.copy(desired).sub(PLANET.center);
-      // (Bird below the base: the camera no higher than just under it, and never below the bird.)
+      const free = THREE.MathUtils.smoothstep(birdR, camCap - 8, camCap + 4);
+      // (The camera no higher than just under the base, and never below the bird.)
       const cap = Math.max(camCap, birdR + 0.5);
-      if (birdR < camCap + 1 && rel.length() > cap) desired.copy(PLANET.center).add(rel.setLength(cap));
+      rel.copy(desired).sub(PLANET.center);
+      if (free < 1 && rel.length() > cap) {
+        const dist0 = desired.distanceTo(target);
+        capPos.copy(PLANET.center).add(rel.setLength(cap));
+        for (let k = 0; k < 2; k++) {
+          capOff.copy(capPos).sub(target);
+          capUp.copy(capPos).sub(PLANET.center).normalize();
+          const v = capOff.dot(capUp);
+          capOff.addScaledVector(capUp, -v); // the level part, away from the bird
+          const h = capOff.length();
+          if (h < 0.01) break;
+          capPos.addScaledVector(capOff, Math.sqrt(Math.max(0, dist0 * dist0 - v * v)) / h - 1);
+          rel.copy(capPos).sub(PLANET.center);
+          if (rel.length() > cap) capPos.copy(PLANET.center).add(rel.setLength(cap));
+        }
+        capFree.copy(desired);
+        desired.copy(capPos).lerp(capFree, free);
+      }
     }
     // If a hill is between the character and the camera, pull the camera in in front of it.
     if (near.alt < 60) {
