@@ -49,9 +49,6 @@ const sm = (a, b, x) => THREE.MathUtils.smoothstep(x, a, b);
 const colorNoise = (d, f) =>
   0.5 + 0.25 * Math.sin(d.x * f + 1.3) * Math.cos(d.y * f * 1.1 + 0.7) + 0.25 * Math.sin(d.z * f * 0.9 + d.x * f * 0.5);
 
-/** Bare rock and sparse ground at the last point coloured (for the terrain's close-up detail). */
-const GROUND = { rock: 0, bare: 0 };
-
 /** Planet ground colour from height, slope (0 flat … 1 cliff) and position. */
 function planetColor(out, h, slope, d) {
   const n = colorNoise(d, 23);
@@ -78,13 +75,7 @@ function planetColor(out, h, slope, d) {
   const cliff = shoreType(d).cliff * sm(-2.5, -0.5, h) * Math.max(sm(0.1, 0.3, slope), 1 - sm(0.8, 2.0, h)); // on the steep faces, grass on ledges and tops
   out.lerp(C.rock.clone().lerp(C.rockDark, 0.3 + 0.5 * n2 + 0.2 * Math.sin(h * 5.3 + n * 4)), cliff);
   // High ground: weathered rock and scree showing through thin grass.
-  const high = sm(8, 10.5, h + n * 1.5) * 0.75;
-  out.lerp(C.rock.clone().lerp(C.grassDry, 0.35 + 0.3 * n), high);
-  // For the close-up detail: bare rock on the steep faces, cliffs and high ground; sparse ground
-  // wherever the land isn't densely planted (not under water, nor on the beaches).
-  const land = sm(SEA + 0.4, SEA + 1.2, h) * (1 - shoreSand);
-  GROUND.rock = Math.max(rock, cliff, high * 0.8);
-  GROUND.bare = (1 - 0.85 * z.green) * land * (1 - GROUND.rock);
+  out.lerp(C.rock.clone().lerp(C.grassDry, 0.35 + 0.3 * n), sm(8, 10.5, h + n * 1.5) * 0.75);
   return out;
 }
 
@@ -97,21 +88,12 @@ const MOON_MATERIAL = makeTerrainMaterial({ fog: false });
 function makeTerrainMaterial(extra = {}) {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, ...extra });
   mat.onBeforeCompile = (shader) => {
-    shader.vertexShader = 'attribute vec2 aGround;\nvarying vec2 vGround;\nvarying vec3 vTerrainPos;\nvarying vec3 vObjN;\nvarying vec3 vNX;\nvarying vec3 vNY;\nvarying vec3 vNZ;\n' + shader.vertexShader.replace(
+    shader.vertexShader = 'varying vec3 vTerrainPos;\n' + shader.vertexShader.replace(
       '#include <begin_vertex>',
-      '#include <begin_vertex>\n  vTerrainPos = position;\n  vGround = aGround;\n  vObjN = objectNormal;\n  vNX = normalMatrix[0]; vNY = normalMatrix[1]; vNZ = normalMatrix[2];',
+      '#include <begin_vertex>\n  vTerrainPos = position;',
     );
     shader.fragmentShader = /* glsl */ `varying vec3 vTerrainPos;
-varying vec2 vGround; // x: bare rock, y: sparse ground (see the colour functions)
-varying vec3 vObjN;
-varying vec3 vNX;
-varying vec3 vNY;
-varying vec3 vNZ;
 float tHash( vec3 p ) { return fract( sin( dot( p, vec3( 127.1, 311.7, 74.7 ) ) ) * 43758.5453 ); }
-vec3 tHash3( vec3 p ) {
-  p = vec3( dot( p, vec3( 127.1, 311.7, 74.7 ) ), dot( p, vec3( 269.5, 183.3, 246.1 ) ), dot( p, vec3( 113.5, 271.9, 124.6 ) ) );
-  return fract( sin( p ) * 43758.5453 );
-}
 float tNoise( vec3 p ) {
   vec3 i = floor( p ), f = fract( p );
   f = f * f * ( 3.0 - 2.0 * f );
@@ -119,98 +101,17 @@ float tNoise( vec3 p ) {
               mix( mix( tHash( i + vec3( 0, 0, 1 ) ), tHash( i + vec3( 1, 0, 1 ) ), f.x ), mix( tHash( i + vec3( 0, 1, 1 ) ), tHash( i + vec3( 1, 1, 1 ) ), f.x ), f.y ), f.z );
 }
 float tFbm( vec3 p ) { return 0.5 * tNoise( p ) + 0.25 * tNoise( p * 2.03 ) + 0.125 * tNoise( p * 4.07 ) + 0.0625 * tNoise( p * 8.13 ); }
-// Cells (Worley): x the distance to the nearest cell point, y to the second nearest (y - x is
-// small along the borders: the cracks), z the nearest cell's id (0..1). rel: from that point.
-vec3 tCells( vec3 p, out vec3 rel ) {
-  vec3 i = floor( p ), f = fract( p );
-  float d1 = 9.0, d2 = 9.0, id = 0.0;
-  rel = vec3( 0.0 );
-  for ( int z = -1; z <= 1; z++ ) for ( int y = -1; y <= 1; y++ ) for ( int x = -1; x <= 1; x++ ) {
-    vec3 g = vec3( float( x ), float( y ), float( z ) );
-    vec3 r = g + tHash3( i + g ) - f;
-    float d = dot( r, r );
-    if ( d < d1 ) { d2 = d1; d1 = d; id = tHash( i + g + 0.37 ); rel = -r; }
-    else if ( d < d2 ) d2 = d;
-  }
-  return vec3( sqrt( d1 ), sqrt( d2 ), id );
-}
-` + shader.fragmentShader
-      .replace('void main() {', 'void main() {\n  float tDetail = 0.0, tGroundH = 0.0, tFacetAmt = 0.0;\n  vec3 tFacet = vec3( 0.0 );')
-      .replace('#include <color_fragment>', `#include <color_fragment>
+` + shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
       {
         float broad = tFbm( vTerrainPos * 0.18 );
         float fine = tFbm( vTerrainPos * 1.7 );
         float grain = tNoise( vTerrainPos * 9.0 );
         diffuseColor.rgb *= 0.72 + 0.42 * broad + 0.18 * ( fine - 0.5 ) + 0.08 * ( grain - 0.5 );
         diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 1.06, 1.0, 0.88 ), smoothstep( 0.55, 0.8, broad ) ); // sun-bleached patches
-      }
-      // Close-up ground detail, fading out with distance (far off it would only shimmer).
-      // Bare rock breaks into slabs: each tilted its own way (so the sun lights some faces and
-      // shades others), dark cracks between them and finer fractures within, pale and lichened
-      // stone. Sparse ground is a patchwork of moss, dry grass and bare soil with small stones
-      // scattered over it, and rock showing through in places.
-      tDetail = ( 1.0 - smoothstep( 60.0, 150.0, length( vViewPosition ) ) ) * step( 0.01, vGround.x + vGround.y );
-      if ( tDetail > 0.0 ) {
-        vec3 p = vTerrainPos;
-        float outcrop = smoothstep( 0.58, 0.7, tFbm( p * 0.22 + 2.0 ) ) * vGround.y;
-        float rockAmt = max( vGround.x, outcrop );
-        vec3 rel3;
-        // Rock: chiselled facets. Big irregular cells (their space warped by noise), each a flat
-        // face tipped its own way: the sun lights some and leaves others in shadow, crisp at their
-        // edges like split stone. Grass grows on the faces that look up; dark joints here and there.
-        vec3 warp = vec3( tNoise( p * 0.25 ), tNoise( p * 0.25 + 7.1 ), tNoise( p * 0.25 + 13.7 ) ) - 0.5;
-        vec3 q = p + warp * 2.0;
-        vec3 relF;
-        vec3 fc = tCells( q / 2.1, relF );
-        vec3 tilt = ( tHash3( vec3( fc.z * 57.3, fc.z * 13.1, 7.0 ) ) - 0.5 ) * 1.05;
-        vec3 facetN = normalize( normalize( vObjN ) + tilt );
-        float upness = dot( facetN, normalize( p ) );
-        float edgeF = fc.y - fc.x;
-        float joint = ( 1.0 - smoothstep( 0.01, 0.045, edgeF ) ) * smoothstep( 0.5, 0.68, tNoise( p * 0.4 + 3.3 ) );
-        float lichen = smoothstep( 0.55, 0.75, tFbm( p * 0.9 + 5.0 ) );
-        vec3 stoneCol = mix( diffuseColor.rgb, mix( vec3( 0.52, 0.5, 0.46 ), vec3( 0.8, 0.77, 0.7 ), fc.z ), 0.55 );
-        stoneCol *= 0.88 + 0.24 * tNoise( p * 2.2 );
-        stoneCol = mix( stoneCol, vec3( 0.58, 0.56, 0.32 ), lichen * 0.35 );
-        stoneCol = mix( stoneCol, vec3( 0.15, 0.17, 0.11 ), joint * 0.75 );
-        float fr = 1.0 - smoothstep( 0.78, 0.92, upness ); // (for the grass cover below: low on up-facing faces)
-        float rockH = 0.0;
-        tFacet = mat3( vNX, vNY, vNZ ) * tilt;
-        // Sparse ground.
-        float m = tFbm( p * 0.6 + 11.0 );
-        vec3 g = mix( diffuseColor.rgb, vec3( 0.27, 0.4, 0.16 ), smoothstep( 0.5, 0.7, m ) * 0.55 ); // moss
-        g = mix( g, vec3( 0.66, 0.57, 0.33 ), smoothstep( 0.42, 0.25, m ) * 0.5 ); // dry grass
-        g = mix( g, vec3( 0.44, 0.37, 0.27 ), smoothstep( 0.6, 0.78, tFbm( p * 1.3 - 4.0 ) ) * 0.55 ); // bare soil
-        g *= 0.82 + 0.36 * tNoise( p * 7.0 ); // tufts
-        // Stones: a few cells hold one, of its own size, rounded.
-        vec3 st = tCells( p / 0.9 + 17.0, rel3 );
-        float sr = 0.12 + 0.16 * fract( st.z * 7.3 );
-        float stone = step( 0.82, st.z ) * ( 1.0 - smoothstep( sr * 0.6, sr, st.x ) );
-        g = mix( g, vec3( 0.6, 0.58, 0.53 ) * ( 0.7 + 0.45 * fract( st.z * 3.1 ) ), stone );
-        float groundH = step( 0.82, st.z ) * sr * 0.6 * ( 1.0 - smoothstep( 0.0, sr, st.x ) ) * ( 1.0 - smoothstep( sr * 0.6, sr, st.x ) );
-        // Where the rock isn't sheer, grass and moss cover the lower blocks: the high ones poke out.
-        float covered = ( 1.0 - fr ) * ( 1.0 - smoothstep( 0.6, 0.95, vGround.x ) ); // up-facing faces, where the rock isn't sheer
-        rockAmt *= 1.0 - covered;
-        vec3 detailed = mix( mix( diffuseColor.rgb, g, max( vGround.y, covered * vGround.x ) ), stoneCol, rockAmt );
-        diffuseColor.rgb = mix( diffuseColor.rgb, detailed, tDetail );
-        tGroundH = groundH * vGround.y * ( 1.0 - rockAmt );
-        tFacetAmt = rockAmt * tDetail;
-      }`)
-      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-      // Rock facets: the normal tipped by the facet's own tilt.
-      if ( tFacetAmt > 0.0 ) normal = normalize( normal + tFacet * tFacetAmt );
-      {
-        // Bump from the detail's height (three.js's perturbNormalArb, written out). Derivatives
-        // outside any branch; a degenerate result keeps the plain normal (a NaN would black the
-        // screen through the bloom).
-        vec3 dpdx = dFdx( -vViewPosition ), dpdy = dFdy( -vViewPosition );
-        float hx = dFdx( tGroundH ), hy = dFdy( tGroundH );
-        vec3 r1 = cross( dpdy, normal ), r2 = cross( normal, dpdx );
-        float det = dot( dpdx, r1 );
-        vec3 grad = sign( det ) * ( hx * r1 + hy * r2 );
-        vec3 bumped = abs( det ) * normal - grad * tDetail * 0.7;
-        float bl = length( bumped );
-        if ( bl > 1e-9 && tDetail > 0.0 ) normal = bumped / bl;
-      }`);
+      }`,
+    );
   };
   return mat;
 }
@@ -246,20 +147,15 @@ function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = fa
     geo.computeVertexNormals();
     const normals = geo.attributes.normal;
     const colors = new Float32Array(pos.count * 3);
-    const ground = new Float32Array(pos.count * 2);
     const n = new THREE.Vector3();
     const col = new THREE.Color();
     for (let i = 0; i < pos.count; i++) {
       v.fromBufferAttribute(pos, i).normalize();
       n.fromBufferAttribute(normals, i);
       const slope = 1 - Math.max(0, n.dot(v));
-      GROUND.rock = GROUND.bare = 0;
       colorFn(col, heights[i], slope, v).toArray(colors, i * 3);
-      ground[i * 2] = GROUND.rock;
-      ground[i * 2 + 1] = GROUND.bare;
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    geo.setAttribute('aGround', new THREE.BufferAttribute(ground, 2));
     geo.computeBoundingSphere();
     if (body === PLANET && !flat) {
       // Craters (Craters.jsx) push this mesh down locally: keep the untouched radii to restore from.
