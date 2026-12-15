@@ -274,45 +274,55 @@ function generateCanopyTrees() {
 }
 
 /*
- * Big rocks: a few huge boulders, about 10 m across and as tall, faceted like a broken fragment and
- * half buried, scattered over the arid ground where there are fewest trees. Planet only.
+ * Big rocks: a few huge boulders, about 20 m across and nearly as tall, faceted like a broken
+ * fragment and half buried, on the barest ground: the spots farthest from any tree. Planet only.
  */
-function placeBigRocks() {
+const TREE_SPECIES = new Set(['broadleaf', 'tall', 'savanna', 'giant', 'palm', 'dead']);
+function placeBigRocks(plants) {
   const r = rng(7373);
   const R = PLANET.radius;
-  const rocks = [];
-  for (let i = 0; i < 40000 && rocks.length < 9; i++) {
+  const trees = plants.filter((it) => TREE_SPECIES.has(it.species)).map((it) => it.dir);
+  const spots = [];
+  for (let i = 0; i < 6000; i++) {
     const d = randomUnit(r);
     const h = PLANET.height(d);
-    if (h < SEA + 1.5 || h >= ZONE_TOP) continue;
-    if (zones(d).arid < 0.85 || forestNoise(d) > 0.22) continue; // the barest ground
+    if (h < SEA + 1.5 || slopeAt(PLANET, d) > 0.4) continue;
+    let near = -1;
+    for (const t of trees) near = Math.max(near, t.dot(d));
+    const clear = Math.acos(Math.min(1, near)) * R; // metres to the nearest tree
+    if (clear > 22) spots.push({ d, h, clear });
+  }
+  spots.sort((a, b) => b.clear - a.clear);
+  const rocks = [];
+  for (const { d, h } of spots) {
+    if (rocks.length >= 7) break;
+    if (rocks.some((o) => o.dir.angleTo(d) < 45 / R)) continue;
+    const s = 15.5 + r() * 2.5; // the cut stone is ~1.2 across and rises ~0.8 above its centre: ~19–22 m wide
+    const sy = s * (1.1 + r() * 0.2); // ~15–18 m showing
     const slope = slopeAt(PLANET, d);
-    if (slope > 0.4) continue;
-    if (rocks.some((o) => o.dir.angleTo(d) < 28 / R)) continue;
-    const s = 6.5 + r() * 1.5; // reach of the stone from its centre: about 10 m across, 8–10 m showing
-    const sy = s * (0.9 + r() * 0.2);
     rocks.push({
       species: 'bigRock',
       variant: Math.floor(r() * SPECIES.bigRock.variants),
       body: PLANET, dir: d,
       base: d.clone().multiplyScalar(R + h),
       scale: new THREE.Vector3(s * (0.9 + r() * 0.2), sy, s * (0.9 + r() * 0.2)),
-      sink: s * (0.08 + slope * 0.9), // the centre sits at the ground: half buried
+      sink: s * (0.04 + slope * 0.5), // its centre sits about at the ground: half buried
       twist: r() * Math.PI * 2,
-      lean: 0.25 * (r() * 2 - 1), leanAxis: r() * Math.PI * 2,
-      tint: 0.9 + r() * 0.15, hue: (r() - 0.5) * 0.02,
-      radius: s * 0.62,
-      height: sy * 0.9,
-      footprint: s * 1.15,
+      lean: 0.2 * (r() * 2 - 1), leanAxis: r() * Math.PI * 2,
+      tint: 0.92 + r() * 0.12, hue: (r() - 0.5) * 0.02,
+      radius: s * 0.55,
+      height: sy * 0.8,
+      footprint: s * 0.75,
     });
   }
   return rocks;
 }
 
-const BIG_ROCKS = placeBigRocks();
-export const FLORA = generatePlanet()
+const PLANTS = generatePlanet();
+const BIG_ROCKS = placeBigRocks(PLANTS);
+export const FLORA = PLANTS
   .filter((it) => !BIG_ROCKS.some((b) => it.dir.angleTo(b.dir) * PLANET.radius < b.footprint)) // nothing under them
-  .concat(BIG_ROCKS); // the island moon's plants are its own (see IslandPlants.jsx)
+  .concat(BIG_ROCKS);
 export { forestNoise, slopeAt };
 
 /** Things you bump into: tree trunks and sizeable rocks. */
