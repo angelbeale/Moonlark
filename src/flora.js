@@ -26,6 +26,7 @@ export const SPECIES = {
   twig: { variants: 3, collide: 0 }, // dry, twiggy bushes on the arid ground
   desertBoulder: { variants: 4, collide: 0.8 }, // bare, sand-coloured stones (no moss)
   desertShard: { variants: 4, collide: 0.7 },
+  bigRock: { variants: 4, collide: 0 }, // huge half-buried boulders on the barest arid ground (placed on their own, below)
 };
 
 const Y = new THREE.Vector3(0, 1, 0);
@@ -272,7 +273,46 @@ function generateCanopyTrees() {
   return out;
 }
 
-export const FLORA = generatePlanet(); // the island moon's plants are its own (see IslandPlants.jsx)
+/*
+ * Big rocks: a few huge boulders, about 10 m across and as tall, faceted like a broken fragment and
+ * half buried, scattered over the arid ground where there are fewest trees. Planet only.
+ */
+function placeBigRocks() {
+  const r = rng(7373);
+  const R = PLANET.radius;
+  const rocks = [];
+  for (let i = 0; i < 40000 && rocks.length < 9; i++) {
+    const d = randomUnit(r);
+    const h = PLANET.height(d);
+    if (h < SEA + 1.5 || h >= ZONE_TOP) continue;
+    if (zones(d).arid < 0.85 || forestNoise(d) > 0.22) continue; // the barest ground
+    const slope = slopeAt(PLANET, d);
+    if (slope > 0.4) continue;
+    if (rocks.some((o) => o.dir.angleTo(d) < 28 / R)) continue;
+    const s = 6.5 + r() * 1.5; // reach of the stone from its centre: about 10 m across, 8–10 m showing
+    const sy = s * (0.9 + r() * 0.2);
+    rocks.push({
+      species: 'bigRock',
+      variant: Math.floor(r() * SPECIES.bigRock.variants),
+      body: PLANET, dir: d,
+      base: d.clone().multiplyScalar(R + h),
+      scale: new THREE.Vector3(s * (0.9 + r() * 0.2), sy, s * (0.9 + r() * 0.2)),
+      sink: s * (0.08 + slope * 0.9), // the centre sits at the ground: half buried
+      twist: r() * Math.PI * 2,
+      lean: 0.25 * (r() * 2 - 1), leanAxis: r() * Math.PI * 2,
+      tint: 0.9 + r() * 0.15, hue: (r() - 0.5) * 0.02,
+      radius: s * 0.62,
+      height: sy * 0.9,
+      footprint: s * 1.15,
+    });
+  }
+  return rocks;
+}
+
+const BIG_ROCKS = placeBigRocks();
+export const FLORA = generatePlanet()
+  .filter((it) => !BIG_ROCKS.some((b) => it.dir.angleTo(b.dir) * PLANET.radius < b.footprint)) // nothing under them
+  .concat(BIG_ROCKS); // the island moon's plants are its own (see IslandPlants.jsx)
 export { forestNoise, slopeAt };
 
 /** Things you bump into: tree trunks and sizeable rocks. */

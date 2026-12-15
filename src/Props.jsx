@@ -408,6 +408,7 @@ const BUILDERS = {
   shard: (r) => [rock(r, { angular: true, moss: false, base: col('#7a7672'), detailLevel: 2 })],
   desertBoulder: (r) => [rock(r, { angular: false, moss: false, base: col('#b0a08a'), detailLevel: 2 })],
   desertShard: (r) => [rock(r, { angular: true, moss: false, base: col('#a29482'), detailLevel: 2 })],
+  bigRock: (r) => [facetedRock(r, { axes: V(0.85 + r() * 0.15, 1.2 + r() * 0.3, 0.8 + r() * 0.15), cleaves: 14 + Math.floor(r() * 5), chips: 12, base: col("#a89c8a") })],
   moonRock: (r) => [facetedRock(r, { axes: V(0.8 + r() * 0.4, 0.6 + r() * 0.7, 0.7 + r() * 0.4), cleaves: 12, chips: 16, base: col('#6a6a6f') })],
   giant: (r) => ezTree('giant', r, buttressRoots),
   savanna: (r) => ezTree('savanna', r),
@@ -553,7 +554,7 @@ export default function Flora({ body }) {
         const geometry = mergeGeometries(parts);
         geometry.computeBoundingSphere();
         (parts.leaves ?? []).forEach((l, i) => out.push({ key: `${species}-${v}-leaves${i}`, geometry: l.geometry, items, material: leafMaterial(l.texture) }));
-        out.push({ key: `${species}-${v}`, geometry, items, material: species === 'moonRock' ? STONE : species === 'palm' || species === 'kelp' ? MATERIALS.doubleSided : MATERIALS.default });
+        out.push({ key: `${species}-${v}`, geometry, items, material: species === 'moonRock' || species === 'bigRock' ? STONE : species === 'palm' || species === 'kelp' ? MATERIALS.doubleSided : MATERIALS.default });
       }
     }
     return out;
