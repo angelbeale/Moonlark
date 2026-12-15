@@ -278,6 +278,7 @@ const TOPSOIL = C('#4e3a2a'), SOIL = C('#866547'), CLAY = C('#a88560'), DEEP = C
 export function islandGeometry() {
   const pos = new Float32Array(NT * NP * 3);
   const col = new Float32Array(NT * NP * 3);
+  const ground = new Float32Array(NT * NP * 2); // bare rock, sparse ground (the terrain's close-up detail)
   const c = new THREE.Color();
   for (let i = 0; i < NT; i++) {
     const t = (i / NT) * Math.PI * 2;
@@ -298,6 +299,7 @@ export function islandGeometry() {
         c.lerp(RIM, smooth(0.965, 1, v) * 0.6);
         // The pond: a dark, wet shore, then mud down its sides.
         if (pd < 1.25) c.lerp(WET, smooth(1.25, 1.0, pd) * 0.7).lerp(MUD, smooth(1.0, 0.85, pd));
+        ground[j * 2 + 1] = (1 - 0.9 * T.green(x, z)) * (1 - T.path(x, z)) * smooth(1.0, 1.3, pd);
       } else if (SEC_KIND[k] === 1) {
         const f = (k - TOPN) / SIDE;
         const depth = edgeY - y;
@@ -306,8 +308,10 @@ export function islandGeometry() {
         c.lerp(TOPSOIL, 1 - smooth(0.12, 0.35, depth));
         c.lerp(DEEP, smooth(0.55, 1, f) * 0.6);
         c.multiplyScalar(0.88 + 0.2 * T.n3(x * 2.5, y * 2.5, z * 2.5));
+        ground[j * 2] = 0.55; // the cliff sides: earth breaking into blocks
       } else {
         c.copy(DEEP).multiplyScalar(0.85 + 0.25 * T.n2(x * 1.5, z * 1.5));
+        ground[j * 2] = 0.4;
       }
       col[j * 3] = c.r; col[j * 3 + 1] = c.g; col[j * 3 + 2] = c.b;
     }
@@ -323,6 +327,7 @@ export function islandGeometry() {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.setAttribute('aGround', new THREE.BufferAttribute(ground, 2));
   g.setIndex(index);
   g.computeVertexNormals();
   return g;
