@@ -382,26 +382,27 @@ export const TREE_PRESETS = {
     leaves: { count: 5, size: 3.2, angle: 30, start: 0.2, flat: true },
     texture: 'pad',
   },
-  // Ancient tree (about 22 m, its crown some 30 m across): a huge squat, gnarled trunk, long
-  // twisting limbs reaching out low and wide, and a broad dome of golden-olive leaves.
+  // Ancient tree (about 22 m tall, its crown some 32 m across): a massive trunk that splits low into
+  // heavy limbs spreading wide and only gently rising, each level of branching clearly finer than
+  // the last, down to fine twigs carrying a broad, clumpy dome of small golden-olive leaves.
   ancient: {
-    levels: 3,
-    length: [8, 12, 4.2, 1.8],
-    radius: [2.1, 0.42, 0.5, 0.55],
-    taper: 0.62,
-    sections: [10, 8, 4, 2],
-    segments: [14, 7, 4, 3],
-    angle: [0, 62, 48, 45],
-    children: [8, 6, 4],
-    start: [0, 0.55, 0.25, 0.2],
-    falloff: [0, 0.2, 0.15, 0.1],
-    twist: [0.09, 0.06, 0, 0],
-    gnarliness: [0.05, 0.12, 0.12, 0.1],
-    force: { direction: UP, strength: 0.004 },
+    levels: 4,
+    length: [7, 13, 7, 3, 1.4],
+    radius: [2.2, 0.5, 0.52, 0.55, 0.6],
+    taper: [0.5, 0.62, 0.65, 0.7, 0.7],
+    sections: [8, 7, 5, 3, 2],
+    segments: [16, 9, 6, 4, 3],
+    angle: [0, 70, 50, 40, 40],
+    children: [9, 8, 3, 3],
+    start: [0, 0.5, 0.32, 0.2, 0.2],
+    falloff: [0, 0.45, 0.25, 0.15, 0.1],
+    twist: [0.1, 0.05, 0.03, 0, 0],
+    gnarliness: [0.04, 0.09, 0.12, 0.14, 0.14],
+    force: { direction: UP, strength: 0.0015 },
     bark: ['#6e5a48', '#3e3127'],
-    leafColor: '#9a9a3c',
-    leaves: { count: 12, size: 2.9, angle: 40, start: 0.05 },
-    texture: 'broad',
+    leafColor: '#a3a03e',
+    leaves: { count: 14, size: 1.6, angle: 45, start: 0.05 },
+    texture: 'small',
   },
   // Twiggy dry bush: many thin grey stems, a few small grey-green leaves (about 1.5 m tall).
   twig: {
