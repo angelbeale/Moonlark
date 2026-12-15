@@ -9,6 +9,10 @@ import Grass from './Grass.jsx';
 import IslandPlants from './IslandPlants.jsx';
 import Beam from './Beam.jsx';
 import Clouds from './Clouds.jsx';
+import PuffClouds from './PuffClouds.jsx';
+
+// Puff clouds; ?marchclouds for the marched volume clouds instead (heavier).
+const MARCH_CLOUDS = typeof location !== 'undefined' && new URLSearchParams(location.search).has('marchclouds');
 import { GLOW } from './glow.js';
 import { zones } from './canopy.js';
 import {
@@ -434,7 +438,7 @@ export default function World() {
       <Moon />
       <Beam />
       {Array.from({ length: SATELLITE_SHAPES }, (_, i) => <SatelliteShape key={i} shape={i} />)}
-      <Clouds />
+      {MARCH_CLOUDS ? <Clouds /> : <PuffClouds />}
     </group>
   );
 }
