@@ -1,4 +1,4 @@
-import { RAIN_CENTRE, RAIN_BASE, startInRain } from './weather.js';
+import { RAIN_CENTRE, startInRain } from './weather.js';
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Character, useCharacterRefs, animateCharacter } from './Bird.jsx';
@@ -43,7 +43,6 @@ const V = () => new THREE.Vector3();
 const MOON_FRAME_RADIUS = MOON_REACH + 60; // from the moon's center (covers its landing zone)
 const hitGF = newGroundFrame(); // ground under the player, per body
 const camGF = newGroundFrame(); // ground under the camera
-const capPos = new THREE.Vector3(), capOff = new THREE.Vector3(), capUp = new THREE.Vector3(), capFree = new THREE.Vector3();
 const moonPrev = new THREE.Vector3();
 const moonPrevQ = new THREE.Quaternion();
 const moonSpin = new THREE.Quaternion();
@@ -1060,33 +1059,6 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       .copy(target)
       .addScaledVector(s.fwd, -Math.cos(L.pitch) * dist)
       .addScaledVector(up, Math.sin(L.pitch) * dist);
-    // Under the clouds, the camera stays under them too. It trails higher the higher the bird flies,
-    // so with the bird at 30 m it sat up in the cloud base (45 m) and looked down through it: cloud
-    // drawn over the trees right by the bird. (Once the bird climbs into the clouds, so may it.)
-    // Held under the base, it keeps the angle you're looking from and comes in closer along it, so
-    // looking down on the bird from overhead still works (slid back level instead, to keep its
-    // distance, the view flattened out and the mouse seemed to stop tilting it). The limit fades out
-    // gradually as the bird nears the base (switched off at once, the camera leapt up and away).
-    {
-      const camCap = PLANET.radius + RAIN_BASE - 1.5;
-      const birdR = rel.copy(s.pos).sub(PLANET.center).length();
-      const free = THREE.MathUtils.smoothstep(birdR, camCap - 8, camCap + 4);
-      // (The camera no higher than just under the base, and never below the bird.)
-      const cap = Math.max(camCap, birdR + 0.5);
-      rel.copy(desired).sub(PLANET.center);
-      if (free < 1 && rel.length() > cap) {
-        capOff.copy(desired).sub(target);
-        const dist0 = capOff.length();
-        capOff.divideScalar(dist0);
-        capUp.copy(target).sub(PLANET.center); // where the ray from the target leaves the cap's sphere
-        const tu = capUp.dot(capOff);
-        const disc = tu * tu - capUp.lengthSq() + cap * cap;
-        const reach = disc > 0 ? Math.max(3, Math.min(dist0, -tu + Math.sqrt(disc))) : 3;
-        capPos.copy(target).addScaledVector(capOff, reach);
-        capFree.copy(desired);
-        desired.copy(capPos).lerp(capFree, free);
-      }
-    }
     // If a hill is between the character and the camera, pull the camera in in front of it.
     if (near.alt < 60) {
       const steps = 14;
