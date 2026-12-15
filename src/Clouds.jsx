@@ -60,21 +60,23 @@ function bakeNoise() {
   return tex;
 }
 
-function makeMaterial(uniforms, side) {
+// The clouds are marched at half the screen's width and height (a quarter of the pixels, so
+// about a quarter of the work) into a texture each frame, before the scene is drawn; the two shell
+// meshes in the scene only look them up in it, so nearer things still hide them as before.
+// (?fullclouds marches every pixel, for comparison.)
+const SCALE = typeof location !== 'undefined' && new URLSearchParams(location.search).has('fullclouds') ? 1 : 0.5;
+
+function makeMarchMaterial(uniforms) {
   return new THREE.ShaderMaterial({
     uniforms,
-    side,
-    transparent: true,
+    depthTest: false,
     depthWrite: false,
-    blending: THREE.CustomBlending,
-    blendSrc: THREE.OneFactor,
-    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blending: THREE.NoBlending,
     vertexShader: /* glsl */ `
-      varying vec3 vWorld;
+      varying vec2 vUv;
       void main() {
-        vec4 w = modelMatrix * vec4(position, 1.0);
-        vWorld = w.xyz;
-        gl_Position = projectionMatrix * viewMatrix * w;
+        vUv = uv;
+        gl_Position = vec4(position.xy, 0.0, 1.0);
       }`,
     fragmentShader: /* glsl */ `
       precision highp sampler3D;
@@ -86,8 +88,10 @@ function makeMaterial(uniforms, side) {
       uniform vec3 uMist;
       uniform float uFade; // m: far-off clouds start to melt into the haze here (further the higher you are)
       uniform float uClear; // m from the camera: no cloud this close (the way to the bird stays clear)
-      uniform float uRole; // 0 the usual; inside the cloud layer: 1 the top (views that leave upward), 2 the bottom (views down)
-      varying vec3 vWorld;
+      uniform vec3 uCamPos;
+      uniform mat4 uInvProj;
+      uniform mat4 uCamWorld;
+      varying vec2 vUv;
       const float INNER = ${INNER.toFixed(1)};
       const float OUTER = ${OUTER.toFixed(1)};
       const float HILLS = ${(PLANET.radius + 8).toFixed(1)};
@@ -176,8 +180,9 @@ function makeMaterial(uniforms, side) {
       }
 
       void main() {
-        vec3 ro = cameraPosition;
-        vec3 rd = normalize(vWorld - ro);
+        vec3 ro = uCamPos;
+        vec4 v = uInvProj * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
+        vec3 rd = normalize(mat3(uCamWorld) * (v.xyz / v.w));
         float camR = length(ro);
         vec2 o = sphere(ro, rd, OUTER);
         vec2 i = sphere(ro, rd, INNER);
@@ -185,15 +190,12 @@ function makeMaterial(uniforms, side) {
         float t0, t1;
         if (camR < INNER) { t0 = i.y; t1 = o.y; }
         else { t0 = camR < OUTER ? 0.0 : o.x; t1 = i.x > 0.0 ? i.x : o.y; }
-        // Inside the layer, views down are drawn by the layer's bottom (in front of the ground, so
-        // the ground doesn't hide them); the top draws only views that don't reach the bottom.
-        if (uRole > 0.5 && uRole < 1.5 && i.x > 0.0) discard;
-        if (uRole > 1.5 && i.x <= 0.0) discard; // (its mesh is drawn a little oversized: the exact test splits them)
         if (g.x > 0.0) t1 = min(t1, g.x);
         // The whole way through the layer (an oblique or horizon view runs hundreds of metres in it;
         // stopping short cut the clouds off in a ball round where the view entered them).
         t1 = min(t1, t0 + 700.0);
-        if (t1 <= t0) discard;
+        gl_FragColor = vec4(0.0);
+        if (t1 <= t0) return;
 
         float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
         float cosSun = dot(rd, uSun);
@@ -215,7 +217,7 @@ function makeMaterial(uniforms, side) {
           col *= fade;
           alpha *= fade;
         }
-        if (alpha < 0.003) discard;
+        if (alpha < 0.003) return;
         // In the wandering rain (weather.js): heavy grey rain cloud.
         // (col carries the cloud's own opacity, so the grey does too.)
         col = mix(col, uMist * alpha, uRain * 0.9);
@@ -224,18 +226,72 @@ function makeMaterial(uniforms, side) {
   });
 }
 
+// A shell of the layer in the scene: where the view enters the clouds. It shows the marched clouds
+// where nothing nearer is drawn.
+function makeShellMaterial(uniforms) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uClouds: uniforms.uClouds, uRes: uniforms.uRes, uRole: { value: 0 } },
+    side: THREE.BackSide,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    vertexShader: /* glsl */ `
+      varying vec3 vWorld;
+      void main() {
+        vec4 w = modelMatrix * vec4(position, 1.0);
+        vWorld = w.xyz;
+        gl_Position = projectionMatrix * viewMatrix * w;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uClouds;
+      uniform vec2 uRes;
+      uniform float uRole; // 0 the usual; inside the cloud layer: 1 the top (views that leave upward), 2 the bottom (views down)
+      varying vec3 vWorld;
+      const float INNER = ${INNER.toFixed(1)};
+      void main() {
+        // Inside the layer, views down are drawn by the layer's bottom (in front of the ground, so
+        // the ground doesn't hide them); the top draws only views that don't reach the bottom.
+        // (The bottom's mesh is drawn a little oversized: the exact test splits them.)
+        if (uRole > 0.5) {
+          vec3 rd = normalize(vWorld - cameraPosition);
+          float b = dot(cameraPosition, rd);
+          float h = b * b - (dot(cameraPosition, cameraPosition) - INNER * INNER);
+          bool hitsBottom = h >= 0.0 && -b - sqrt(max(h, 0.0)) > 0.0;
+          if (uRole < 1.5 && hitsBottom) discard;
+          if (uRole > 1.5 && !hitsBottom) discard;
+        }
+        // Four lookups between the half-size texels: a soft blend over their neighbours, so the
+        // march's per-pixel grain (twice as coarse at half size) smooths out.
+        vec2 uv = gl_FragCoord.xy / uRes;
+        vec2 e = 0.5 / (uRes * ${SCALE.toFixed(2)});
+        vec4 c = 0.25 * (texture2D(uClouds, uv + vec2(e.x, e.y)) + texture2D(uClouds, uv + vec2(-e.x, e.y))
+                       + texture2D(uClouds, uv + vec2(e.x, -e.y)) + texture2D(uClouds, uv - e));
+        if (c.a < 0.003) discard;
+        gl_FragColor = c;
+      }`,
+  });
+}
+
 export default function Clouds() {
   const below = useRef();
   const outer = useRef();
-  const { uniforms, belowMat, outerMat } = useMemo(() => {
-    const uniforms = { uNoise: { value: bakeNoise() }, uSun: { value: SUN_DIR }, uTime: { value: 0 }, uCamDay: { value: 1 }, uRain: { value: 0 }, uMist: { value: WEATHER.mist }, uFade: { value: 220 }, uClear: { value: 0 } };
-    return {
-      uniforms,
-      belowMat: makeMaterial({ ...uniforms, uRole: { value: 0 } }, THREE.BackSide),
-      outerMat: makeMaterial({ ...uniforms, uRole: { value: 0 } }, THREE.BackSide),
+  const { uniforms, belowMat, outerMat, target, quad, quadCam } = useMemo(() => {
+    const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+    const uniforms = {
+      uNoise: { value: bakeNoise() }, uSun: { value: SUN_DIR }, uTime: { value: 0 }, uCamDay: { value: 1 }, uRain: { value: 0 },
+      uMist: { value: WEATHER.mist }, uFade: { value: 220 }, uClear: { value: 0 },
+      uCamPos: { value: new THREE.Vector3() }, uInvProj: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() },
+      uClouds: { value: target.texture }, uRes: { value: new THREE.Vector2(1, 1) },
     };
+    const quad = new THREE.Scene();
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), makeMarchMaterial(uniforms));
+    m.frustumCulled = false;
+    quad.add(m);
+    return { uniforms, belowMat: makeShellMaterial(uniforms), outerMat: makeShellMaterial(uniforms), target, quad, quadCam: new THREE.OrthographicCamera() };
   }, []);
-  useFrame(({ camera }, dt) => {
+  useFrame(({ camera, gl }, dt) => {
     uniforms.uTime.value += dt;
     const r = camera.position.length();
     uniforms.uRain.value = WEATHER.rain;
@@ -255,6 +311,18 @@ export default function Clouds() {
     outer.current.visible = r >= INNER;
     outerMat.side = r < OUTER ? THREE.BackSide : THREE.FrontSide;
     outerMat.uniforms.uRole.value = inLayer ? 1 : 0;
+    // March this frame's clouds (the camera has already moved: the bird's tick runs first).
+    gl.getDrawingBufferSize(uniforms.uRes.value);
+    const w = Math.max(1, Math.ceil(uniforms.uRes.value.x * SCALE)), h = Math.max(1, Math.ceil(uniforms.uRes.value.y * SCALE));
+    if (target.width !== w || target.height !== h) target.setSize(w, h);
+    camera.updateMatrixWorld();
+    uniforms.uCamPos.value.setFromMatrixPosition(camera.matrixWorld);
+    uniforms.uInvProj.value.copy(camera.projectionMatrixInverse);
+    uniforms.uCamWorld.value.copy(camera.matrixWorld);
+    const prev = gl.getRenderTarget();
+    gl.setRenderTarget(target);
+    gl.render(quad, quadCam);
+    gl.setRenderTarget(prev);
   });
   return (
     <>
