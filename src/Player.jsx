@@ -970,6 +970,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
 
     // Rock satellites are solid: you bounce off them, or rest on them and ride along.
     const prevSat = s.onSat;
+    const prevStand = s.onSatStand;
     s.onSat = null;
     s.onSatStand = null;
     for (const sat of SATELLITES) {
@@ -979,7 +980,11 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       let touched = false;
       let standingHere = false;
       satelliteContact(sat, s.pos, satHit);
-      if (satHit.dist < FOOT_GAP) {
+      // Standing on it, the feet stay on it (as on the ground) unless you jump: let go for a moment
+      // over a bump, the bird was left behind by the moving rock and counted as in the air, so WASD
+      // flew instead of walking.
+      const stickSat = prevStand === sat && !jumped && satHit.dist < FOOT_GAP + 0.3 && satHit.normal.dot(up) > 0.4;
+      if (satHit.dist < FOOT_GAP || stickSat) {
         s.pos.addScaledVector(satHit.normal, FOOT_GAP - satHit.dist);
         d.copy(satHit.normal);
         touched = true;
@@ -1003,9 +1008,17 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       if (into < 0) s.vel.addScaledVector(d, -into);
       s.onSat = sat;
       if (standingHere) {
-        // Standing on top: grip the rock (no sliding off) unless you're walking or jumping.
+        // Standing on top: grip the rock (no sliding off) unless you're walking or jumping; it carries
+        // you, so standing still is no speed of your own at all (a little left over, away from the
+        // rock, lifted the feet off it again and again).
         s.onSatStand = sat;
-        if (!hasInput && !jumped) s.vel.copy(d).multiplyScalar(Math.max(0, s.vel.dot(d)));
+        if (!jumped) {
+          if (!hasInput) s.vel.set(0, 0, 0);
+          else {
+            const away = s.vel.dot(d);
+            if (away > 0) s.vel.addScaledVector(d, -away);
+          }
+        }
       }
     }
 
