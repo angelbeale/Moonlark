@@ -1,5 +1,5 @@
 // Ground fuzz: where the grass tufts are sparse (bare ground, under the trees and shrubs, the arid
-// stretches), the ground near the camera gets a short fur of grass by shell texturing. The ground's
+// stretches, all the high ground), the ground near the camera gets a short fur of grass by shell texturing. The ground's
 // own triangles are drawn again LAYERS times, each copy lifted a little further along the ground's
 // normal; each copy keeps only the strands' cross-sections there (thinner the higher it is), so
 // stacked they make tapering strands. Cheap where it can be: only ground patches near the camera
@@ -24,7 +24,7 @@ const NO_FUZZ = new URLSearchParams(location.search).has('nofuzz'); // for measu
 
 const sm = THREE.MathUtils.smoothstep;
 
-/** How much fuzz each terrain vertex gets (0–1): where grass is thin, on dry land off the beach. */
+/** How much fuzz each terrain vertex gets (0–1): where grass is thin, on dry land off the beach, at any height (the high ground has no tufts at all), not on steep faces. */
 function fuzzWeights(geo) {
   const pos = geo.attributes.position, nor = geo.attributes.normal;
   const w = new Float32Array(pos.count);
@@ -32,14 +32,14 @@ function fuzzWeights(geo) {
   for (let i = 0; i < pos.count; i++) {
     d.fromBufferAttribute(pos, i);
     const h = d.length() - PLANET.radius;
-    if (h < SEA + 0.7 || h > 9.5) continue;
+    if (h < SEA + 0.7) continue;
     d.normalize();
     n.fromBufferAttribute(nor, i);
     const c = THREE.MathUtils.clamp(n.dot(d), 0.05, 1);
     const slope = Math.sqrt(1 - c * c) / c; // rise over run, as slopeAt
     if (slope > 0.75) continue;
     const thin = 1 - sm(grassChance(d, h, slope), 0.2, 0.55);
-    w[i] = thin * sm(h, SEA + 0.7, SEA + 1.4) * (1 - sm(h, 8.5, 9.5)) * (1 - sm(slope, 0.5, 0.75));
+    w[i] = thin * sm(h, SEA + 0.7, SEA + 1.4) * (1 - sm(slope, 0.5, 0.75));
   }
   return w;
 }
