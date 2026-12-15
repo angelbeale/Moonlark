@@ -3,7 +3,6 @@ import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import Flora from './Props.jsx';
-import { SATELLITES, SATELLITE_SHAPES, SATELLITE_GEOMETRIES } from './satellites.js';
 import Glow from './Glow.jsx';
 import Grass from './Grass.jsx';
 import IslandPlants from './IslandPlants.jsx';
@@ -407,24 +406,6 @@ function Moon() {
   );
 }
 
-// The rock satellites: drawn like the planet's own stones (Props.jsx), whose vertex colours carry
-// the grey, the darker crevices and the moss.
-const SATELLITE_MATERIAL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
-/** Rock satellites: a dozen irregular rock shapes, each instanced, stretched per rock, moved and spun every frame. */
-function SatelliteShape({ shape }) {
-  const ref = useRef();
-  const items = useMemo(() => SATELLITES.filter((s) => s.shape === shape), [shape]);
-  const geometry = SATELLITE_GEOMETRIES[shape];
-  const m = useMemo(() => new THREE.Matrix4(), []);
-  useFrame(() => {
-    const mesh = ref.current;
-    items.forEach((s, i) => mesh.setMatrixAt(i, m.compose(s.pos, s.quat, s.scale)));
-    mesh.instanceMatrix.needsUpdate = true;
-  });
-  if (!items.length) return null;
-  return <instancedMesh ref={ref} args={[geometry, SATELLITE_MATERIAL, items.length]} frustumCulled={false} />;
-}
-
 export default function World() {
   return (
     <group>
@@ -437,7 +418,6 @@ export default function World() {
       <Glow />
       <Moon />
       <Beam />
-      {Array.from({ length: SATELLITE_SHAPES }, (_, i) => <SatelliteShape key={i} shape={i} />)}
       {MARCH_CLOUDS ? <Clouds /> : <PuffClouds />}
     </group>
   );

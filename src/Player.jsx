@@ -3,14 +3,13 @@ import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Character, useCharacterRefs, animateCharacter } from './Bird.jsx';
 import { COLLIDERS, FLORA } from './flora.js';
-import { SATELLITES, SAT_SPEED, updateSatellites, satelliteContact } from './satellites.js';
 import * as THREE from 'three';
 import Feathers, { emitImpact, emitCrash, emitSplash } from './Feathers.jsx';
 import { updateWake } from './wake.js';
 import Craters, { addCrater } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import {
-  VIEW, islandToWorld, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON_AXIS, MOON_PERIOD, WORLD_TIME, moonCenterAt, moonSpinAt, MOON_REACH, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
+  VIEW, islandToWorld, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, WORLD_TIME, moonCenterAt, moonSpinAt, MOON_REACH, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
@@ -49,16 +48,7 @@ const moonPrev = new THREE.Vector3();
 const moonPrevQ = new THREE.Quaternion();
 const moonSpin = new THREE.Quaternion();
 const moonStep = new THREE.Vector3();
-const satPrev = new THREE.Vector3();
-const satPrevQ = new THREE.Quaternion();
-const satSpin = new THREE.Quaternion();
-const satVel = new THREE.Vector3();
-const satHit = { dist: 0, normal: new THREE.Vector3() };
-const bodyPoint = new THREE.Vector3();
-const FOOT_GAP = 0.04; // how far the feet rest above a satellite's surface
-const BODY_RADIUS = 0.35; // keeps the torso out of satellite rock
 const BODY_HEIGHT = 0.95; // feet → middle of the body
-const SAT_ORBIT_RATE = ((Math.PI * 2) / MOON_PERIOD) * SAT_SPEED; // rad/s: satellites orbit faster than the moon
 
 const NO_KEYS = {}; // limp or crashed: no controls
 const HEAD_HEIGHT = 1.8; // feet to head: when this point is below sea level, you're under water
@@ -155,8 +145,6 @@ function spawnState() {
     ground: PLANET, // the body currently stood on, or null when airborne
     spaceHeld: false, // Space was down last step (jumps fire on the press, not while held)
     jumpHold: false, // the Space press that jumped is still held (it doesn't also fire the lift thrusters)
-    onSat: null, // satellite you're touching
-    onSatStand: null, // satellite you're standing on (touching it from above)
     launchBody: null, // body the current jump left from
     escaped: false, // currently above that body's escape velocity
     hudT: 0,
@@ -493,17 +481,6 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     moonCenterAt(WORLD_TIME.t, MOON.center);
     moonPrevQ.copy(MOON.quat);
     moonSpinAt(WORLD_TIME.t, MOON.quat);
-    // Ride along on a satellite you're touching: carried along its orbit and turned with its spin.
-    const sat = s.onSat;
-    if (sat) {
-      satPrev.copy(sat.pos);
-      satPrevQ.copy(sat.quat);
-    }
-    updateSatellites(WORLD_TIME.t);
-    if (sat) {
-      satSpin.copy(sat.quat).multiply(satPrevQ.invert());
-      s.pos.sub(satPrev).applyQuaternion(satSpin).add(sat.pos);
-    }
     moonStep.subVectors(MOON.center, moonPrev);
     const nearMoon = s.ground === MOON || s.pos.distanceTo(MOON.center) < MOON_FRAME_RADIUS;
     // (The island's air carries you along with it: coming near, you don't keep your speed relative
@@ -609,9 +586,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       s.ground = null;
       s.vel.addScaledVector(up, -3);
     }
-    // On a surface (ground or the top of a satellite): walk, run, jump.
+    // On the ground: walk, run, jump.
     // In the air: WASD fire the thrusters along the ground, Space fires the lift thrusters.
-    const standing = !!s.ground || !!s.onSatStand;
+    const standing = !!s.ground;
     // A swipe up (touch) is Space held for a moment: a fresh press each time, counted in game time
     // so a slow frame can't swallow it.
     if (k !== NO_KEYS && TOUCH.beats !== s.beatsSeen) {
@@ -786,7 +763,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     let jumped = false;
     if (jumpPressed && standing) {
       const h = JUMP_RUN_HEIGHT;
-      const from = s.ground || PLANET; // satellites are pulled by the planet
+      const from = s.ground || PLANET;
       // (The island's pull doesn't fade over a jump's height: treat it as coming from far below.)
       const r0 = from === MOON ? 1e6 : rel.copy(s.pos).sub(from.center).length();
       vUp = Math.sqrt((2 * gMag * gMult * h * r0) / (r0 + h));
@@ -968,60 +945,6 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     s.limp = 0;
     if (warnRef.current && warnRef.current.textContent) warnRef.current.textContent = '';
 
-    // Rock satellites are solid: you bounce off them, or rest on them and ride along.
-    const prevSat = s.onSat;
-    const prevStand = s.onSatStand;
-    s.onSat = null;
-    s.onSatStand = null;
-    for (const sat of SATELLITES) {
-      const reach = sat.extent + BODY_HEIGHT + BODY_RADIUS + 0.5;
-      if (s.pos.distanceToSquared(sat.pos) > reach * reach) continue;
-      // Collide against the rock's real shape: feet first, then the body.
-      let touched = false;
-      let standingHere = false;
-      satelliteContact(sat, s.pos, satHit);
-      // Standing on it, the feet stay on it (as on the ground) unless you jump: let go for a moment
-      // over a bump, the bird was left behind by the moving rock and counted as in the air, so WASD
-      // flew instead of walking.
-      const stickSat = prevStand === sat && !jumped && satHit.dist < FOOT_GAP + 0.3 && satHit.normal.dot(up) > 0.4;
-      if (satHit.dist < FOOT_GAP || stickSat) {
-        s.pos.addScaledVector(satHit.normal, FOOT_GAP - satHit.dist);
-        d.copy(satHit.normal);
-        touched = true;
-        standingHere = satHit.normal.dot(up) > 0.4;
-      }
-      satelliteContact(sat, bodyPoint.copy(s.pos).addScaledVector(up, BODY_HEIGHT), satHit);
-      if (satHit.dist < BODY_RADIUS) {
-        s.pos.addScaledVector(satHit.normal, BODY_RADIUS - satHit.dist);
-        if (!touched) d.copy(satHit.normal);
-        touched = true;
-      }
-      if (!touched) continue;
-      // Slamming into a satellite faster than CRASH_SPEED (relative to the moving rock) is fatal.
-      if (sat !== prevSat && !s.broken) {
-        satVel.copy(MOON_AXIS).multiplyScalar(SAT_ORBIT_RATE).cross(sat.pos);
-        const impact = -rel.copy(s.vel).sub(satVel).dot(d);
-        if (impact > CRASH_SPEED) crash(s, refs.root.current, d, rel);
-        else knock(s, impact, d);
-      }
-      const into = s.vel.dot(d);
-      if (into < 0) s.vel.addScaledVector(d, -into);
-      s.onSat = sat;
-      if (standingHere) {
-        // Standing on top: grip the rock (no sliding off) unless you're walking or jumping; it carries
-        // you, so standing still is no speed of your own at all (a little left over, away from the
-        // rock, lifted the feet off it again and again).
-        s.onSatStand = sat;
-        if (!jumped) {
-          if (!hasInput) s.vel.set(0, 0, 0);
-          else {
-            const away = s.vel.dot(d);
-            if (away > 0) s.vel.addScaledVector(d, -away);
-          }
-        }
-      }
-    }
-
     // Bump into tree trunks and boulders (unless you're above them).
     for (const t of COLLIDERS) {
       d.copy(s.pos).sub(t.body.center).sub(t.base);
@@ -1102,7 +1025,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       if (liftOn) f.scale.set(1.2, 0.9 + Math.random() * 0.7, 1.2);
     }
     // Animation: walk, skim, take off, flap, glide, land, swim, dive.
-    const grounded = !!s.ground || !!s.onSatStand;
+    const grounded = !!s.ground;
     const floating = (s.ground === PLANET && !s.under && SEA - PLANET.height(rel.copy(s.pos).sub(PLANET.center).normalize()) > FLOAT_DEPTH)
       || (s.ground === MOON && groundFrame(MOON, s.pos, moonGF).water); // on the island's pond
     updateWake(dt, floating, s.pos, s.ground === MOON); // foam round the bird and behind it as it swims (drawn by the water)
@@ -1216,7 +1139,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       MOUSE.seenLocked = MOUSE.locked; MOUSE.seenAll = MOUSE.all;
       hudRef.current.textContent =
         mouseNote.slice(5) + '  ·  ' +
-        `${s.ground ? `on the ${s.ground.name}` : s.onSatStand ? 'on a satellite' : `near the ${near.body.name}`}  ·  ` +
+        `${s.ground ? `on the ${s.ground.name}` : `near the ${near.body.name}`}  ·  ` +
         `altitude ${Math.max(0, near.alt).toFixed(1)} m  ·  speed ${s.vel.length().toFixed(1)} m/s  ·  ` +
         `gravity ${(gMag * gMult).toFixed(2)} m/s²${gMult > 1.01 ? ` (×${gMult.toFixed(1)})` : ''}${spaceMult > 1.01 ? '  ·  in space' : ''}${s.under ? `  ·  diving (${waterDepth.toFixed(1)} m deep)` : inWater ? (waterDepth > FLOAT_DEPTH ? `  ·  swimming (${waterDepth.toFixed(1)} m deep)` : '  ·  wading') : ''}`;
     }

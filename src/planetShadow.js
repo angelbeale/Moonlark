@@ -1,7 +1,7 @@
 // The planet's shadow. three.js directional lights shine through everything, so without this the
 // sun lights up trees, clouds and rocks on the night side from below. This patch to the built-in
 // lit materials cuts a light's direct contribution for any point behind the planet as seen from
-// that light (a soft-edged cylinder of shadow). The moon and satellites fall into it too.
+// that light (a soft-edged cylinder of shadow). The moon falls into it too.
 // Import once, before anything renders.
 import * as THREE from 'three';
 import { PLANET_RADIUS } from './world.js';
