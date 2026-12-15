@@ -5,6 +5,7 @@ import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import Flora from './Props.jsx';
 import Glow from './Glow.jsx';
 import Grass from './Grass.jsx';
+import GroundFuzz from './GroundFuzz.jsx';
 import IslandPlants from './IslandPlants.jsx';
 import Beam from './Beam.jsx';
 import Clouds from './Clouds.jsx';
@@ -415,6 +416,7 @@ export default function World() {
       <HorizonGlow />
       <Flora body={PLANET} />
       <Grass />
+      <GroundFuzz />
       <Glow />
       <Moon />
       <Beam />

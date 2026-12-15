@@ -54,7 +54,21 @@ function tuftGeometry() {
   return g;
 }
 
-/** Where the grass grows: dry land below the snow, thinner on beaches, slopes and under trees. */
+/**
+ * How likely a tuft is at d (0–1): dry land below the snow, thinner on beaches, slopes and under
+ * trees. (Also read by the ground fuzz, which grows where this is low.)
+ */
+export function grassChance(d, h, slope) {
+  if (h < SEA + 0.25 || h > 8.3 || slope > 0.5) return 0;
+  const z = zones(d);
+  const low = SEA + 0.9 - 0.65 * z.veg; // on vegetated shores grass grows to the water
+  const beach = THREE.MathUtils.smoothstep(h, low, low + 0.7);
+  const forest = THREE.MathUtils.smoothstep(forestNoise(d), 0.5, 0.85);
+  // As on the island: none on the walkways, thinner among the shrubs, sparse on arid sand.
+  return beach * (1 - slope * 1.6) * (1 - 0.55 * forest) * (1 - z.path) * (1 - 0.5 * z.green) * (1 - 0.7 * z.arid);
+}
+
+/** Where the grass grows (see grassChance). */
 function placeTufts() {
   const r = rng(8080);
   const out = [];
@@ -64,13 +78,9 @@ function placeTufts() {
     if (h < SEA + 0.25 || h > 8.3) continue;
     const slope = slopeAt(PLANET, d);
     if (slope > 0.5) continue;
-    const z = zones(d);
-    const low = SEA + 0.9 - 0.65 * z.veg; // on vegetated shores grass grows to the water
-    const beach = THREE.MathUtils.smoothstep(h, low, low + 0.7);
-    const forest = THREE.MathUtils.smoothstep(forestNoise(d), 0.5, 0.85);
-    // As on the island: none on the walkways, thinner among the shrubs, sparse on arid sand.
-    const chance = beach * (1 - slope * 1.6) * (1 - 0.55 * forest) * (1 - z.path) * (1 - 0.5 * z.green) * (1 - 0.7 * z.arid);
+    const chance = grassChance(d, h, slope);
     if (r() > chance) continue;
+    const z = zones(d);
     out.push({ d, h, scale: 0.6 + r() * 0.8, twist: r() * Math.PI * 2, dry: THREE.MathUtils.smoothstep(h, 4, 8) + (r() - 0.5) * 0.3, pick: r(), green: z.green });
   }
   return out;
