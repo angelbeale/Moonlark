@@ -428,7 +428,7 @@ function SatelliteShape({ shape }) {
 export default function World() {
   return (
     <group>
-      <Terrain body={PLANET} detail={150} colorFn={planetColor} />
+      <Terrain body={PLANET} detail={110} colorFn={planetColor} />
       <Water />
       <Atmosphere />
       <HorizonGlow />
