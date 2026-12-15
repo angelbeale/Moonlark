@@ -213,7 +213,32 @@ function shoreShape(h, d) {
   const ledge = step01(0.5 + 0.5 * Math.sin(d.x * 23 - d.y * 17 + 0.7) * Math.sin(d.z * 21 + d.y * 5), 0.35, 0.75);
   return h + c * rise * (slope1 + (tiered - slope1) * ledge);
 }
-const planetHeight = (d) => shoreShape(PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVES, d), d) + (CRATERS.length ? craterHeight(d) : 0);
+/**
+ * Severe ground: above the shore the land breaks into terraces, flat benches with short steep
+ * faces between them (scarps and small cliffs), over most of the planet; a few stretches stay
+ * rolling. The step height and where the faces run both wander, so they don't ring the hills
+ * like contour lines. The heights rise into sharp-crested ridges. Below TERRACE_BASE nothing
+ * changes (the beaches, and the sea's depth, which canopy.js copies into GLSL).
+ */
+const TERRACE_BASE = 1.4; // m above the sea
+const ridge = (a) => { const r = 1 - Math.abs(Math.sin(a)); return r * r; };
+function severe(h, d) {
+  const x = h - TERRACE_BASE;
+  if (x <= 0) return h;
+  const m = Math.sin(d.x * 4.7 + 0.3) * Math.sin(d.y * 5.3 - 1.1) + 0.6 * Math.sin(d.z * 6.1 + d.x * 2.3 + 0.8);
+  const amount = step01(m, -0.7, 0.0); // terraced in most places, rolling in a few
+  const stepH = 4.2 + 1.3 * Math.sin(d.x * 7.9 - d.z * 5.1 + 0.4) * Math.sin(d.y * 6.7 + 1.9);
+  const shift = 1.1 * Math.sin(d.x * 13 + d.y * 9 - 0.6) * Math.sin(d.z * 11 - d.y * 4) + 0.5 * Math.sin(d.x * 29 - d.z * 23 + 1.7);
+  const t = (x + shift) / stepH;
+  const i = Math.floor(t);
+  const terr = (i + step01(t - i, 0.74, 0.88)) * stepH - shift; // a bench, then a steep face up to the next
+  let out = x + (terr - x) * amount * step01(x, 0, 1.2);
+  // Crags: sharp ridges on the high ground.
+  const hi = step01(x, 5, 10);
+  if (hi > 0) out += hi * (2.2 * ridge(d.x * 31 + d.y * 17 - d.z * 9 + 0.6) + 1.4 * ridge(d.z * 47 - d.x * 23 + d.y * 13 + 2.2)) * (0.4 + 0.6 * amount);
+  return TERRACE_BASE + out;
+}
+const planetHeight = (d) => severe(shoreShape(PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVES, d), d), d) + (CRATERS.length ? craterHeight(d) : 0);
 
 export const PLANET = {
   name: 'Planet',
