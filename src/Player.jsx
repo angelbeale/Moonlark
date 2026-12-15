@@ -1063,7 +1063,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // Under the clouds, the camera stays under them too. It trails higher the higher the bird flies,
     // so with the bird at 30 m it sat up in the cloud base (45 m) and looked down through it: cloud
     // drawn over the trees right by the bird. (Once the bird climbs into the clouds, so may it.)
-    // Lowered, it moves further back so it stays as far from the bird; and the limit fades out
+    // Held under the base, it keeps the angle you're looking from and comes in closer along it, so
+    // looking down on the bird from overhead still works (slid back level instead, to keep its
+    // distance, the view flattened out and the mouse seemed to stop tilting it). The limit fades out
     // gradually as the bird nears the base (switched off at once, the camera leapt up and away).
     {
       const camCap = PLANET.radius + RAIN_BASE - 1.5;
@@ -1073,19 +1075,14 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       const cap = Math.max(camCap, birdR + 0.5);
       rel.copy(desired).sub(PLANET.center);
       if (free < 1 && rel.length() > cap) {
-        const dist0 = desired.distanceTo(target);
-        capPos.copy(PLANET.center).add(rel.setLength(cap));
-        for (let k = 0; k < 2; k++) {
-          capOff.copy(capPos).sub(target);
-          capUp.copy(capPos).sub(PLANET.center).normalize();
-          const v = capOff.dot(capUp);
-          capOff.addScaledVector(capUp, -v); // the level part, away from the bird
-          const h = capOff.length();
-          if (h < 0.01) break;
-          capPos.addScaledVector(capOff, Math.sqrt(Math.max(0, dist0 * dist0 - v * v)) / h - 1);
-          rel.copy(capPos).sub(PLANET.center);
-          if (rel.length() > cap) capPos.copy(PLANET.center).add(rel.setLength(cap));
-        }
+        capOff.copy(desired).sub(target);
+        const dist0 = capOff.length();
+        capOff.divideScalar(dist0);
+        capUp.copy(target).sub(PLANET.center); // where the ray from the target leaves the cap's sphere
+        const tu = capUp.dot(capOff);
+        const disc = tu * tu - capUp.lengthSq() + cap * cap;
+        const reach = disc > 0 ? Math.max(3, Math.min(dist0, -tu + Math.sqrt(disc))) : 3;
+        capPos.copy(target).addScaledVector(capOff, reach);
         capFree.copy(desired);
         desired.copy(capPos).lerp(capFree, free);
       }
