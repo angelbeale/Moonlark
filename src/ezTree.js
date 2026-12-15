@@ -382,20 +382,20 @@ export const TREE_PRESETS = {
     leaves: { count: 5, size: 3.2, angle: 30, start: 0.2, flat: true },
     texture: 'pad',
   },
-  // Ancient tree (about 22 m tall, its crown some 32 m across): a massive trunk that splits low into
-  // heavy limbs spreading wide and only gently rising, each level of branching clearly finer than
+  // Ancient tree (about 22 m tall, its crown some 32 m across): one massive trunk that splits into five
+  // heavy limbs spreading wide and only gently rising, each a third the thickness of what it grows from, each level of branching clearly finer than
   // the last, down to fine twigs carrying a broad, clumpy dome of small golden-olive leaves.
   ancient: {
     levels: 4,
-    length: [7, 13, 7, 3, 1.4],
-    radius: [2.2, 0.5, 0.52, 0.55, 0.6],
-    taper: [0.5, 0.62, 0.65, 0.7, 0.7],
+    length: [7.5, 12, 5.5, 2.6, 1.2],
+    radius: [2.0, 0.42, 0.34, 0.36, 0.4],
+    taper: [0.45, 0.82, 0.82, 0.8, 0.8],
     sections: [8, 7, 5, 3, 2],
     segments: [16, 9, 6, 4, 3],
     angle: [0, 70, 50, 40, 40],
-    children: [9, 8, 3, 3],
-    start: [0, 0.5, 0.32, 0.2, 0.2],
-    falloff: [0, 0.45, 0.25, 0.15, 0.1],
+    children: [5, 7, 4, 3],
+    start: [0, 0.72, 0.3, 0.2, 0.2],
+    falloff: [0, 0.3, 0.25, 0.15, 0.1],
     twist: [0.1, 0.05, 0.03, 0, 0],
     gnarliness: [0.04, 0.09, 0.12, 0.14, 0.14],
     force: { direction: UP, strength: 0.0015 },
