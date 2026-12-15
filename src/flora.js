@@ -26,7 +26,6 @@ export const SPECIES = {
   twig: { variants: 3, collide: 0 }, // dry, twiggy bushes on the arid ground
   desertBoulder: { variants: 4, collide: 0.8 }, // bare, sand-coloured stones (no moss)
   desertShard: { variants: 4, collide: 0.7 },
-  crag: { variants: 5, collide: 0 }, // stacked stone columns on sparse ground (each column collides on its own)
 };
 
 const Y = new THREE.Vector3(0, 1, 0);
@@ -49,7 +48,7 @@ function slopeAt(body, d) {
 }
 
 
-const SINK = { spreader: 0.2, broadleaf: 0.15, birch: 0.12, pine: 0.15, palm: 0.1, kelp: 0.1, coral: 0.12, dead: 0.15, bush: 0.15, flowerBush: 0.15, boulder: 0.32, shard: 0.3, moonRock: 0.35, giant: 0.25, savanna: 0.15, twig: 0.1, tall: 0.22, desertBoulder: 0.32, desertShard: 0.3, crag: 0.5 };
+const SINK = { spreader: 0.2, broadleaf: 0.15, birch: 0.12, pine: 0.15, palm: 0.1, kelp: 0.1, coral: 0.12, dead: 0.15, bush: 0.15, flowerBush: 0.15, boulder: 0.32, shard: 0.3, moonRock: 0.35, giant: 0.25, savanna: 0.15, twig: 0.1, tall: 0.22, desertBoulder: 0.32, desertShard: 0.3 };
 const TREE_HEIGHT = { broadleaf: 12, birch: 14, pine: 18, spreader: 15, giant: 28, savanna: 9, twig: 2, tall: 24 };
 const EZ_TREES = new Set(Object.keys(TREE_HEIGHT));
 const ROCKS = new Set(['boulder', 'shard', 'moonRock', 'desertBoulder', 'desertShard']);
@@ -273,100 +272,8 @@ function generateCanopyTrees() {
   return out;
 }
 
-/*
- * Crags: clusters of tall, blocky stone columns, stacked in segments, with broken blocks fallen
- * round the foot. Only on sparse ground (no forest, no planted shore), in small groups.
- * The layout of each variant (metres, y up) is shared by its geometry (Props.jsx) and its colliders.
- */
-export const CRAG_LAYOUTS = Array.from({ length: SPECIES.crag.variants }, (_, v) => {
-  const r = rng(9100 + v * 31);
-  const cols = [];
-  const n = 4 + Math.floor(r() * 5);
-  for (let i = 0; i < n * 8 && cols.length < n; i++) {
-    const a = r() * Math.PI * 2;
-    const rad = cols.length ? 0.7 + r() * 2.1 : 0;
-    const x = Math.cos(a) * rad, z = Math.sin(a) * rad;
-    const w = 0.45 + r() * 0.4, d = 0.45 + r() * 0.4; // half widths
-    if (cols.some((c) => Math.hypot(c.x - x, c.z - z) < (Math.max(c.w, c.d) + Math.max(w, d)) * 0.85)) continue;
-    const h = 1.5 + (2.5 + r() * 5) * (1 - rad / 4.2); // tallest in the middle
-    cols.push({ x, z, w, d, h });
-  }
-  const fallen = [];
-  const m = 3 + Math.floor(r() * 5);
-  for (let i = 0; i < m; i++) {
-    const a = r() * Math.PI * 2;
-    const rad = 2.6 + r() * 1.6;
-    fallen.push({ x: Math.cos(a) * rad, z: Math.sin(a) * rad, s: 0.25 + r() ** 1.5 * 0.6 });
-  }
-  return { cols, fallen, top: Math.max(...cols.map((c) => c.h)) };
-});
-
-const cragGround = (d) => {
-  const h = PLANET.height(d);
-  if (h < SEA + 1.6) return false;
-  if (h < ZONE_TOP + 1 && zones(d).arid < 0.35) return false; // sparse: arid ground, or the bare heights
-  if (canopyMask(d) > 0.05) return false;
-  return slopeAt(PLANET, d) < 0.32;
-};
-
-function placeCrags() {
-  const r = rng(6161);
-  const R = PLANET.radius;
-  const centres = [];
-  for (let i = 0; i < 30000 && centres.length < 14; i++) {
-    const d = randomUnit(r);
-    if (cragGround(d) && !centres.some((c) => c.angleTo(d) < 30 / R)) centres.push(d);
-  }
-  const crags = [];
-  const qa = new THREE.Quaternion(), qt = new THREE.Quaternion(), off = new THREE.Vector3();
-  for (const c of centres) {
-    const [t1, t2] = tangents(c);
-    const want = 1 + Math.floor(r() * 3.5);
-    for (let k = 0, placed = 0; k < 40 && placed < want; k++) {
-      const a = r() * Math.PI * 2, dist = (placed ? 6 + r() * 10 : 0) / R;
-      const d = c.clone().addScaledVector(t1, Math.cos(a) * dist).addScaledVector(t2, Math.sin(a) * dist).normalize();
-      if (!cragGround(d) || crags.some((o) => o.dir.angleTo(d) < (4.2 * (o.scale.x + 1)) / R)) continue;
-      const s = 0.75 + r() * 0.55, sy = s * (0.85 + r() * 0.35);
-      const variant = Math.floor(r() * SPECIES.crag.variants);
-      const lay = CRAG_LAYOUTS[variant];
-      const h = PLANET.height(d);
-      const it = {
-        species: 'crag', variant, body: PLANET, dir: d,
-        base: d.clone().multiplyScalar(R + h),
-        scale: new THREE.Vector3(s, sy, s),
-        sink: s * (0.35 + slopeAt(PLANET, d) * 4),
-        twist: r() * Math.PI * 2,
-        lean: 0.05 * (r() * 2 - 1), leanAxis: r() * Math.PI * 2,
-        tint: 0.88 + r() * 0.2, hue: (r() - 0.5) * 0.02,
-        radius: 0, height: lay.top * sy,
-        footprint: 4.3 * s,
-      };
-      // One collider per column (and per sizeable fallen block), where the instance puts it.
-      qa.setFromUnitVectors(Y, d).multiply(qt.setFromAxisAngle(Y, it.twist));
-      const foot = it.base.clone().addScaledVector(d, -it.sink);
-      const colliders = [
-        ...lay.cols.map((col) => ({ x: col.x, z: col.z, rad: Math.max(col.w, col.d) * 0.95, top: col.h })),
-        ...lay.fallen.filter((f) => f.s > 0.45).map((f) => ({ x: f.x, z: f.z, rad: f.s, top: f.s * 1.2 })),
-      ].map((p) => ({
-        body: PLANET,
-        base: off.set(p.x * s, 0, p.z * s).applyQuaternion(qa).add(foot).clone(),
-        radius: p.rad * s,
-        height: p.top * sy,
-      }));
-      it.colliders = colliders;
-      crags.push(it);
-      placed++;
-    }
-  }
-  return crags;
-}
-
-const CRAGS = placeCrags();
-export const FLORA = generatePlanet()
-  // nothing grows inside a crag's footprint
-  .filter((it) => !CRAGS.some((c) => it.dir.angleTo(c.dir) * PLANET.radius < c.footprint))
-  .concat(CRAGS); // the island moon's plants are its own (see IslandPlants.jsx)
+export const FLORA = generatePlanet(); // the island moon's plants are its own (see IslandPlants.jsx)
 export { forestNoise, slopeAt };
 
 /** Things you bump into: tree trunks and sizeable rocks. */
-export const COLLIDERS = FLORA.filter((it) => it.radius > 0.15).concat(CRAGS.flatMap((c) => c.colliders));
+export const COLLIDERS = FLORA.filter((it) => it.radius > 0.15);

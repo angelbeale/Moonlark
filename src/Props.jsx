@@ -6,7 +6,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { mergeVertices, mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { rng } from './world.js';
-import { FLORA, SPECIES, CRAG_LAYOUTS } from './flora.js';
+import { FLORA, SPECIES } from './flora.js';
 import { LEAF_LIFT } from './glow.js';
 import { growTree, varyPreset, TREE_PRESETS, leafTexture } from './ezTree.js';
 import { facetedRock, stoneMaterial } from './stone.js';
@@ -393,100 +393,7 @@ function coral(r) {
   return parts;
 }
 
-/**
- * A crag: stone columns stacked from blocky prism segments (5–7 sided, flat chamfered tops, each a
- * touch narrower, shifted and turned from the one below), broken blocks fallen round the foot.
- * Cool blue-grey stone, lighter on top, darker low down and underneath, moss on some of the tops.
- */
-function prismBlock(r, w, d, h, tilt) {
-  const n = 5 + Math.floor(r() * 3);
-  const a0 = r() * Math.PI * 2;
-  const ring = [];
-  for (let i = 0; i < n; i++) {
-    const a = a0 + ((i + (r() - 0.5) * 0.5) / n) * Math.PI * 2;
-    const k = 0.85 + r() * 0.2;
-    ring.push([Math.cos(a) * w * k, Math.sin(a) * d * k]);
-  }
-  const tx = (r() - 0.5) * tilt, tz = (r() - 0.5) * tilt; // the top is cut at a slight slant
-  const bev = Math.min(0.18, h * 0.12) * (0.6 + r() * 0.6);
-  const inset = 0.8 + r() * 0.1;
-  const top = (x, z) => h + tx * x + tz * z;
-  const P = [];
-  const tri = (p, q, t) => P.push(...p, ...q, ...t);
-  for (let i = 0; i < n; i++) {
-    const [x0, z0] = ring[i], [x1, z1] = ring[(i + 1) % n];
-    const b0 = [x0, 0, z0], b1 = [x1, 0, z1];
-    const m0 = [x0, top(x0, z0) - bev, z0], m1 = [x1, top(x1, z1) - bev, z1];
-    const c0 = [x0 * inset, top(x0, z0), z0 * inset], c1 = [x1 * inset, top(x1, z1), z1 * inset];
-    tri(b0, m1, b1); tri(b0, m0, m1); // side
-    tri(m0, c1, m1); tri(m0, c0, c1); // chamfer
-    tri([0, top(0, 0), 0], c1, c0); // top
-    tri([0, 0, 0], b0, b1); // bottom
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
-  g.computeVertexNormals(); // non-indexed: flat facets
-  return g;
-}
-
-function crag(r, v) {
-  const { cols, fallen } = CRAG_LAYOUTS[v];
-  const parts = [];
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
-  const place = (g, x, y, z, yaw, tilt) => {
-    e.set((r() - 0.5) * tilt, yaw, (r() - 0.5) * tilt);
-    g.applyMatrix4(m.compose(V(x, y, z), q.setFromEuler(e), V(1, 1, 1)));
-    parts.push(g);
-  };
-  for (const c of cols) {
-    const segs = Math.max(1, Math.round(c.h / (1.3 + r() * 1.3)));
-    let y = -0.8; // the first block starts below ground
-    const segH = (c.h + 0.8) / segs;
-    let x = c.x, z = c.z, yaw = r() * Math.PI * 2;
-    for (let s = 0; s < segs; s++) {
-      const sh = segH * (0.85 + r() * 0.3);
-      const k = 1 - 0.15 * (s / segs) - (s === segs - 1 && r() < 0.5 ? 0.12 : 0);
-      place(prismBlock(r, c.w * k, c.d * k, sh, 0.35), x, y, z, yaw, 0.06);
-      y += sh * 0.98;
-      x += (r() - 0.5) * 0.16;
-      z += (r() - 0.5) * 0.16;
-      yaw += (r() - 0.5) * 0.5;
-    }
-  }
-  for (const f of fallen) {
-    const h = f.s * (0.7 + r() * 0.6);
-    place(prismBlock(r, f.s * (0.7 + r() * 0.4), f.s * (0.7 + r() * 0.4), h, 0.5), f.x, -0.25 * h, f.z, r() * Math.PI * 2, 0.8);
-  }
-  const stone = col('#a2a9b3'), dark = col('#5a6270'), light = col('#c9ced4');
-  const moss = col('#66803c'), mossDry = col('#8a9550');
-  const c = new THREE.Color();
-  const out = [];
-  for (const g of parts) {
-    const pos = g.attributes.position, nor = g.attributes.normal;
-    const colr = new Float32Array(pos.count * 3);
-    for (let i = 0; i < pos.count; i += 3) {
-      const ny = nor.getY(i);
-      const tone = (r() - 0.5) * 0.08;
-      const mossy = THREE.MathUtils.smoothstep(ny, 0.7, 0.95) * (r() < 0.4 ? 0.5 + r() * 0.4 : 0);
-      const mossCol = r() < 0.5 ? moss : mossDry;
-      for (let j = i; j < i + 3; j++) {
-        const y = pos.getY(j);
-        c.copy(stone).offsetHSL(0, 0, tone);
-        c.lerp(light, 0.45 * THREE.MathUtils.smoothstep(ny, 0.3, 0.9));
-        c.lerp(dark, 0.3 * (1 - THREE.MathUtils.smoothstep(y, -0.3, 2)) + 0.3 * Math.max(0, -ny));
-        c.lerp(mossCol, mossy);
-        c.toArray(colr, j * 3);
-      }
-    }
-    g.setAttribute('color', new THREE.BufferAttribute(colr, 3));
-    g.setAttribute('foliage', new THREE.BufferAttribute(new Float32Array(pos.count), 1));
-    out.push(g);
-  }
-  return out;
-}
-
 const BUILDERS = {
-  crag,
   kelp,
   coral,
   broadleaf: (r) => ezTree('broadleaf', r),
@@ -528,15 +435,6 @@ const leafMaterial = (kind) =>
   (leafMaterials[kind] ??= softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, map: leafTexture(kind), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.8 })));
 
 const STONE = stoneMaterial(4);
-// Crags: clean flat facets, no grain; by day a faint cool fill keeps the shaded faces blue-grey, not black.
-const CRAG_STONE = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, flatShading: true });
-CRAG_STONE.onBeforeCompile = (shader) => {
-  shader.uniforms.uLeafLift = LEAF_LIFT; // daylight only (0 at night)
-  shader.fragmentShader = 'uniform float uLeafLift;\n' + shader.fragmentShader.replace(
-    '#include <emissivemap_fragment>',
-    '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance += diffuseColor.rgb * vec3( 0.5, 0.58, 0.8 ) * uLeafLift;',
-  );
-};
 const MATERIALS = {
   default: softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 })),
   doubleSided: softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide })), // thin leaves: palms, kelp
@@ -655,7 +553,7 @@ export default function Flora({ body }) {
         const geometry = mergeGeometries(parts);
         geometry.computeBoundingSphere();
         (parts.leaves ?? []).forEach((l, i) => out.push({ key: `${species}-${v}-leaves${i}`, geometry: l.geometry, items, material: leafMaterial(l.texture) }));
-        out.push({ key: `${species}-${v}`, geometry, items, material: species === 'moonRock' ? STONE : species === 'crag' ? CRAG_STONE : species === 'palm' || species === 'kelp' ? MATERIALS.doubleSided : MATERIALS.default });
+        out.push({ key: `${species}-${v}`, geometry, items, material: species === 'moonRock' ? STONE : species === 'palm' || species === 'kelp' ? MATERIALS.doubleSided : MATERIALS.default });
       }
     }
     return out;
