@@ -26,7 +26,7 @@ const CLIPS = {
   takeoff: { from: 939, to: 1019, kind: 'rise' },
   flap: { from: 1020, to: 1030, kind: 'air', loop: true },
   glide: { from: 1031, to: 1113, kind: 'air', loop: true },
-  landing: { from: 1216, to: 1243, kind: 'land' }, // the last moments: flare, feet down, wings folding
+  landing: { from: 1194, to: 1243, kind: 'land' }, // braking flare, feet down (frame ~1227), wings folding
   swim: { from: 1245, to: 1276, kind: 'water', loop: true },
   float: { from: 1278, to: 1532, kind: 'water', loop: true, pingPong: true }, // doesn't close: played back and forth
   dip: { from: 1533, to: 1736, kind: 'water' }, // head under to look about
@@ -63,6 +63,9 @@ function makeClip(take, name, { from, to, kind }) {
       let z = zs[i];
       if (kind === 'air') z += STAND_Z - median;
       else if (kind === 'water') z += FLOAT_Z - median;
+      // The landing: in the air the pelvis is held at standing height (the physics carries the
+      // descent), and from touchdown on it keeps its real dip and rise as the legs take the weight.
+      else if (kind === 'land') z = Math.max(z, STAND_Z);
       else if (kind !== 'ground') {
         // One-shots: take out the climb or drop (the physics does that), keep the rest of the motion.
         const base = kind === 'dive' ? FLOAT_Z : STAND_Z;
@@ -231,11 +234,13 @@ useGLTF.preload(MODEL_URL);
 /* ---------- Animation ---------- */
 const mem = {
   wasGround: true, wasUnder: false, air: 0, still: 0,
-  shot: null, turn: 0, roll: 0, pitch: 0, spin: false,
+  shot: null, approachP: 0, landFlown: false, landSeek: null, turn: 0, roll: 0, pitch: 0, spin: false,
   fwd: new THREE.Vector3(), hasFwd: false,
 };
 const tmp = { v: new THREE.Vector3(), q: new THREE.Quaternion() };
 const clamp = THREE.MathUtils.clamp;
+const LAND_TOUCH = (1227 - CLIPS.landing.from) / FPS; // s into the landing: the feet touch down
+const LAND_KEEP_SPEED = 6; // m/s along the ground: faster than this, the landing gives way to the walk
 const SHOT_RATE = { takeoff: 1.5, landing: 1, dive: 1.3, emerge: 1.1, idle2: 1, dip: 1 };
 
 function play(b, name, rate, fade) {
@@ -275,8 +280,19 @@ export function animateCharacter(refs, state, dt) {
   const onLand = grounded && !floating && !under;
 
   // One-shots, started by what just happened.
+  // Coming in to land (see Player): the landing, held at the point its height calls for.
+  const approaching = !grounded && state.approach != null && !limp;
+  if (approaching) mem.shot = null;
   if (!limp) {
-    if (grounded && !mem.wasGround && mem.air > 0.6 && onLand && speed < 4) mem.shot = 'landing';
+    if (grounded && !mem.wasGround && onLand) {
+      // Touchdown: after an approach the landing carries on from the feet touching; a landing
+      // that came too suddenly for one (a hop, a step off a ledge) starts just before that.
+      if (b.current === 'landing' || (mem.air > 0.6 && speed < LAND_KEEP_SPEED)) {
+        mem.landFlown = b.current === 'landing';
+        mem.shot = 'landing';
+        mem.landSeek = LAND_TOUCH - (b.current === 'landing' ? 0.05 : 0.15);
+      }
+    }
     if (!grounded && mem.wasGround && state.rising && !under) mem.shot = 'takeoff';
     if (under && !mem.wasUnder) mem.shot = 'dive';
     if (!under && mem.wasUnder && floating) mem.shot = 'emerge';
@@ -336,7 +352,9 @@ export function animateCharacter(refs, state, dt) {
     const a = b.actions[mem.shot];
     const still = {
       takeoff: !grounded && state.vUp > -2,
-      landing: onLand && speed < 3.2,
+      // (After a flown approach it plays through while the bird slides to a stop: the glide
+      // brings it in at 10–20 m/s, and the walk at that speed is a blur of legs.)
+      landing: onLand && (mem.landFlown || speed < LAND_KEEP_SPEED),
       dive: under,
       emerge: floating,
       idle2: onLand && speed < 0.3,
@@ -352,7 +370,20 @@ export function animateCharacter(refs, state, dt) {
     }
   }
 
+  if (approaching) {
+    // Never back up the flare (the window shifts as the sink rate changes).
+    mem.approachP = b.current === 'landing' ? Math.max(mem.approachP, state.approach) : state.approach;
+    want = 'landing';
+    rate = 0;
+    fade = 0.2;
+  }
+
   play(b, want, rate, fade);
+  if (approaching) b.actions.landing.time = mem.approachP * LAND_TOUCH;
+  else if (mem.landSeek != null) {
+    if (b.current === 'landing') b.actions.landing.time = Math.max(b.actions.landing.time, mem.landSeek);
+    mem.landSeek = null;
+  }
   b.mixer.update(dt);
 
   const k = 1 - Math.exp(-6 * dt);

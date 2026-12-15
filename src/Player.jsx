@@ -120,6 +120,9 @@ function airAt(p) {
 }
 const AIR_TURN = 2.2; // rad/s: how fast the heading turns toward WASD in the air
 const FLOAT_DEPTH = 0.5; // water deeper than this, you float on it
+const LAND_LEAD = 0.3; // s: the landing animation starts this long before touchdown...
+const LAND_MIN_H = 2; // ...but no lower than this (m), so slow landings still flare...
+const LAND_MAX_H = 9; // ...and no higher than this (m)
 const PLUNGE_SPEED = 9; // hit deep water faster than this from the air and you go under
 const SWIM_DOWN = 7; // m/s² of paddling down while diving (C)
 const BUOYANCY = 2.2; // upward push under water, in multiples of gravity (when not diving)
@@ -264,6 +267,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       s.pos.copy(d).multiplyScalar(groundRadius(PLANET, d));
       s.vel.set(0, 0, 0); s.up.copy(d); s.fwd.copy(tangentize(new THREE.Vector3(0, 0, 1), d)); s.face.copy(s.fwd); s.ground = PLANET;
     };
+    window.birdAnim = () => { const b = refs.bird.current; return b && { clip: b.current, t: +b.actions[b.current].time.toFixed(3) }; };
     window.groundNow = () => { const gf = groundFrame(st.current.ground ?? MOON, st.current.pos, newGroundFrame()); return { water: gf.water, gap: +(gf.r - gf.ground).toFixed(2) }; };
   }
 
@@ -1028,6 +1032,21 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const floating = (s.ground === PLANET && !s.under && SEA - PLANET.height(rel.copy(s.pos).sub(PLANET.center).normalize()) > FLOAT_DEPTH)
       || (s.ground === MOON && groundFrame(MOON, s.pos, moonGF).water); // on the island's pond
     updateWake(dt, floating, s.pos, s.ground === MOON); // foam round the bird and behind it as it swims (drawn by the water)
+    // Coming in to land: near land (not water), sinking slower than a crash and not flapping, the
+    // landing plays, scrubbed by height so the feet meet the ground. The window scales with the
+    // sink rate (about LAND_LEAD seconds of warning, kept within 2–9 m), so fast landings still show it.
+    let approach = null;
+    if (!grounded && !s.under && !s.broken && !(s.limp > 0) && !s.inSpace && !liftOn) {
+      const sink = -s.vel.dot(up);
+      const near = nearestSurface(s.pos);
+      const H = THREE.MathUtils.clamp(sink * LAND_LEAD, LAND_MIN_H, LAND_MAX_H);
+      if (sink > 0.5 && sink < CRASH_SPEED && near.alt < H) {
+        groundFrame(near.body, s.pos, nearGF);
+        const land = near.body === MOON ? s.onIsland && !nearGF.water
+          : near.body !== PLANET || SEA - PLANET.height(nearGF.dir) <= FLOAT_DEPTH;
+        if (land) approach = 1 - Math.max(0, near.alt) / H;
+      }
+    }
     animateCharacter(
       refs,
       {
@@ -1042,6 +1061,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         diveMix: grounded ? 0 : s.diveMix || 0,
         aoa: grounded ? 0 : s.aoa || 0,
         landing: grounded ? null : s.landing, // landing on the island: 'dive' nose down, 'flare' level
+        approach, // coming in to land: 0 at the top of the window, 1 at the ground (null if not)
         inSpace: !grounded && !!s.inSpace,
         limp: s.limp,
         rising: s.vel.dot(up) > 1,
