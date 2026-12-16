@@ -4,7 +4,7 @@
 // its water slowly and knows nothing of the bird until it sees it (within SIGHT, 10 m, inside its
 // field of view, or right beside it); then it follows it, slowly and calmly, at half the others' pace, and if it loses sight of the bird
 // it makes for where it last saw it and looks a while before wandering off again. The third, 2.4 times
-// their size, keeps to the largest body of water, waiting on the bottom at its deepest point; each
+// their size, keeps to the second largest body of water, waiting on the bottom at its deepest point; each
 // time the bird lands in that water it may (three times in four) rise and hunt it, never leaving the pool;
 // while it's raining there, or when the bird is among the reeds of its marsh, it always does. Catching the bird, it takes it calmly down to its nest.
 // A hunter starts in the middle of a cove, and from there it stalks the bird wherever it goes: swimming low with only its eyes out, wading,

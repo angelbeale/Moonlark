@@ -1,4 +1,4 @@
-// The giant crocodile's pond (the largest body of water) and the marsh around its nest: where they
+// The giant crocodile's pond (the second largest body of water) and the marsh around its nest: where they
 // are, for the crocodiles (Crocodiles.jsx) and the reeds (Marsh.jsx).
 import * as THREE from 'three';
 import { PLANET, SEA } from './world.js';
@@ -6,10 +6,11 @@ import { PLANET, SEA } from './world.js';
 const depthAt = (dir) => SEA - PLANET.height(dir);
 
 /**
- * The largest body of water: water cells on a 1.5 m latitude-longitude grid joined up by flood fill,
- * the biggest kept. inside(dir): whether a spot is in it; lair: its deepest point, the giant's nest.
+ * The giant's pond, the second largest body of water: water cells on a 1.5 m latitude-longitude grid
+ * joined up by flood fill, ranked by size. inside(dir): whether a spot is in it; lair: its deepest
+ * point, the giant's nest.
  */
-function largestPool() {
+function giantsPool() {
   const step = 1.5 / PLANET.radius, NLAT = Math.round(Math.PI / step), NLON = Math.round((2 * Math.PI) / step);
   const cell = (d) => {
     const i = Math.min(NLAT - 1, Math.max(0, Math.floor(((Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)) + Math.PI / 2) / Math.PI) * NLAT)));
@@ -23,7 +24,8 @@ function largestPool() {
   const d = new THREE.Vector3(), depth = new Float32Array(NLAT * NLON);
   for (let c = 0; c < depth.length; c++) depth[c] = depthAt(dirOf(c, d));
   const label = new Int32Array(depth.length).fill(-1);
-  let best = -1, bestArea = 0, bestDeep = -1, id = 0;
+  const bodies = []; // { id, area, deep }
+  let id = 0;
   for (let s = 0; s < depth.length; s++) {
     if (label[s] >= 0 || depth[s] <= 0.3) continue;
     let area = 0, deep = s;
@@ -40,13 +42,15 @@ function largestPool() {
         if (label[k] < 0 && depth[k] > 0.3) { label[k] = id; stack.push(k); }
       }
     }
-    if (area > bestArea) { bestArea = area; best = id; bestDeep = deep; }
+    bodies.push({ id, area, deep });
     id++;
   }
+  bodies.sort((a, b) => b.area - a.area);
+  const { id: best, deep: bestDeep } = bodies[1] ?? bodies[0];
   // body(dir): which body of water a spot is in (an id; -1 on land or in the shallows at the edge).
   return { id: best, body: (dir) => label[cell(dir)], inside: (dir) => label[cell(dir)] === best, lair: dirOf(bestDeep, new THREE.Vector3()), depth: depth[bestDeep] };
 }
-export const POOL = largestPool();
+export const POOL = giantsPool();
 
 export const MARSH_LENGTH = 60; // m, along the pond's deep water
 export const MARSH_WIDTH = 40; // m, across it
