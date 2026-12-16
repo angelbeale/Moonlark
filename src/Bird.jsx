@@ -281,9 +281,10 @@ export function animateCharacter(refs, state, dt) {
 
   // One-shots, started by what just happened.
   // Coming in to land (see Player): the landing, held at the point its height calls for.
-  const approaching = !grounded && state.approach != null && !limp;
+  const struggling = !!state.struggling;
+  const approaching = !grounded && state.approach != null && !limp && !struggling;
   if (approaching) mem.shot = null;
-  if (!limp) {
+  if (!limp && !struggling) {
     if (grounded && !mem.wasGround && onLand) {
       // Touchdown: after an approach the landing carries on from the feet touching; a landing
       // that came too suddenly for one (a hop, a step off a ledge) starts just before that.
@@ -309,7 +310,12 @@ export function animateCharacter(refs, state, dt) {
   let fade = 0.25;
   const restless = speed < 0.3 && (onLand || floating) && !limp;
   mem.still = restless ? mem.still + dt : 0;
-  if (limp) {
+  if (struggling) {
+    // Caught: beating its wings wildly, the rhythm ragged.
+    want = 'flap';
+    rate = 2.6 + Math.sin(performance.now() * 0.004) * 0.6 + Math.sin(performance.now() * 0.011) * 0.4;
+    fade = 0.1;
+  } else if (limp) {
     want = 'glide';
     rate = 0.12;
   } else if (under) {

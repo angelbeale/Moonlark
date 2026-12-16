@@ -1048,6 +1048,10 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     if (s.caught && THREAT.mouth.active) {
       // In the crocodile's jaws: held by the middle, limp, carried wherever it goes.
       root.quaternion.copy(THREAT.mouth.quat);
+      // Struggling: jerking this way and that in the jaws.
+      const tt = s.broken;
+      root.quaternion.multiply(tmp.q.setFromAxisAngle(tmp.target.set(0, 0, 1), Math.sin(tt * 17) * 0.22 + Math.sin(tt * 29) * 0.12));
+      root.quaternion.multiply(tmp.q.setFromAxisAngle(tmp.target.set(0, 1, 0), Math.sin(tt * 13) * 0.18));
       root.position.copy(THREAT.mouth.pos).sub(tmp.target.set(0, 1, 0).applyQuaternion(root.quaternion));
       s.pos.copy(root.position); // (the camera follows)
       s.vel.set(0, 0, 0);
@@ -1106,7 +1110,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         landing: grounded ? null : s.landing, // landing on the island: 'dive' nose down, 'flare' level
         approach, // coming in to land: 0 at the top of the window, 1 at the ground (null if not)
         inSpace: !grounded && !!s.inSpace,
-        limp: s.caught ? 1 : s.limp,
+        limp: s.caught ? 0 : s.limp,
+        struggling: !!s.caught, // in the crocodile's jaws: flapping wildly
         rising: s.vel.dot(up) > 1,
       },
       dt,
@@ -1144,7 +1149,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // On the first frame (and after a respawn, which is a fresh state) the camera goes straight to
     // its place: easing in from three.js's default spot near the planet's centre, it rose up through
     // the inside of the planet, where the ground can't be seen, showing the bird alone for a moment.
-    if (!s.cameraPlaced || camera.position.distanceTo(desired) > 150) camera.position.copy(desired);
+    // Caught: the camera stays where it was and only turns to watch the bird carried off.
+    if (s.caught) { /* (held still) */ } else if (!s.cameraPlaced || camera.position.distanceTo(desired) > 150) camera.position.copy(desired);
     else camera.position.lerp(desired, 1 - Math.exp(-14 * dt));
     s.cameraPlaced = true;
     camera.up.copy(up);
