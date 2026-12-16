@@ -46,13 +46,16 @@ export const SHRUB = 1.25 * 1.3;
 const PLANTS = new Map();
 /** The plants of an island (the first moon's unless another is given). */
 export function islandPlants(island = ISLAND) {
-  if (!PLANTS.has(island)) PLANTS.set(island, growVegetation(island.T, island === ISLAND ? 7 : 13));
+  if (!PLANTS.has(island)) PLANTS.set(island, growVegetation(island.T, island === ISLAND ? 7 : island.T.plants.share < 1 ? 19 : 13));
   return PLANTS.get(island);
 }
 
 function growVegetation(T, seed) {
   // Clear of the ponds by at least `margin` (study units) out from their shores.
-  const dry = (x, z, margin) => { const P = T.pondNear(x, z); return (P.D(x, z) - 1) * P.r > margin; };
+  const dry = (x, z, margin) => { const P = T.pondNear(x, z); return !P || (P.D(x, z) - 1) * P.r > margin; };
+  // How much planting: the study's counts, scaled by the island's area against the study's (a small
+  // moon gets a fraction); its grove and twig bushes are counted out separately.
+  const { share, grove: GROVE, twigs: TWIGS } = T.plants;
   const rand = rng(seed * 31 + 5);
   const trees = [], foliage = [], flowers = [], tufts = [], rocks = [], steps = [];
   // Grass may stand in the pond's shallows, as long as at least half of it sticks out of the water.
@@ -91,11 +94,11 @@ function growVegetation(T, seed) {
 
   // Grove trees: a close group in the planting zone, their crowns clear of the pond.
   const spots = [];
-  for (let tries = 0; spots.length < 4 && tries < 2000; tries++) {
+  for (let tries = 0; spots.length < GROVE && tries < 2000; tries++) {
     const p = T.randomTop(rand, 0.25);
     if (T.green(p.x, p.z) > 0.8 && dry(p.x, p.z, 2.6 * K * TREE) && T.path(p.x, p.z) < 0.3 && spots.every((q) => q.distanceTo(p) > 1.4 * K * TREE && q.distanceTo(p) < 4.5 * K * TREE)) spots.push(p);
   }
-  spots.forEach((p, i) => plant('grove', p.x, p.z, (0.85 + rand() * 0.3 + (i === 0 ? 0.2 : 0)) * TREE));
+  spots.forEach((p, i) => plant('grove', p.x, p.z, (0.85 + rand() * 0.3 + (i === 0 ? 0.2 : 0)) * TREE * (T.plants.tree ?? 1)));
 
   // One airy tree on the dry slope.
   for (let tries = 0; tries < 400; tries++) {
@@ -104,13 +107,13 @@ function growVegetation(T, seed) {
   }
 
   // Twiggy bushes on the dry grass.
-  for (let n = 0, tries = 0; n < 6 && tries < 600; tries++) {
+  for (let n = 0, tries = 0; n < TWIGS && tries < 600; tries++) {
     const p = T.randomTop(rand, 0.08);
     if (T.green(p.x, p.z) < 0.1 && T.path(p.x, p.z) < 0.05 && dry(p.x, p.z, 0.5)) { plant('twig', p.x, p.z, 0.9 + rand() * 0.5); n++; }
   }
 
   // Shrubs fill the planting zone; a few strays out on the grass. A grassy margin round the pond.
-  const SHRUBS = Math.round(220 * MORE);
+  const SHRUBS = Math.round(220 * MORE * share);
   for (let n = 0, tries = 0; n < SHRUBS && tries < 8000 * MORE; tries++) {
     const p = T.randomTop(rand, 0.03);
     const g = T.green(p.x, p.z);
@@ -178,7 +181,7 @@ function growVegetation(T, seed) {
 
   // Grass tufts everywhere but the path and the pond; dry straw on the open ground, greener in the
   // planting, and a grassy margin round the pond.
-  const TUFTS = Math.round(9000 * MORE);
+  const TUFTS = Math.round(9000 * MORE * share);
   for (let tries = 0; tufts.length < TUFTS && tries < 40000 * MORE; tries++) {
     const p = T.randomTop(rand, 0.005);
     if (rand() < T.path(p.x, p.z) * 1.3) continue;

@@ -68,6 +68,23 @@ const ROUND_SPEC = {
   ],
 };
 
+// The third moon: a fifth of the second's size (length and width), a little round hummock with a
+// planted middle, no pond and no path. Its slab is thinner, and it carries a fraction of the
+// planting (plants: their counts scale by its area against the study's island; see islandPlants.js).
+const TINY_SPEC = {
+  seed: 41,
+  length: 1.7, width: 1.44, shear: 0.03,
+  path: false,
+  hill: (x) => 0.35 * smooth(-1.6, 2.2, x),
+  mound: (x, z) => 0.25 * Math.exp(-(x * x + z * z) / 0.8),
+  greenMound: (x, z) => Math.exp(-(x * x / 1.1 + z * z / 0.8)),
+  greenEnd: [1.7, 1.0],
+  savannaX: Infinity, // (no room for the airy tree)
+  thick: 0.45,
+  plants: { share: (1.7 * 1.44) / (11 * 6), grove: 1, twigs: 1, tree: 0.6 }, // (its one tree smaller, for the island's size)
+  ponds: [],
+};
+
 /* ---------- An island's shape, in study units ---------- */
 function makeTerrain(spec) {
   const random = rng(spec.seed);
@@ -144,17 +161,18 @@ function makeTerrain(spec) {
     // water: the surface, a little below the bank; gx, gz: its tilt (rise per unit along x and z).
     return { x: X, z: Z, r: R, depth: ps.depth, level, gx, gz, water: level - 0.06, waterAt: (x, z) => planeAt(x, z) - 0.06, planeAt, shore, D, rock, index: i };
   });
-  /** The pond nearest plan point (x, z) (by fraction of its shoreline). */
+  /** The pond nearest plan point (x, z) (by fraction of its shoreline); null on an island with none. */
   const pondNear = (x, z) => {
-    if (ponds.length === 1) return ponds[0];
+    if (ponds.length <= 1) return ponds[0] ?? null;
     let best = ponds[0], bd = Infinity;
     for (const p of ponds) { const d = p.D(x, z); if (d < bd) { bd = d; best = p; } }
     return best;
   };
-  const pondD = (x, z) => pondNear(x, z).D(x, z);
+  const pondD = (x, z) => (ponds.length ? pondNear(x, z).D(x, z) : Infinity);
   const height = (x, z) => {
     const h = ground(x, z);
     const P = pondNear(x, z);
+    if (!P) return h;
     const d = P.D(x, z);
     if (d > RIM_OUT) return h;
     const level = h + (P.planeAt(x, z) - h) * smooth(RIM_OUT, RIM_FLAT, d);
@@ -168,8 +186,9 @@ function makeTerrain(spec) {
     const e = 0.05;
     return new THREE.Vector3(height(x - e, z) - height(x + e, z), 2 * e, height(x, z - e) - height(x, z + e)).normalize();
   };
-  const thickness = (t) =>
-    1.0 + 0.45 * (0.5 + 0.5 * ring(t, 2, 11)) + 0.35 * Math.abs(ring(t, 9, 3)) + 0.12 * Math.abs(ring(t, 25, 5));
+  const THICK = spec.thick ?? 1;
+  const thickness = (t) => THICK *
+    (1.0 + 0.45 * (0.5 + 0.5 * ring(t, 2, 11)) + 0.35 * Math.abs(ring(t, 9, 3)) + 0.12 * Math.abs(ring(t, 25, 5)));
   const bottom = (t) => {
     const [x, z] = plan(t, radius(t));
     return height(x, z) - thickness(t);
@@ -186,7 +205,8 @@ function makeTerrain(spec) {
   };
   return {
     n2, n3, fbm, smooth, radius, plan, unplan, path, pathZ, hasPath: spec.path, green, ground, height,
-    ponds, pond: ponds[0], pondD, pondNear, normal, thickness, bottom, top, randomTop, savannaX: spec.savannaX,
+    ponds, pond: ponds[0] ?? null, pondD, pondNear, normal, thickness, bottom, top, randomTop, savannaX: spec.savannaX,
+    plants: spec.plants ?? { share: 1, grove: 4, twigs: 6 }, thick: THICK,
   };
 }
 
@@ -223,7 +243,7 @@ function makeIsland(spec) {
     const [x, z] = T.plan(t, r);
     // The edge's jagged depth evens out quickly inward (at moon size it would run in as ridges).
     const thick = T.thickness(t) + (THICK_AVG - T.thickness(t)) * smooth(0, 0.3, g);
-    return [r, T.ground(x, z) - thick - 0.5 * (1 - (1 - g) ** 2) + 0.2 * T.n2(x * 0.4, z * 0.4)];
+    return [r, T.ground(x, z) - thick - T.thick * 0.5 * (1 - (1 - g) ** 2) + T.thick * 0.2 * T.n2(x * 0.4, z * 0.4)];
   }
 
   /* ---------- Cross-sections: the outline of the slab in each plan direction ---------- */
@@ -392,7 +412,7 @@ function makeIsland(spec) {
   /** The pond whose water island point q (metres) is over, or null. */
   const pondOver = (q) => {
     const P = T.pondNear(q.x / S, q.z / S);
-    return P.D(q.x / S, q.z / S) < 0.97 ? P : null;
+    return P && P.D(q.x / S, q.z / S) < 0.97 ? P : null;
   };
 
   /** n points round the rim of the planted top, in island metres (for the light falling from it). */
@@ -442,9 +462,10 @@ function makeIsland(spec) {
   };
 }
 
-/** The first moon's island (the study's) and the second's (rounder, two small ponds, no path). */
+/** The first moon's island (the study's), the second's (rounder, two small ponds, no path) and the third's (tiny). */
 export const ISLAND = makeIsland(STUDY_SPEC);
 export const ISLAND2 = makeIsland(ROUND_SPEC);
+export const ISLAND3 = makeIsland(TINY_SPEC);
 
 /* ---------- The first moon's island under its old names ---------- */
 export const T = ISLAND.T;
