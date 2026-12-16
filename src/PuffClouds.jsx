@@ -11,7 +11,7 @@ import { useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { PLANET, SUN_DIR, VIEW, rng } from './world.js';
-import { WEATHER } from './weather.js';
+import { WEATHER, RAIN_CENTRE, RAIN_INNER, RAIN_OUTER } from './weather.js';
 
 if (typeof window !== 'undefined') window.sunDir = SUN_DIR; // (for tests)
 
@@ -172,6 +172,9 @@ const vertexShader = /* glsl */ `
   uniform float uClear;
   uniform float uFade;
   uniform float uFadeOn;
+  uniform vec3 uRainDir;
+  uniform vec2 uRainCos;
+  varying float vStorm;
   varying vec2 vQuad;
   varying vec2 vUv;
   varying vec4 vMask;
@@ -195,6 +198,8 @@ const vertexShader = /* glsl */ `
     a *= 1.0 - uFadeOn * smoothstep(uFade, uFade + 200.0, dist);
     vec3 up = normalize(p);
     vSunH = dot(up, uSun);
+    // Over the wandering rain: storm cloud (dark and heavy, seen from anywhere).
+    vStorm = smoothstep(uRainCos.x, uRainCos.y, dot(up, uRainDir));
     vAlpha = a;
     mv.xy += position.xy * size;
     float cr = cos(iData.w), sr = sin(iData.w);
@@ -222,6 +227,7 @@ const fragmentShader = /* glsl */ `
   varying float vHn;
   varying float vSunH;
   varying float vAlpha;
+  varying float vStorm;
   void main() {
     float d = dot(texture2D(uPuff, vUv), vMask);
     float a = d * vAlpha * 0.85;
@@ -231,22 +237,25 @@ const fragmentShader = /* glsl */ `
     vec3 nv = vec3(vQuad, sqrt(max(0.0, 1.0 - dot(vQuad, vQuad))));
     vec3 n = normalize(transpose(mat3(viewMatrix)) * nv + vOut * 1.3);
     float diff = clamp(dot(n, uSun) * 0.55 + 0.45, 0.0, 1.0);
-    diff *= diff; // a firmer line between the lit and the shaded side
-    // Colour play. Golden hour: the lower the sun over this cloud, the warmer its light.
-    float gold = 1.0 - smoothstep(0.02, 0.55, vSunH);
+    diff = smoothstep(0.12, 0.95, diff * diff); // a firm line between the lit and the shaded side
+    // Colour play. Golden hour: the lower the sun over this cloud, the warmer its light (a touch
+    // of warmth even through the afternoon).
+    float gold = 1.0 - smoothstep(0.0, 0.95, vSunH);
     // The light: cream at the tops, gold through the middle, pink and salmon low down (light that
     // reaches the low parts has come the longest way through the air). Faint by day, strong at
     // sunrise and sunset; and everything reddens as the sun touches the horizon.
-    vec3 warm = vHn > 0.5 ? mix(vec3(1.0, 0.68, 0.3), vec3(1.0, 0.9, 0.78), vHn * 2.0 - 1.0)
-                          : mix(vec3(1.0, 0.4, 0.38), vec3(1.0, 0.68, 0.3), vHn * 2.0);
-    vec3 sunCol = mix(vec3(1.0, 0.97, 0.92), warm, 0.2 + 0.8 * gold);
-    sunCol *= mix(vec3(1.0, 0.5, 0.35), vec3(1.0), smoothstep(-0.03, 0.14, vSunH)) * 2.2;
-    // Shadows: cool lavender-blue by day, violet-pink at sunset.
-    vec3 amb = mix(vec3(0.5, 0.32, 0.36), mix(vec3(0.42, 0.48, 0.66), vec3(0.4, 0.3, 0.46), gold), smoothstep(0.0, 0.25, vSunH)) * (0.45 + 0.45 * vHn);
+    // (Saturated rather than bright: the tone mapping turns anything very bright white.)
+    vec3 warm = vHn > 0.5 ? mix(vec3(1.0, 0.36, 0.06), vec3(1.0, 0.56, 0.18), vHn * 2.0 - 1.0)
+                          : mix(vec3(0.95, 0.15, 0.05), vec3(1.0, 0.36, 0.06), vHn * 2.0);
+    vec3 sunCol = mix(vec3(1.0, 0.95, 0.88), warm, 0.1 + 0.9 * gold);
+    sunCol *= mix(vec3(1.0, 0.4, 0.25), vec3(1.0), smoothstep(-0.03, 0.14, vSunH)) * mix(2.7, 1.7, gold);
+    // Shadows: deep slate blue by day, blue-violet at sunset, darkest low in the cloud (depth).
+    vec3 amb = mix(vec3(0.3, 0.18, 0.28), mix(vec3(0.17, 0.25, 0.42), vec3(0.2, 0.17, 0.36), gold), smoothstep(0.0, 0.25, vSunH)) * (0.3 + 0.75 * vHn);
     float cosSun = max(dot(normalize(vWorld - cameraPosition), uSun), 0.0);
     float phase = 0.6 + 0.8 * pow(cosSun, 5.0) + 0.3 * pow(cosSun, 32.0);
     // Less sun reaches deep and low in a cloud.
-    vec3 col = sunCol * diff * mix(0.45, 1.0, vHn) * phase * mix(0.6, 0.8, gold) + amb;
+    // (The blue shadow light mostly on the shaded side: on the lit side it turned orange to pink.)
+    vec3 col = sunCol * diff * mix(0.3, 1.0, vHn) * phase * mix(0.6, 0.85, gold) + amb * (1.0 - 0.65 * diff * gold);
     // Light through the cloud: against the sun the whole cloud glows (silver by day, molten gold at
     // sunset); and at golden hour its sunlit side glows warm. (Per puff, a bright rim round each
     // made the clouds look like bubbles.)
@@ -258,6 +267,9 @@ const fragmentShader = /* glsl */ `
     col = mix(nightCol, col, smoothstep(-0.06, 0.22, vSunH));
     // In the wandering rain (weather.js): heavy grey rain cloud; lightning lights them up.
     col = mix(col, uMist, uRain * 0.9);
+    // Storm cloud over the rain: dark slate, a little lighter at the tops and on the sun's side.
+    vec3 storm = vec3(0.07, 0.08, 0.1) * (0.6 + 0.8 * vHn) * (0.75 + 0.6 * diff) * (0.25 + 0.75 * smoothstep(-0.1, 0.3, vSunH));
+    col = mix(col, storm, vStorm * 0.85);
     col += vec3(0.75, 0.8, 1.0) * uFlash * 1.5;
     gl_FragColor = vec4(col * a, a);
   }`;
@@ -285,6 +297,7 @@ export default function PuffClouds() {
       uniforms: {
         uPuff: { value: makePuffTexture() }, uWind: { value: new THREE.Matrix3() }, uSun: { value: SUN_DIR },
         uClear: { value: 0 }, uFade: { value: 220 }, uFadeOn: { value: 1 }, uRain: { value: 0 }, uMist: { value: WEATHER.mist }, uFlash: { value: 0 },
+        uRainDir: { value: RAIN_CENTRE }, uRainCos: { value: new THREE.Vector2(Math.cos(RAIN_OUTER + 0.1), Math.cos(RAIN_INNER * 0.7)) },
       },
       vertexShader,
       fragmentShader,
