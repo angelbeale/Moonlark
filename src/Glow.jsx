@@ -2,10 +2,13 @@
 import { useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { PLANET, SEA, rng, randomUnit } from './world.js';
+import { PLANET, SEA, rng, randomUnit, WORLD_TIME } from './world.js';
 import { forestNoise } from './flora.js';
 import { GLOW, FIREFLY_COLOR, LEAF_LIFT } from './glow.js';
+import { RAIN_FIREFLIES } from './places.js';
+import { rainAt } from './weather.js';
 
+const RAIN_SPOT = RAIN_FIREFLIES.clone().multiplyScalar(PLANET.radius + Math.max(SEA, PLANET.height(RAIN_FIREFLIES)) + 2); // (a little above the ground there)
 const SWARMS = 160;
 const PER_SWARM = 32;
 
@@ -40,6 +43,14 @@ function buildPoints() {
       add(p, d, FIREFLY_COLOR, 0.32 + r() * 0.16, 1); // small: a point of light with a faint halo
     }
   }
+  // And the swarm placed by hand (after the others, so they stay as they were): like them, but out
+  // whenever it rains there too, by day as well as by night (kind 2).
+  for (let j = 0; j < PER_SWARM; j++) {
+    const d = RAIN_FIREFLIES.clone().add(new THREE.Vector3(r() - 0.5, r() - 0.5, r() - 0.5).multiplyScalar(0.12)).normalize();
+    const ground = PLANET.radius + Math.max(SEA, PLANET.height(d));
+    const p = d.clone().multiplyScalar(ground + 0.5 + r() * 2.5);
+    add(p, d, FIREFLY_COLOR, 0.32 + r() * 0.16, 2);
+  }
 
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -57,9 +68,9 @@ function makeMaterial() {
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    uniforms: { uTime: { value: 0 }, uNight: { value: 0 }, uScale: { value: 500 } },
+    uniforms: { uTime: { value: 0 }, uNight: { value: 0 }, uRain: { value: 0 }, uScale: { value: 500 } },
     vertexShader: /* glsl */ `
-      uniform float uTime, uNight, uScale;
+      uniform float uTime, uNight, uRain, uScale;
       attribute vec3 aDir, aColor;
       attribute float aSize, aPhase, aKind;
       varying vec3 vColor;
@@ -75,7 +86,7 @@ function makeMaterial() {
           float t = uTime * 0.35 + aPhase * 6.2832;
           p += t1 * sin(t * 1.3) * 1.4 + t2 * cos(t * 0.9 + aPhase * 3.0) * 1.4 + aDir * sin(t * 0.7) * 0.5;
           float blink = smoothstep(0.35, 1.0, sin(uTime * (1.4 + aPhase) + aPhase * 40.0) * 0.5 + 0.5);
-          vAlpha = blink * uNight;
+          vAlpha = blink * (aKind > 1.5 ? max(uNight, uRain) : uNight); // (kind 2: out in the rain too)
         } else {
           // Mushroom halo: a slow breathing glow, faint by day.
           vAlpha = (0.8 + 0.2 * sin(uTime * 1.2 + aPhase * 20.0)) * mix(0.12, 0.75, uNight);
@@ -108,6 +119,7 @@ export default function Glow() {
     const u = material.uniforms;
     u.uTime.value = clock.elapsedTime;
     u.uNight.value = GLOW.night;
+    u.uRain.value = THREE.MathUtils.smoothstep(rainAt(RAIN_SPOT, WORLD_TIME.t), 0.05, 0.4); // (how hard it rains over the rain swarm)
     // Sprite size in metres → pixels at distance 1.
     u.uScale.value = (size.height * gl.getPixelRatio() * 0.5) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
     LEAF_LIFT.value = 0.12 * (1 - GLOW.night); // leaves stay dark at night

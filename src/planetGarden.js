@@ -13,7 +13,7 @@ import { PLANET, SEA, startDirection } from './world.js';
 import { rng, ISLAND_SCALE } from './island.js';
 import { PLANT_SIZE, SHRUB } from './islandPlants.js';
 import { FLORA } from './flora.js';
-import { HUNTER_START, gardenGreen, gardenDir, gardenXZ } from './places.js';
+import { GARDEN_WAY_FROM, gardenGreen, gardenDir, gardenXZ } from './places.js';
 
 const pick = (rand, list) => new THREE.Color(list[Math.floor(rand() * list.length)]);
 
@@ -74,7 +74,7 @@ function grow() {
   const rand = rng(4211);
   const foliage = [], flowers = [], twigs = [];
   const start = startDirection(FLORA); // (the bird's start: the planet's plant list, as Player has it)
-  const a = HUNTER_START, n = new THREE.Vector3().crossVectors(a, start).normalize(), len = a.angleTo(start);
+  const a = GARDEN_WAY_FROM, n = new THREE.Vector3().crossVectors(a, start).normalize(), len = a.angleTo(start);
   const [sx, sz] = gardenXZ(start);
   // The planet's rocks near by: plants keep off them, as the moon's do off its boulder.
   const rocks = FLORA.filter((t) => t.body === PLANET && /oulder|hard|ock/.test(t.species) && t.dir.angleTo(start) < 1)

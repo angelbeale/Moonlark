@@ -7,6 +7,8 @@
 // their size, keeps to the largest body of water, waiting on the bottom at its deepest point; each
 // time the bird lands in that water it may (three times in ten) rise and hunt it, never leaving the pool;
 // while it's raining there, or when the bird is among the reeds of its marsh, it always does. Catching the bird, it takes it calmly down to its nest.
+// The rest, the guards, start at posts on land (places.js): each hunts the bird as the hunter does, but only
+// while the bird is within GUARD_RANGE (30 m) of the guard, wherever it is; once the bird gets away, it walks back to its post.
 // A hunter starts in the middle of a cove, and from there it stalks the bird wherever it goes: swimming low with only its eyes out, wading,
 // walking over land. Slow and patient while far off, it gathers speed as it closes in, and in
 // striking range it makes up its mind: half the time it strikes (a lunge and a snap of the jaws:
@@ -18,11 +20,12 @@ import { useFrame } from '@react-three/fiber';
 import { useGLTF, useTexture } from '@react-three/drei';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { PLANET, SEA, rng, WORLD_TIME } from './world.js';
+import { PLANET, SEA, rng, WORLD_TIME, startDirection } from './world.js';
+import { FLORA } from './flora.js';
 import { rainAt } from './weather.js';
 import { THREAT } from './threats.js';
 import { POOL, inMarsh } from './pool.js';
-import { HUNTER_START } from './places.js'; // (it starts there, chosen by the user)
+import { HUNTER_START, GUARD_POSTS, GUARD_RANGE } from './places.js'; // (chosen by the user)
 import { emitSplash } from './Feathers.jsx';
 import { crocBody, CROC_BODY_N } from './wake.js';
 import { GLOW } from './glow.js';
@@ -293,11 +296,13 @@ function pickWander(c, swimming) {
 function makeCroc(home, i) {
   const r = rng(700 + i);
   const fwd = new THREE.Vector3(r() - 0.5, r() - 0.5, r() - 0.5);
+  // The hunter starts facing the bird's start, so it sets straight off toward it.
+  if (i === 0) fwd.copy(startDirection(FLORA)).sub(home);
   return {
     home, r,
     dir: home.clone(), heading: tangent(fwd, home),
-    kind: ['hunter', 'wanderer', 'giant'][i], index: i, size: i === 2 ? GIANT : 1,
-    mode: ['stalk', 'wander', 'lair'][i], // stalk | watch | lunge | carry | rest | wander | lair
+    kind: ['hunter', 'wanderer', 'giant'][i] ?? 'guard', index: i, size: i === 2 ? GIANT : 1,
+    mode: ['stalk', 'wander', 'lair'][i] ?? 'lair', // stalk | watch | lunge | carry | rest | wander | lair (the giant's nest; the guard's post)
     pursuing: false, birdWasIn: false,
     sees: false, memory: 0, lastSeen: home.clone(), wander: home.clone(), wanderT: 0, pause: 0, target: home.clone(),
     timer: 0, bitten: false, y: LURK_Y, speed: 0, prey: null, away: new THREE.Vector3(),
@@ -447,6 +452,7 @@ function Croc({ croc }) {
     if (p && c.lastPlayer && p !== c.lastPlayer) {
       // The bird is back: so is the crocodile, somewhere else (the giant: back to its lair).
       if (c.kind === 'giant') { c.mode = 'lair'; c.prey = null; c.pursuing = false; c.birdWasIn = false; }
+      else if (c.kind === 'guard') { c.mode = 'lair'; c.prey = null; } // (back to its post)
       else if (!relocate(c, tmp.bird.copy(p.pos).sub(PLANET.center).normalize())) { c.mode = 'rest'; c.timer = 0; c.prey = null; }
     }
     c.lastPlayer = p;
@@ -500,6 +506,12 @@ function Croc({ croc }) {
       c.birdWasIn = birdIn;
       if (c.pursuing && !(alive && (POOL.inside(bird) || inReeds))) c.pursuing = false;
       knows = alive && c.pursuing;
+      if (!knows && (c.mode === 'stalk' || c.mode === 'watch')) c.mode = 'lair';
+      if (knows && c.mode === 'lair') { c.mode = 'stalk'; c.timer = 0; }
+    } else if (c.kind === 'guard') {
+      // The guard: it hunts the bird while the bird is within its range of the guard itself (a circle that
+      // moves with it); once the bird gets farther off than that, back to its post to wait.
+      knows = alive && bird.angleTo(c.dir) * R < GUARD_RANGE;
       if (!knows && (c.mode === 'stalk' || c.mode === 'watch')) c.mode = 'lair';
       if (knows && c.mode === 'lair') { c.mode = 'stalk'; c.timer = 0; }
     }
@@ -772,7 +784,7 @@ function Croc({ croc }) {
 
 export default function Crocodiles() {
   const crocs = useMemo(() => {
-    const list = [...CROC_HOMES, POOL.lair].map(makeCroc);
+    const list = [...CROC_HOMES, POOL.lair, ...GUARD_POSTS].map(makeCroc);
     ALL_CROCS.splice(0, ALL_CROCS.length, ...list);
     return list;
   }, []);

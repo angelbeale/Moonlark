@@ -4,9 +4,27 @@ import * as THREE from 'three';
 import { PLANET } from './world.js';
 import { T, ISLAND_SCALE } from './island.js';
 
-// The hunter starts here, chosen by the user: on land, about 50 m from the bird's start (17 m from
-// the giant's pond, which it never enters); it sets off after the bird on foot.
-export const HUNTER_START = new THREE.Vector3(0.80024, 0.47435, 0.36689).normalize();
+// The hunter starts here, chosen by the user: on land just outside the garden, about 43 m from the bird's
+// start, facing it (see Crocodiles.jsx); it sets off after the bird on foot.
+export const HUNTER_START = new THREE.Vector3(0.82295, 0.48992, 0.28763).normalize();
+// The guards, crocodiles posted by the user on land well away from water: each keeps to its post and
+// hunts the bird whenever the bird is within GUARD_RANGE
+// of the guard itself (a circle that moves with it), for as long as the bird stays that close; when
+// the bird gets away, it goes back to its post. The first is on the far side of the planet; the
+// second about 51 m from the bird's start.
+export const GUARD_POSTS = [
+  new THREE.Vector3(-0.92263, 0.30284, 0.23885).normalize(),
+  new THREE.Vector3(0.9622, 0.12459, 0.24216).normalize(),
+];
+export const GUARD_RANGE = 30; // m, across the ground from the guard, wherever it is
+
+// A firefly swarm placed by the user (Glow.jsx), in the garden near the bird's start: like the
+// planet's others, but out whenever it's raining there, by day too, as well as at night.
+export const RAIN_FIREFLIES = new THREE.Vector3(0.87866, 0.47183, 0.07303).normalize();
+
+// The garden's walkway runs from here (the hunter's earlier start, 50 m out) to the bird's start:
+// kept as it was when the user approved the garden, so the planting stays the same.
+export const GARDEN_WAY_FROM = new THREE.Vector3(0.80024, 0.47435, 0.36689).normalize();
 
 /*
  * The garden: a planting in the moon's style (see planetGarden.js), round a spot the user chose
