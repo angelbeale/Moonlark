@@ -1,5 +1,5 @@
-// The giant crocodile's marsh: a stand of tall reeds 60 m long and 40 m wide over the deep trough
-// where it lies (Crocodiles.jsx), its long side along the trough. The reeds stand 1.5–2.5 m out
+// The giant crocodile's marsh: a stand of tall reeds 60 m long and 40 m wide over its nest
+// (Crocodiles.jsx), its long side along the pool's deep water. The reeds stand 1.5–2.5 m out
 // of the water and climb onto the low banks, with ragged edges and open channels between clumps.
 // One instanced mesh, swaying in the same wind as the grass (Grass.jsx).
 import { useLayoutEffect, useMemo, useRef } from 'react';
@@ -11,7 +11,7 @@ import { POOL } from './Crocodiles.jsx';
 
 const LENGTH = 60; // m, along the trough
 const WIDTH = 40; // m, across it
-const SPACING = 0.75; // m between clumps where it's thickest
+const SPACING = 0.5; // m between clumps where it's thickest
 const SUNK = 0.4; // m: in the water a clump's foot is this far under the surface
 const BANK = 2.5; // m above the sea: no reeds on ground higher than this
 const DRAW_DISTANCE = 140; // m
@@ -104,7 +104,7 @@ function placeReeds() {
       if (edge > 1 || r() < THREE.MathUtils.smoothstep(edge, 0.8, 1)) continue;
       // ...and broken into clumps, with open channels of water between them.
       const clump = noise2(x * 0.09, y * 0.09, 2) * 0.7 + noise2(x * 0.3, y * 0.3, 3) * 0.3;
-      if (r() > THREE.MathUtils.smoothstep(clump, 0.3, 0.5)) continue;
+      if (r() > THREE.MathUtils.smoothstep(clump, 0.15, 0.35)) continue;
       d.copy(up).addScaledVector(along, x / R).addScaledVector(across, y / R).normalize();
       const ground = PLANET.height(d);
       if (ground > SEA + BANK) continue;

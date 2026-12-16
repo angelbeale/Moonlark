@@ -3,9 +3,9 @@
 // from water to water and knows nothing of the bird until it sees it (within SIGHT, inside its
 // field of view, or right beside it); then it hunts the same way, and if it loses sight of the bird
 // it makes for where it last saw it and looks a while before wandering off again. The third, twice
-// their size, keeps to the largest body of water, waiting on the bottom at its deepest point; each
+// their size, keeps to the largest body of water, waiting on the bottom in its middle; each
 // time the bird lands in that water it may (half the time) rise and hunt it, never leaving the pool;
-// while it's raining there, it always does.
+// while it's raining there, it always does. Catching the bird, it sinks back to its nest with it.
 // A hunter starts in the middle of a cove, and from there it stalks the bird wherever it goes: swimming low with only its eyes out, wading,
 // walking over land. Slow and patient while far off, it gathers speed as it closes in, and in
 // striking range it makes up its mind: half the time it strikes (a lunge and a snap of the jaws:
@@ -56,6 +56,8 @@ const CARRY_SWIM = 5, CARRY_RUN = 5.5; // m/s: making off with its catch
 const SWIM_DEPTH = 1.35; // m of water: deeper than this it swims, shallower it walks on the bottom
 const LURK_Y = -1.12; // m: the model's origin below the surface while stalking (eyes just out)
 const SWIM_Y = -0.98; // ...while swimming hard
+const STALK_SINK = 0.85; // m: stalking, it sinks this much more...
+const STALK_PITCH = 0.32; // rad: ...nose up, so only its head is out: back and tail under the water
 const SNOUT = 4.5; // m ahead of the origin: the snout (scaled)
 // Its outline at the waterline (for the foam): cross-sections down its length, snout to tail tip,
 // each on a bone (and, for the snout, a set distance along the head: cm in the rest pose).
@@ -126,7 +128,7 @@ function crocHomes() {
       q.copy(d).addScaledVector(t1, Math.cos(a) * 0.08).addScaledVector(t2, Math.sin(a) * 0.08).normalize();
       if (PLANET.height(q) > SEA + 0.2) shore = true;
     }
-    if (shore) cands.push(d.clone());
+    if (shore && !POOL.inside(d)) cands.push(d.clone()); // (the giant's pool is its own)
   }
   SHORE_SPOTS.push(...cands);
   const homes = [];
@@ -134,7 +136,7 @@ function crocHomes() {
     const c = cands.splice(Math.floor(r() * cands.length), 1)[0];
     if (homes.every((h) => h.angleTo(c) > 0.55)) homes.push(c);
   }
-  return homes.map(toMiddle);
+  return homes.map(toMiddle).filter((h) => !POOL.inside(h));
 }
 
 /**
@@ -175,16 +177,15 @@ function toMiddle(spot) {
   }
   return dirOf(i, j);
 }
-export const CROC_HOMES = crocHomes();
-if (typeof window !== 'undefined') window.crocHomes = () => CROC_HOMES.map((d) => d.clone().multiplyScalar(R)); // (for tests)
 
+const X_AXIS = new THREE.Vector3(1, 0, 0);
 const tangent = (v, up) => v.addScaledVector(up, -v.dot(up)).normalize();
 
 const ALL_CROCS = []; // (set by <Crocodiles />)
 
 /**
  * The largest body of water: water cells on a 1.5 m latitude-longitude grid joined up by flood fill,
- * the biggest kept. inside(dir): whether a spot is in it; lair: its deepest point.
+ * the biggest kept. inside(dir): whether a spot is in it; lair: its middle (farthest from its shores), the giant's nest.
  */
 function largestPool() {
   const step = 1.5 / PLANET.radius, NLAT = Math.round(Math.PI / step), NLON = Math.round((2 * Math.PI) / step);
@@ -220,9 +221,41 @@ function largestPool() {
     if (area > bestArea) { bestArea = area; best = id; bestDeep = deep; }
     id++;
   }
-  return { inside: (dir) => label[cell(dir)] === best, lair: dirOf(bestDeep, new THREE.Vector3()), depth: depth[bestDeep] };
+  // Its middle: the cell farthest from the pool's shores (distance spreading in from its edge cells).
+  const far = new Int32Array(depth.length).fill(-1), queue = [];
+  for (let c = 0; c < depth.length; c++) {
+    if (label[c] !== best) continue;
+    const i = Math.floor(c / NLON), j = c % NLON;
+    const edge = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([di, dj]) => { const a = i + di; return a < 0 || a >= NLAT || label[a * NLON + ((j + dj + NLON) % NLON)] !== best; });
+    if (edge) { far[c] = 0; queue.push(c); }
+  }
+  let middle = bestDeep;
+  for (let h = 0; h < queue.length; h++) {
+    const c = queue[h], i = Math.floor(c / NLON), j = c % NLON;
+    if (far[c] > far[middle] || (far[c] === far[middle] && depth[c] > depth[middle])) middle = c;
+    for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const a = i + di;
+      if (a < 0 || a >= NLAT) continue;
+      const k = a * NLON + ((j + dj + NLON) % NLON);
+      if (label[k] === best && far[k] < 0) { far[k] = far[c] + 1; queue.push(k); }
+    }
+  }
+  return { inside: (dir) => label[cell(dir)] === best, lair: dirOf(middle, new THREE.Vector3()), depth: depth[middle], deepest: dirOf(bestDeep, new THREE.Vector3()) };
 }
 export const POOL = largestPool(); // (also where the marsh grows: Marsh.jsx)
+export const CROC_HOMES = crocHomes();
+if (typeof window !== 'undefined') window.crocHomes = () => CROC_HOMES.map((d) => d.clone().multiplyScalar(R)); // (for tests)
+
+/** Where c may go: the giant only within its pool (deep enough to swim); the others never into it. */
+function mayGo(c, dir) {
+  return c.kind === 'giant' ? POOL.inside(dir) && depthAt(dir) > 1 : !POOL.inside(dir);
+}
+/** Whether the way ahead (along `way`, a few body lengths) is all somewhere c may go. */
+function clearAhead(c, way) {
+  const p = new THREE.Vector3();
+  for (let m = 2; m <= 8; m += 2) if (!mayGo(c, p.copy(c.dir).addScaledVector(way, (m * c.size) / R).normalize())) return false;
+  return true;
+}
 const GIANT = 2; // the pool's crocodile: this many times the others' size
 const PURSUE_CHANCE = 0.5; // each time the bird lands in its pool (in the rain: always)
 const STORMY = 0.3; // rain this heavy over the pond (0 … 1) and it hunts anything in it
@@ -235,7 +268,9 @@ function relocate(c, birdDir) {
     const spot = SHORE_SPOTS[Math.floor(c.r() * SHORE_SPOTS.length)];
     if (spot.angleTo(c.dir) < NEW_WATER || (birdDir && spot.angleTo(birdDir) < CLEAR_OF_BIRD)) continue;
     if (ALL_CROCS.some((o) => o !== c && spot.angleTo(o.dir) < NEW_WATER)) continue;
-    c.home = toMiddle(spot);
+    const home = toMiddle(spot);
+    if (c.kind !== 'giant' && POOL.inside(home)) continue;
+    c.home = home;
     c.dir.copy(c.home);
     c.heading.set(c.r() - 0.5, c.r() - 0.5, c.r() - 0.5);
     tangent(c.heading, c.dir);
@@ -261,8 +296,8 @@ function pickWander(c, swimming) {
       const hop = (WANDER_HOP[0] + c.r() * (WANDER_HOP[1] - WANDER_HOP[0])) / R;
       const spot = c.dir.clone().addScaledVector(t, hop).normalize();
       // The whole way there in water deep enough to swim (checked every 3 m).
-      let clear = depthAt(spot) > SWIM_DEPTH + 0.5;
-      for (let d = 3 / R; clear && d < hop; d += 3 / R) clear = depthAt(mid.copy(c.dir).addScaledVector(t, d).normalize()) > SWIM_DEPTH;
+      let clear = depthAt(spot) > SWIM_DEPTH + 0.5 && mayGo(c, spot);
+      for (let d = 3 / R; clear && d < hop; d += 3 / R) { mid.copy(c.dir).addScaledVector(t, d).normalize(); clear = depthAt(mid) > SWIM_DEPTH && mayGo(c, mid); }
       if (clear) { c.wander.copy(spot); c.wanderT = (hop * R) / WANDER_SWIM * 1.5 + 5; return; }
     }
   }
@@ -294,9 +329,26 @@ const SPECKLE = { value: 110 }; // speckles across the skin's texture, each way
 
 /** Per vertex of the body: 1 on the underside (facing down in the rest pose) … 0 on the back and sides. */
 function bellyWeights(geometry) {
-  const nrm = geometry.attributes.normal;
+  const nrm = geometry.attributes.normal, pos = geometry.attributes.position;
+  geometry.computeBoundingBox();
+  const { min, max } = geometry.boundingBox;
+  // Cut along its length into slices; in each, how low and high the body goes down its middle
+  // (away from the legs).
+  const BINS = 60, lo = new Float32Array(BINS).fill(Infinity), hi = new Float32Array(BINS).fill(-Infinity);
+  const bin = (z) => Math.min(BINS - 1, Math.max(0, Math.floor(((z - min.z) / (max.z - min.z)) * BINS)));
+  const mid = (max.x - min.x) * 0.08, cx = (max.x + min.x) / 2;
+  for (let i = 0; i < pos.count; i++) {
+    if (Math.abs(pos.getX(i) - cx) > mid) continue;
+    const b = bin(pos.getZ(i));
+    lo[b] = Math.min(lo[b], pos.getY(i)); hi[b] = Math.max(hi[b], pos.getY(i));
+  }
   const w = new Float32Array(nrm.count);
-  for (let i = 0; i < nrm.count; i++) w[i] = THREE.MathUtils.smoothstep(-nrm.getY(i), 0.3, 0.75);
+  for (let i = 0; i < nrm.count; i++) {
+    const b = bin(pos.getZ(i));
+    // Facing down, and low in its slice: the belly and under the jaw, not the roof of the mouth.
+    const height = hi[b] > lo[b] ? (pos.getY(i) - lo[b]) / (hi[b] - lo[b]) : 0;
+    w[i] = THREE.MathUtils.smoothstep(-nrm.getY(i), 0.3, 0.75) * (1 - THREE.MathUtils.smoothstep(height, 0.25, 0.4));
+  }
   return w;
 }
 
@@ -318,7 +370,7 @@ function glowingBelly(material) {
         vec3 h = fract( sin( vec3( dot( id, vec2( 127.1, 311.7 ) ), dot( id, vec2( 269.5, 183.3 ) ), dot( id, vec2( 419.2, 371.9 ) ) ) ) * 43758.5453 );
         float r = length( fract( g ) - 0.5 - ( h.xy - 0.5 ) * 0.35 );
         float spot = exp( -r * r * 16.0 ); // a soft glow, no hard edge
-        float lit = smoothstep( h.z - 0.25, h.z + 0.25, vBelly * 0.85 ); // fading in, not switching on
+        float lit = smoothstep( h.z - 0.25, h.z + 0.25, vBelly * 0.85 ) * smoothstep( 0.02, 0.25, vBelly ); // fading in, not switching on; none off the belly
         float bright = lit * spot * ( 0.6 + 0.8 * h.x );
         // Too far off to draw them dot by dot: their average, so they never shimmer.
         float px = max( fwidth( g.x ), fwidth( g.y ) );
@@ -380,7 +432,7 @@ function Croc({ croc }) {
   }, [scene, animations, croc]);
   useEffect(() => () => inst.mixer.stopAllAction(), [inst]);
 
-  const tmp = useMemo(() => ({ up: new THREE.Vector3(), to: new THREE.Vector3(), right: new THREE.Vector3(), m: new THREE.Matrix4(), next: new THREE.Vector3(), snout: new THREE.Vector3(), bird: new THREE.Vector3(), fa: new THREE.Vector3(), fb: new THREE.Vector3(), n: new THREE.Vector3(), fwd: new THREE.Vector3() }), []);
+  const tmp = useMemo(() => ({ up: new THREE.Vector3(), to: new THREE.Vector3(), right: new THREE.Vector3(), m: new THREE.Matrix4(), next: new THREE.Vector3(), snout: new THREE.Vector3(), bird: new THREE.Vector3(), fa: new THREE.Vector3(), fb: new THREE.Vector3(), n: new THREE.Vector3(), fwd: new THREE.Vector3(), pitch: new THREE.Quaternion() }), []);
 
   const play = (name, rate = 1, fade = 0.3) => {
     const a = inst.actions[name];
@@ -496,10 +548,23 @@ function Croc({ croc }) {
         if (swimming) emitSplash(snout.copy(c.dir).addScaledVector(c.heading, (SNOUT * k) / R).setLength(R).add(PLANET.center), up, 8 * k);
       }
       if (c.mode === 'lunge' && c.timer > inst.actions[c.lungeInWater ? 'bite' : 'landbite'].getClip().duration) { c.mode = 'rest'; c.timer = 0; }
+    } else if (c.mode === 'carry' && c.kind === 'giant') {
+      // The giant doesn't run: it sinks back to its nest on the bottom with its catch.
+      c.timer += dt;
+      goal = c.home;
+      speed = c.home.angleTo(c.dir) * R > 2 ? WANDER_SWIM * 1.5 : 0;
     } else if (c.mode === 'carry') {
       // Running off with its catch, until the bird is back (a new bird: the player respawned).
       c.timer += dt;
       tangent(c.away, up);
+      // Headed somewhere it can't go (out of the pool, for the giant; into it, for the others): it
+      // swings round to the nearest way that is clear.
+      if (!clearAhead(c, c.away)) {
+        for (let a = 1; a <= 8; a++) {
+          const way = to.copy(c.away).applyAxisAngle(up, (a % 2 ? 1 : -1) * Math.ceil(a / 2) * 0.4);
+          if (clearAhead(c, way)) { c.away.copy(way); break; }
+        }
+      }
       goal = next.copy(c.dir).addScaledVector(c.away, 0.2);
       speed = swimming ? CARRY_SWIM : CARRY_RUN;
     } else if (c.mode === 'wander') {
@@ -515,7 +580,7 @@ function Croc({ croc }) {
         if (to.lengthSq() > 1e-10 && to.normalize().dot(c.heading) < 0.7) speed *= 0.2;
       }
     } else if (c.mode === 'lair') {
-      // Back to the deepest point of its pool, and down to the bottom, to wait.
+      // Back to its nest in the middle of its pool, and down to the bottom, to wait.
       goal = c.home;
       speed = c.home.angleTo(c.dir) * R > 2 ? WANDER_SWIM * 1.5 : 0;
     } else if (c.mode === 'rest') {
@@ -537,7 +602,7 @@ function Croc({ croc }) {
     if (c.speed > 0.01) {
       next.copy(c.dir).addScaledVector(c.heading, (c.speed * dt) / R).normalize();
       if (c.mode === 'wander' && swimming && depthAt(next) < SWIM_DEPTH) { c.speed = 0; c.wanderT = 0; } // (wandering, it keeps to the water)
-      else if (c.kind === 'giant' && !(POOL.inside(next) && depthAt(next) > 1)) c.speed = 0; // (the giant never leaves its pool)
+      else if (!mayGo(c, next)) { c.speed = 0; if (c.mode === 'wander') c.wanderT = 0; } // (the giant never leaves its pool; the others never enter it)
       else {
         c.dir.copy(next);
         tangent(c.heading, c.dir); // (keep the heading level as it travels round the planet)
@@ -546,7 +611,8 @@ function Croc({ croc }) {
 
     // Lying on the bottom of its pool (the giant, waiting): as on land, still, the body on the slope.
     const ground = PLANET.radius + PLANET.height(c.dir);
-    const onBottom = c.kind === 'giant' && c.mode === 'lair' && c.base !== undefined && c.base < ground + 0.3;
+    const nesting = c.kind === 'giant' && (c.mode === 'lair' || c.mode === 'carry'); // (down to its nest)
+    const onBottom = nesting && c.base !== undefined && c.base < ground + 0.3;
 
     // Animation: swimming strokes in the water, walking gaits on land, matched to its speed.
     if (onBottom) play(c.speed > 0.15 ? 'walk' : 'idle', Math.max(0.4, c.speed / (WALK_PACE * k)), 0.6);
@@ -562,8 +628,11 @@ function Croc({ croc }) {
 
     // How high it rides: in the water low (only its eyes out while it stalks), rising as it
     // bursts; on land, on the ground; in the shallows, on whichever is higher.
-    const yGoal = c.mode === 'lair' ? -(depth + 2) : (c.mode === 'lunge' || c.mode === 'rest' ? SWIM_Y : THREE.MathUtils.lerp(LURK_Y, SWIM_Y, close)) * k;
-    c.y += (yGoal - c.y) * (1 - Math.exp(-2 * dt));
+    const yGoal = nesting ? -(depth + 2) : (c.mode === 'lunge' || c.mode === 'rest' ? SWIM_Y : THREE.MathUtils.lerp(LURK_Y, SWIM_Y, close)) * k;
+    // Stalking in the water: lower, and nose up, so only the head shows; levelling out for the burst.
+    const sunk = swimming && !onBottom && (c.mode === 'stalk' || c.mode === 'watch') ? 1 - close : 0;
+    c.sink = (c.sink ?? 0) + (sunk - (c.sink ?? 0)) * (1 - Math.exp(-2 * dt));
+    c.y += (yGoal - STALK_SINK * k * sunk - c.y) * (1 - Math.exp(-2 * dt));
     const target = Math.max(ground, R + c.y);
     c.base = c.base === undefined ? target : c.base + (target - c.base) * (1 - Math.exp(-8 * dt));
     const rear = c.mode === 'lunge' && c.lungeInWater ? Math.sin(Math.min(1, c.timer / 0.9) * Math.PI) * 0.6 * k : 0;
@@ -584,6 +653,7 @@ function Croc({ croc }) {
     m.makeBasis(fb, c.tilt, fwd);
     const g = group.current;
     g.quaternion.setFromRotationMatrix(m);
+    if (c.sink > 0.001) g.quaternion.multiply(tmp.pitch.setFromAxisAngle(X_AXIS, -STALK_PITCH * c.sink));
     g.position.copy(c.dir).multiplyScalar(c.base + rear).add(PLANET.center);
 
     g.updateMatrixWorld(true); // (its bones where they are this frame: for the catch and the foam)
@@ -627,7 +697,7 @@ export default function Crocodiles() {
     return list;
   }, []);
   useEffect(() => {
-    if (new URLSearchParams(location.search).has('debug')) { window.crocs = crocs; window.__threatPlayer = () => THREAT.player; window.worldTime = WORLD_TIME; window.rainOver = (d) => rainAt(new THREE.Vector3(d.x, d.y, d.z).normalize().multiplyScalar(R), WORLD_TIME.t); } // (for tests)
+    if (new URLSearchParams(location.search).has('debug')) { window.crocs = crocs; window.__threatPlayer = () => THREAT.player; window.worldTime = WORLD_TIME; window.pool = POOL; window.rainOver = (d) => rainAt(new THREE.Vector3(d.x, d.y, d.z).normalize().multiplyScalar(R), WORLD_TIME.t); } // (for tests)
   }, [crocs]);
   return (
     <Suspense fallback={null}>
