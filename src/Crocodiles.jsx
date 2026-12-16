@@ -588,7 +588,8 @@ function Croc({ croc }) {
       mouth.pos.copy(inst.mouthLocal).applyMatrix4(inst.head.matrixWorld);
       inst.head.getWorldQuaternion(mouth.quat).multiply(inst.holdLocal);
       mouth.active = true;
-    } else if (THREAT.mouth.active && !croc.prey) THREAT.mouth.active = false;
+      mouth.owner = c;
+    } else if (THREAT.mouth.active && THREAT.mouth.owner === c) THREAT.mouth.active = false; // (only the one holding the bird lets it go)
 
     // Foam where its body breaks the surface: at each cross-section, how wide the body is at the
     // water's level (an oval section cut by the waterline); then a trail behind it as it swims.
