@@ -10,10 +10,8 @@ import { PLANET, SEA, rng } from './world.js';
 import { COLLIDERS } from './flora.js';
 import { rock } from './Props.jsx';
 import { makeMaterial } from './Grass.jsx';
-import { POOL } from './Crocodiles.jsx';
+import { POOL, MARSH_LENGTH as LENGTH, MARSH_WIDTH as WIDTH, MARSH_FRAME } from './pool.js';
 
-const LENGTH = 60; // m, along the trough
-const WIDTH = 40; // m, across it
 const SPACING = 0.75; // m between clumps where it's thickest
 const SUNK = 0.4; // m: in the water a clump's foot is this far under the surface
 const BANK = 2.5; // m above the sea: no reeds on ground higher than this
@@ -72,32 +70,9 @@ function noise2(x, y, seed) {
   return THREE.MathUtils.lerp(THREE.MathUtils.lerp(h(i, j), h(i + 1, j), u), THREE.MathUtils.lerp(h(i, j + 1), h(i + 1, j + 1), u), v);
 }
 
-/** The marsh's frame at the lair: `along` follows the trough (the deep water's longest spread). */
-function marshFrame() {
-  const up = POOL.lair.clone();
-  const e = new THREE.Vector3(0, 1, 0).cross(up);
-  if (e.lengthSq() < 1e-6) e.set(1, 0, 0);
-  e.normalize();
-  const n = up.clone().cross(e);
-  let sxx = 0, sxy = 0, syy = 0;
-  const p = new THREE.Vector3();
-  const R = PLANET.radius;
-  for (let x = -35; x <= 35; x += 1.5) {
-    for (let y = -35; y <= 35; y += 1.5) {
-      p.copy(up).addScaledVector(e, x / R).addScaledVector(n, y / R).normalize();
-      if (SEA - PLANET.height(p) < 3 || x * x + y * y > 35 * 35) continue;
-      sxx += x * x; sxy += x * y; syy += y * y;
-    }
-  }
-  const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy);
-  const along = e.clone().multiplyScalar(Math.cos(ang)).addScaledVector(n, Math.sin(ang));
-  const across = up.clone().cross(along);
-  return { up, along, across };
-}
-
 /** The boulder beside the nest: where it stands, its shape, and a collider so the bird bumps into it. */
 function makeBoulder() {
-  const { up, across } = marshFrame();
+  const { up, across } = MARSH_FRAME;
   const dir = up.clone().addScaledVector(across, BOULDER_OFF / PLANET.radius).normalize();
   const geometry = rock(rng(4242), { angular: false, moss: false, base: new THREE.Color('#77726a'), detailLevel: 4 });
   const top = BOULDER_SIZE.y * 0.72;
@@ -110,7 +85,7 @@ function makeBoulder() {
 const BOULDER = makeBoulder();
 
 function placeReeds() {
-  const { up, along, across } = marshFrame();
+  const { up, along, across } = MARSH_FRAME;
   const r = rng(29);
   const R = PLANET.radius;
   const out = [];

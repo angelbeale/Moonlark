@@ -4,8 +4,8 @@
 // field of view, or right beside it); then it hunts the same way, and if it loses sight of the bird
 // it makes for where it last saw it and looks a while before wandering off again. The third, 2.4 times
 // their size, keeps to the largest body of water, waiting on the bottom in its middle; each
-// time the bird lands in that water it may (half the time) rise and hunt it, never leaving the pool;
-// while it's raining there, it always does. Catching the bird, it takes it calmly down to its nest.
+// time the bird lands in that water it may (three times in four) rise and hunt it, never leaving the pool;
+// while it's raining there, or when the bird is among the reeds of its marsh, it always does. Catching the bird, it takes it calmly down to its nest.
 // A hunter starts in the middle of a cove, and from there it stalks the bird wherever it goes: swimming low with only its eyes out, wading,
 // walking over land. Slow and patient while far off, it gathers speed as it closes in, and in
 // striking range it makes up its mind: half the time it strikes (a lunge and a snap of the jaws:
@@ -20,6 +20,7 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 import { PLANET, SEA, rng, WORLD_TIME } from './world.js';
 import { rainAt } from './weather.js';
 import { THREAT } from './threats.js';
+import { POOL, inMarsh } from './pool.js';
 import { emitSplash } from './Feathers.jsx';
 import { updateCrocTrail, crocBody, CROC_BODY_N } from './wake.js';
 import { GLOW } from './glow.js';
@@ -134,7 +135,7 @@ function crocHomes() {
   const homes = [];
   while (cands.length && homes.length < COUNT) {
     const c = cands.splice(Math.floor(r() * cands.length), 1)[0];
-    if (homes.every((h) => h.angleTo(c) > 0.55)) homes.push(c);
+    if (homes.every((h) => h.angleTo(c) > 0.55 && POOL.body(toMiddle(h)) !== POOL.body(toMiddle(c)))) homes.push(c);
   }
   return homes.map(toMiddle).filter((h) => !POOL.inside(h));
 }
@@ -183,72 +184,22 @@ const tangent = (v, up) => v.addScaledVector(up, -v.dot(up)).normalize();
 
 const ALL_CROCS = []; // (set by <Crocodiles />)
 
-/**
- * The largest body of water: water cells on a 1.5 m latitude-longitude grid joined up by flood fill,
- * the biggest kept. inside(dir): whether a spot is in it; lair: its middle (farthest from its shores), the giant's nest.
- */
-function largestPool() {
-  const step = 1.5 / PLANET.radius, NLAT = Math.round(Math.PI / step), NLON = Math.round((2 * Math.PI) / step);
-  const cell = (d) => {
-    const i = Math.min(NLAT - 1, Math.max(0, Math.floor(((Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)) + Math.PI / 2) / Math.PI) * NLAT)));
-    const j = Math.floor((((Math.atan2(d.z, d.x) + 2 * Math.PI) % (2 * Math.PI)) / (2 * Math.PI)) * NLON) % NLON;
-    return i * NLON + j;
-  };
-  const dirOf = (c, out) => {
-    const i = Math.floor(c / NLON), j = c % NLON, lat = -Math.PI / 2 + ((i + 0.5) * Math.PI) / NLAT, lon = ((j + 0.5) / NLON) * 2 * Math.PI;
-    return out.set(Math.cos(lat) * Math.cos(lon), Math.sin(lat), Math.cos(lat) * Math.sin(lon));
-  };
-  const d = new THREE.Vector3(), depth = new Float32Array(NLAT * NLON);
-  for (let c = 0; c < depth.length; c++) depth[c] = depthAt(dirOf(c, d));
-  const label = new Int32Array(depth.length).fill(-1);
-  let best = -1, bestArea = 0, bestDeep = -1, id = 0;
-  for (let s = 0; s < depth.length; s++) {
-    if (label[s] >= 0 || depth[s] <= 0.3) continue;
-    let area = 0, deep = s;
-    const stack = [s];
-    label[s] = id;
-    while (stack.length) {
-      const c = stack.pop(), i = Math.floor(c / NLON), j = c % NLON;
-      area += Math.cos(-Math.PI / 2 + ((i + 0.5) * Math.PI) / NLAT);
-      if (depth[c] > depth[deep]) deep = c;
-      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const a = i + di;
-        if (a < 0 || a >= NLAT) continue;
-        const k = a * NLON + ((j + dj + NLON) % NLON);
-        if (label[k] < 0 && depth[k] > 0.3) { label[k] = id; stack.push(k); }
-      }
-    }
-    if (area > bestArea) { bestArea = area; best = id; bestDeep = deep; }
-    id++;
-  }
-  // Its middle: the cell farthest from the pool's shores (distance spreading in from its edge cells).
-  const far = new Int32Array(depth.length).fill(-1), queue = [];
-  for (let c = 0; c < depth.length; c++) {
-    if (label[c] !== best) continue;
-    const i = Math.floor(c / NLON), j = c % NLON;
-    const edge = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([di, dj]) => { const a = i + di; return a < 0 || a >= NLAT || label[a * NLON + ((j + dj + NLON) % NLON)] !== best; });
-    if (edge) { far[c] = 0; queue.push(c); }
-  }
-  let middle = bestDeep;
-  for (let h = 0; h < queue.length; h++) {
-    const c = queue[h], i = Math.floor(c / NLON), j = c % NLON;
-    if (far[c] > far[middle] || (far[c] === far[middle] && depth[c] > depth[middle])) middle = c;
-    for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const a = i + di;
-      if (a < 0 || a >= NLAT) continue;
-      const k = a * NLON + ((j + dj + NLON) % NLON);
-      if (label[k] === best && far[k] < 0) { far[k] = far[c] + 1; queue.push(k); }
-    }
-  }
-  return { inside: (dir) => label[cell(dir)] === best, lair: dirOf(middle, new THREE.Vector3()), depth: depth[middle], deepest: dirOf(bestDeep, new THREE.Vector3()) };
-}
-export const POOL = largestPool(); // (also where the marsh grows: Marsh.jsx)
 export const CROC_HOMES = crocHomes();
 if (typeof window !== 'undefined') window.crocHomes = () => CROC_HOMES.map((d) => d.clone().multiplyScalar(R)); // (for tests)
 
-/** Where c may go: the giant only within its pool (deep enough to swim); the others never into it. */
+/**
+ * Where c may go. One crocodile to a body of water: the giant only within its pool (deep enough to
+ * swim), the others never into it, nor into water another crocodile is in. (Land is open to them.)
+ */
 function mayGo(c, dir) {
-  return c.kind === 'giant' ? POOL.inside(dir) && depthAt(dir) > 1 : !POOL.inside(dir);
+  if (c.kind === 'giant') return POOL.inside(dir) && depthAt(dir) > 1;
+  const b = POOL.body(dir);
+  if (b < 0 || b === POOL.body(c.dir)) return b !== POOL.id;
+  return b !== POOL.id && !taken(b, c);
+}
+/** Whether another crocodile is in body of water b (or has it as its home). */
+function taken(b, c) {
+  return ALL_CROCS.some((o) => o !== c && (POOL.body(o.dir) === b || POOL.body(o.home) === b));
 }
 /** Whether the way ahead (along `way`, a few body lengths) is all somewhere c may go. */
 function clearAhead(c, way) {
@@ -258,7 +209,7 @@ function clearAhead(c, way) {
 }
 const GIANT = 2.4; // the pool's crocodile: this many times the others' size
 const HOMEWARD = 0.9; // m/s: the giant's unhurried swim home to its nest with a catch
-const PURSUE_CHANCE = 0.5; // each time the bird lands in its pool (in the rain: always)
+const PURSUE_CHANCE = 0.75; // each time the bird lands in its pool (in the rain, or among the marsh reeds: always)
 const STORMY = 0.3; // rain this heavy over the pond (0 … 1) and it hunts anything in it
 const NEW_WATER = 0.6; // rad (60 m): a fresh start is at least this far from where it was...
 const CLEAR_OF_BIRD = 0.4; // ...and this far from the bird
@@ -270,7 +221,7 @@ function relocate(c, birdDir) {
     if (spot.angleTo(c.dir) < NEW_WATER || (birdDir && spot.angleTo(birdDir) < CLEAR_OF_BIRD)) continue;
     if (ALL_CROCS.some((o) => o !== c && spot.angleTo(o.dir) < NEW_WATER)) continue;
     const home = toMiddle(spot);
-    if (c.kind !== 'giant' && POOL.inside(home)) continue;
+    if (c.kind !== 'giant' && (POOL.inside(home) || taken(POOL.body(home), c))) continue; // (water of its own)
     c.home = home;
     c.dir.copy(c.home);
     c.heading.set(c.r() - 0.5, c.r() - 0.5, c.r() - 0.5);
@@ -502,10 +453,12 @@ function Croc({ croc }) {
       const birdIn = alive && POOL.inside(bird) && p.pos.distanceTo(PLANET.center) - R < 0.6;
       // In the rain it hunts whatever is in its pond, every time.
       const raining = birdIn && rainAt(to.copy(bird).multiplyScalar(R), WORLD_TIME.t) > STORMY;
-      if (raining) c.pursuing = true;
+      // Among the reeds of its marsh (low, on the water or the bank): always.
+      const inReeds = alive && low && inMarsh(bird);
+      if (raining || inReeds) c.pursuing = true;
       else if (birdIn && !c.birdWasIn) c.pursuing = c.r() < PURSUE_CHANCE;
       c.birdWasIn = birdIn;
-      if (c.pursuing && !(alive && POOL.inside(bird))) c.pursuing = false;
+      if (c.pursuing && !(alive && (POOL.inside(bird) || inReeds))) c.pursuing = false;
       knows = alive && c.pursuing;
       if (!knows && (c.mode === 'stalk' || c.mode === 'watch')) c.mode = 'lair';
       if (knows && c.mode === 'lair') { c.mode = 'stalk'; c.timer = 0; }
@@ -631,8 +584,9 @@ function Croc({ croc }) {
     // How high it rides: in the water low (only its eyes out while it stalks), rising as it
     // bursts; on land, on the ground; in the shallows, on whichever is higher.
     const yGoal = nesting ? -(depth + 2) : (c.mode === 'lunge' || c.mode === 'rest' ? SWIM_Y : THREE.MathUtils.lerp(LURK_Y, SWIM_Y, close)) * k;
-    // Stalking in the water: lower, and nose up, so only the head shows; levelling out for the burst.
-    const sunk = swimming && !onBottom && (c.mode === 'stalk' || c.mode === 'watch') ? 1 - close : 0;
+    // In the water: lower, and nose up, so only the head shows (stalking, roaming, resting, carrying);
+    // levelling out for the burst.
+    const sunk = swimming && !onBottom && !nesting && c.mode !== 'lunge' ? 1 - close : 0;
     c.sink = (c.sink ?? 0) + (sunk - (c.sink ?? 0)) * (1 - Math.exp(-2 * dt));
     c.y += (yGoal - STALK_SINK * k * sunk - c.y) * (1 - Math.exp(-(c.mode === 'carry' && nesting ? 0.6 : 2) * dt)); // (sinking home slowly)
     const target = Math.max(ground, R + c.y);
@@ -699,7 +653,7 @@ export default function Crocodiles() {
     return list;
   }, []);
   useEffect(() => {
-    if (new URLSearchParams(location.search).has('debug')) { window.crocs = crocs; window.__threatPlayer = () => THREAT.player; window.worldTime = WORLD_TIME; window.pool = POOL; window.rainOver = (d) => rainAt(new THREE.Vector3(d.x, d.y, d.z).normalize().multiplyScalar(R), WORLD_TIME.t); } // (for tests)
+    if (new URLSearchParams(location.search).has('debug')) { window.crocs = crocs; window.__threatPlayer = () => THREAT.player; window.worldTime = WORLD_TIME; window.pool = POOL; window.inMarsh = inMarsh; window.rainOver = (d) => rainAt(new THREE.Vector3(d.x, d.y, d.z).normalize().multiplyScalar(R), WORLD_TIME.t); } // (for tests)
   }, [crocs]);
   return (
     <Suspense fallback={null}>
