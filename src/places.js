@@ -22,6 +22,11 @@ export const GUARD_RANGE = 30; // m, across the ground from the guard, wherever 
 // planet's others, but out whenever it's raining there, by day too, as well as at night.
 export const RAIN_FIREFLIES = new THREE.Vector3(0.87866, 0.47183, 0.07303).normalize();
 
+// Garden plants taken out by the user (planetGarden.js): the plant set out nearest each spot.
+export const GARDEN_REMOVED = [
+  new THREE.Vector3(0.87911, 0.43144, -0.20257).normalize(), // a column shrub 7 m from the bird's start
+];
+
 // The garden's walkway runs from here (the hunter's earlier start, 50 m out) to the bird's start:
 // kept as it was when the user approved the garden, so the planting stays the same.
 export const GARDEN_WAY_FROM = new THREE.Vector3(0.80024, 0.47435, 0.36689).normalize();

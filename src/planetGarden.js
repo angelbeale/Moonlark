@@ -13,7 +13,7 @@ import { PLANET, SEA, startDirection } from './world.js';
 import { rng, ISLAND_SCALE } from './island.js';
 import { PLANT_SIZE, SHRUB } from './islandPlants.js';
 import { FLORA } from './flora.js';
-import { GARDEN_WAY_FROM, gardenGreen, gardenDir, gardenXZ } from './places.js';
+import { GARDEN_WAY_FROM, GARDEN_REMOVED, gardenGreen, gardenDir, gardenXZ } from './places.js';
 
 const pick = (rand, list) => new THREE.Color(list[Math.floor(rand() * list.length)]);
 
@@ -100,12 +100,14 @@ function grow() {
   const volume = (x, z, r, lift, color, tex, kind) => {
     if (!dryLand(x, z) || !open(x, z, r)) return false;
     const [up, g] = surface(x, z);
-    foliage.push({ p: up.clone().multiplyScalar(g + lift * S), r: r * S, color, up, unit: 1 / S, tex, kind });
+    foliage.push({ p: up.clone().multiplyScalar(g + lift * S), r: r * S, color, up, unit: 1 / S, tex, kind, from: here });
     return true;
   };
 
   // One plant of a kind, of size s (study units: the spread of a moon shrub).
+  let here = null; // (the plant being set out: its spot, for taking it out by hand below)
   function plant(kind, x, z, s) {
+    here = gardenDir(x, z);
     const color = () => pick(rand, kind.colors);
     let top = s; // (how high its blossom sits)
     if (kind.shape === 'mound') {
@@ -142,7 +144,7 @@ function grow() {
         const fx = x + Math.cos(ang) * dd, fz = z + Math.sin(ang) * dd, lift = top * (0.6 + rand() * 0.5), fs = (0.22 + rand() * 0.12) * K;
         if (!open(fx, fz, 0)) continue;
         const [up, g] = surface(fx, fz);
-        flowers.push({ p: up.clone().multiplyScalar(g + lift * S), size: fs * S, color: pick(rand, colors), up });
+        flowers.push({ p: up.clone().multiplyScalar(g + lift * S), size: fs * S, color: pick(rand, colors), up, from: here });
       }
     }
   }
@@ -198,5 +200,8 @@ function grow() {
     k++;
   }
 
-  return { foliage, flowers, twigs };
+  // Plants taken out by hand: every leafy volume and blossom of a plant set out within a metre of
+  // one of these spots.
+  const gone = (it) => it.from && GARDEN_REMOVED.some((q) => q.angleTo(it.from) * PLANET.radius < 1);
+  return { foliage: foliage.filter((v) => !gone(v)), flowers: flowers.filter((f) => !gone(f)), twigs };
 }
