@@ -59,6 +59,9 @@ const SWIM_DEPTH = 1.35; // m of water: deeper than this it swims, shallower it 
 const LURK_Y = -1.12; // m: the model's origin below the surface while stalking (eyes just out)
 const SWIM_Y = -0.98; // ...while swimming hard
 const STALK_SINK = 0.85; // m: stalking, it sinks this much more...
+const DIVE = 1.1; // m: fully under, it rides this much deeper than its usual level (and level, not nose up)
+const DIVE_DEPTH = 3.2; // m of water it needs to go fully under (at the others' size)
+const POSTURE_TIME = [8, 20]; // s: how long it keeps to one way of swimming before choosing again
 const STALK_PITCH = 0.32; // rad: ...nose up, so only its head is out: back and tail under the water
 const SNOUT = 4.5; // m ahead of the origin: the snout (scaled)
 // Its outline at the waterline (for the foam): cross-sections down its length, snout to tail tip,
@@ -588,9 +591,21 @@ function Croc({ croc }) {
     const yGoal = nesting ? -(depth + 2) : (c.mode === 'lunge' || c.mode === 'rest' ? SWIM_Y : THREE.MathUtils.lerp(LURK_Y, SWIM_Y, close)) * k;
     // In the water: lower, and nose up, so only the head shows (stalking, roaming, resting, carrying);
     // levelling out for the burst.
-    const sunk = swimming && !onBottom && !nesting && c.mode !== 'lunge' ? 1 - close : 0;
+    // How it swims, chosen afresh every so often: mostly head out; three times in ten fully under
+    // (where it's deep enough); one in ten at its old level, back out of the water.
+    c.postureT = (c.postureT ?? 0) - dt;
+    if (c.postureT <= 0) {
+      const roll = c.r();
+      c.posture = roll < 0.3 ? 'under' : roll < 0.4 ? 'high' : 'head';
+      c.postureT = POSTURE_TIME[0] + c.r() * (POSTURE_TIME[1] - POSTURE_TIME[0]);
+    }
+    const afloat = swimming && !onBottom && !nesting && c.mode !== 'lunge';
+    const posture = c.posture === 'under' && depth < DIVE_DEPTH * k ? 'head' : c.posture;
+    const sunk = afloat && posture === 'head' ? 1 - close : 0;
+    const dive = afloat && posture === 'under' ? 1 - close : 0;
+    c.dive = (c.dive ?? 0) + (dive - (c.dive ?? 0)) * (1 - Math.exp(-1 * dt));
     c.sink = (c.sink ?? 0) + (sunk - (c.sink ?? 0)) * (1 - Math.exp(-2 * dt));
-    c.y += (yGoal - STALK_SINK * k * sunk - c.y) * (1 - Math.exp(-(c.mode === 'carry' && nesting ? 0.6 : 2) * dt)); // (sinking home slowly)
+    c.y += (yGoal - (STALK_SINK * sunk + (STALK_SINK + DIVE) * c.dive) * k - c.y) * (1 - Math.exp(-(c.mode === 'carry' && nesting ? 0.6 : 2) * dt)); // (sinking home slowly)
     const target = Math.max(ground, R + c.y);
     c.base = c.base === undefined ? target : c.base + (target - c.base) * (1 - Math.exp(-8 * dt));
     const rear = c.mode === 'lunge' && c.lungeInWater ? Math.sin(Math.min(1, c.timer / 0.9) * Math.PI) * 0.6 * k : 0;
