@@ -22,7 +22,7 @@ import {
 } from './world.js';
 import { shoreType } from './world.js';
 import { WAKE_GLSL, wakePlanet, CROC_WAKE_GLSL, crocBody, crocTrailPts } from './wake.js';
-import { MOONS } from './world.js';
+import { MOONS, DEEPEN_TEXTURE, DEEPEN_SCALE } from './world.js';
 
 const C = {
   // Volcanic shores: grey and black sand, darker where wet, a dark seabed under deep water.
@@ -178,11 +178,12 @@ function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = fa
  */
 function makeWaterMaterial() {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.06, metalness: 0, transparent: true, side: THREE.DoubleSide, depthWrite: false });
-  mat.userData.uniforms = { uTime: { value: 0 }, uSky: { value: new THREE.Color('#9cc3e0') }, uWake: { value: wakePlanet }, uCrocBody: { value: crocBody }, uCrocTrail: { value: crocTrailPts } };
+  mat.userData.uniforms = { uTime: { value: 0 }, uSky: { value: new THREE.Color('#9cc3e0') }, uWake: { value: wakePlanet }, uCrocBody: { value: crocBody }, uCrocTrail: { value: crocTrailPts }, uDeepen: { value: DEEPEN_TEXTURE() } };
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, mat.userData.uniforms);
     shader.fragmentShader = /* glsl */ `uniform float uTime;
 uniform vec3 uSky;
+uniform sampler2D uDeepen; // the giant's pond, deepened (world.js): by latitude and longitude
 ${WAKE_GLSL}
 ${CROC_WAKE_GLSL}
 ` + shader.fragmentShader.replace('#include <lights_pars_begin>', `#include <lights_pars_begin>
@@ -196,7 +197,9 @@ float wRipple( vec3 p ) {
         '#include <color_fragment>',
         `#include <color_fragment>
         vec3 wUp = normalize( vPlanetWorld );
-        float wDepth = max( 0.0, -cnpHeight( wUp ) ); // sea level is 0
+        // (Sea level is 0. The giant's pond is deeper than the waves make it: world.js pondDeepening.)
+        vec2 wLL = vec2( fract( atan( wUp.z, wUp.x ) / 6.28318 + 1.0 ), asin( clamp( wUp.y, -1.0, 1.0 ) ) / 3.14159 + 0.5 );
+        float wDepth = max( 0.0, -cnpHeight( wUp ) + texture2D( uDeepen, wLL ).r * ${DEEPEN_SCALE.toFixed(3)} );
         float wCosV = dot( wUp, normalize( cameraPosition - vPlanetWorld ) ); // 1 looking straight down, 0 grazing
         {
           // Open ocean, not a lagoon: dark slate-green over the black sand, falling away fast to

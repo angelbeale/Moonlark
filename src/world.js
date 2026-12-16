@@ -231,7 +231,124 @@ function shoreShape(h, d) {
   const ledge = step01(0.5 + 0.5 * Math.sin(d.x * 23 - d.y * 17 + 0.7) * Math.sin(d.z * 21 + d.y * 5), 0.35, 0.75);
   return h + c * rise * (slope1 + (tiered - slope1) * ledge);
 }
-const planetHeight = (d) => shoreShape(PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVES, d), d) + (CRATERS.length ? craterHeight(d) : 0);
+/** The planet's ground as the waves and shores make it (before the giant's pond is deepened). */
+const rawHeight = (d) => shoreShape(PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVES, d), d);
+
+/*
+ * The giant's pond, deepened (user, 2026-12-16): deep enough all through for the giant to lurk
+ * unseen, without moving its shore. Over the pond's water only, the floor is lowered where it's
+ * shallower than POND_MIN_DEPTH, that minimum ramping in from nothing at the water's edge to the full
+ * depth POND_RAMP in from it; deeper water is left as it is (so its deepest point, the giant's
+ * nest, stays where it was). Worked out on a 1.5 m latitude-longitude grid (the same as pool.js
+ * finds the pond on) and smoothed between its points. The sea's shader reads the same grid
+ * (DEEPEN_TEXTURE) to see the water's real depth.
+ */
+const POND_MIN_DEPTH = 5; // m
+const POND_HALF = 0.5; // ...and then only this share of that lowering (user: halfway between the old pond and the full deepening)
+const POND_RAMP = 4; // m in from the water's edge (a steeper bank under the water; the shore itself stays put)
+const DEEP_STEP = 1.5 / PLANET_RADIUS;
+const DEEP_NLAT = Math.round(Math.PI / DEEP_STEP), DEEP_NLON = Math.round((2 * Math.PI) / DEEP_STEP);
+let DEEPEN = null; // { E: lowering per grid point (m), cap: { dir, cos } around the pond }
+function deepenField() {
+  if (DEEPEN) return DEEPEN;
+  const NLAT = DEEP_NLAT, NLON = DEEP_NLON, N = NLAT * NLON;
+  const dirOf = (c, out) => {
+    const i = Math.floor(c / NLON), j = c % NLON, lat = -Math.PI / 2 + ((i + 0.5) * Math.PI) / NLAT, lon = ((j + 0.5) / NLON) * 2 * Math.PI;
+    return out.set(Math.cos(lat) * Math.cos(lon), Math.sin(lat), Math.cos(lat) * Math.sin(lon));
+  };
+  const v = new THREE.Vector3(), w = new THREE.Vector3();
+  const depth = new Float32Array(N);
+  for (let c = 0; c < N; c++) depth[c] = SEA - rawHeight(dirOf(c, v));
+  // The largest body of water (as pool.js finds it).
+  const label = new Int32Array(N).fill(-1);
+  let bestId = -1, bestArea = 0, id = 0;
+  for (let s0 = 0; s0 < N; s0++) {
+    if (label[s0] >= 0 || depth[s0] <= 0.3) continue;
+    let area = 0;
+    const stack = [s0];
+    label[s0] = id;
+    while (stack.length) {
+      const c = stack.pop(), i = Math.floor(c / NLON), j = c % NLON;
+      area += Math.cos(-Math.PI / 2 + ((i + 0.5) * Math.PI) / NLAT);
+      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const a = i + di;
+        if (a < 0 || a >= NLAT) continue;
+        const k = a * NLON + ((j + dj + NLON) % NLON);
+        if (label[k] < 0 && depth[k] > 0.3) { label[k] = id; stack.push(k); }
+      }
+    }
+    if (area > bestArea) { bestArea = area; bestId = id; }
+    id++;
+  }
+  // How far in from the water's edge each of its points is: a spread inward from the dry ground
+  // round it, by the true distance between neighbouring points.
+  const inward = new Float32Array(N).fill(Infinity);
+  const queue = [];
+  for (let c = 0; c < N; c++) if (label[c] !== bestId) { inward[c] = 0; }
+  for (let c = 0; c < N; c++) {
+    if (label[c] !== bestId) continue;
+    const i = Math.floor(c / NLON), j = c % NLON;
+    for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const a = i + di;
+      if (a < 0 || a >= NLAT) continue;
+      if (label[a * NLON + ((j + dj + NLON) % NLON)] !== bestId) { inward[c] = 0.75; queue.push(c); break; } // (half a step in)
+    }
+  }
+  for (let qi = 0; qi < queue.length; qi++) {
+    const c = queue[qi], i = Math.floor(c / NLON), j = c % NLON;
+    dirOf(c, v);
+    for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+      const a = i + di;
+      if ((!di && !dj) || a < 0 || a >= NLAT) continue;
+      const k = a * NLON + ((j + dj + NLON) % NLON);
+      if (label[k] !== bestId) continue;
+      const dd = inward[c] + v.angleTo(dirOf(k, w)) * PLANET_RADIUS;
+      if (dd < inward[k]) { inward[k] = dd; queue.push(k); }
+    }
+  }
+  const E = new Float32Array(N);
+  const centre = new THREE.Vector3();
+  for (let c = 0; c < N; c++) {
+    if (label[c] !== bestId) continue;
+    const goal = POND_MIN_DEPTH * THREE.MathUtils.smoothstep(inward[c], 0.75, POND_RAMP);
+    E[c] = POND_HALF * Math.max(0, goal - depth[c]);
+    centre.add(dirOf(c, v));
+  }
+  centre.normalize();
+  let cos = 1;
+  for (let c = 0; c < N; c++) if (E[c] > 0) cos = Math.min(cos, dirOf(c, v).dot(centre));
+  DEEPEN = { E, cap: { dir: centre, cos: Math.cos(Math.acos(cos) + 3 * DEEP_STEP) } };
+  return DEEPEN;
+}
+/** How much the giant's pond's floor is lowered under direction d (m; 0 everywhere else). */
+export function pondDeepening(d) {
+  const { E, cap } = deepenField();
+  if (d.x * cap.dir.x + d.y * cap.dir.y + d.z * cap.dir.z < cap.cos) return 0;
+  const fi = ((Math.asin(Math.max(-1, Math.min(1, d.y))) + Math.PI / 2) / Math.PI) * DEEP_NLAT - 0.5;
+  const fj = ((((Math.atan2(d.z, d.x) + 2 * Math.PI) % (2 * Math.PI)) / (2 * Math.PI)) * DEEP_NLON) - 0.5;
+  const i0 = Math.max(0, Math.min(DEEP_NLAT - 1, Math.floor(fi))), i1 = Math.min(DEEP_NLAT - 1, i0 + 1), ti = Math.max(0, Math.min(1, fi - i0));
+  const j0f = Math.floor(fj), tj = fj - j0f, j0 = ((j0f % DEEP_NLON) + DEEP_NLON) % DEEP_NLON, j1 = (j0 + 1) % DEEP_NLON;
+  const at = (i, j) => E[i * DEEP_NLON + j];
+  return (at(i0, j0) * (1 - tj) + at(i0, j1) * tj) * (1 - ti) + (at(i1, j0) * (1 - tj) + at(i1, j1) * tj) * ti;
+}
+/** The deepening as a texture (latitude down v, longitude across u, 0–255 for 0–POND_MIN_DEPTH m), for the sea's shader. */
+let deepenTexture = null;
+export function DEEPEN_TEXTURE() {
+  if (deepenTexture) return deepenTexture;
+  const { E } = deepenField();
+  const data = new Uint8Array(E.length);
+  for (let c = 0; c < E.length; c++) data[c] = Math.round(Math.min(1, E[c] / POND_MIN_DEPTH) * 255);
+  deepenTexture = new THREE.DataTexture(data, DEEP_NLON, DEEP_NLAT, THREE.RedFormat, THREE.UnsignedByteType);
+  deepenTexture.wrapS = THREE.RepeatWrapping;
+  deepenTexture.magFilter = deepenTexture.minFilter = THREE.LinearFilter;
+  deepenTexture.needsUpdate = true;
+  return deepenTexture;
+}
+export const DEEPEN_SCALE = POND_MIN_DEPTH; // (the texture's 1 in metres)
+
+/** The planet's ground under ground in the old way (no pond deepening): for things placed by the shape it had (flora, the marsh). */
+export const PLANET_RAW_HEIGHT = (d) => rawHeight(d) + (CRATERS.length ? craterHeight(d) : 0);
+const planetHeight = (d) => rawHeight(d) - pondDeepening(d) + (CRATERS.length ? craterHeight(d) : 0);
 
 export const PLANET = {
   name: 'Planet',

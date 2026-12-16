@@ -2,7 +2,7 @@
 // broadleaf/birch/pine forest in the lowlands (denser in forest patches), pines, birches and
 // dead snags higher up, bare rock on steep and alpine ground, and boulders on the moon.
 import * as THREE from 'three';
-import { PLANET, SEA, rng, randomUnit, shoreType } from './world.js';
+import { PLANET, SEA, rng, randomUnit, shoreType, PLANET_RAW_HEIGHT } from './world.js';
 import { forestNoise, canopyMask, zones } from './canopy.js';
 import { gardenGreenAt } from './places.js';
 
@@ -283,7 +283,19 @@ function generateCanopyTrees() {
 const REMOVED = [[0.87969, 0.47541, -0.01092], [0.88947, 0.44934, -0.08326]].map((d) => new THREE.Vector3(...d).normalize());
 // And in the garden (places.js, planetGarden.js) the moon-style planting takes the place of the
 // planet's own bushes; its trees and rocks stay.
-export const FLORA = generatePlanet() // the island moon's plants are its own (see IslandPlants.jsx)
+// Placed by the ground's shape before the giant's pond was deepened (world.js), so every choice
+// (and the random numbers behind them) comes out as before: deepened, the pond's kelp, coral and
+// rocks would reshuffle the planting the whole planet over. Then those in the pond settle down onto
+// its new floor.
+function placedOnRawGround() {
+  const height = PLANET.height;
+  PLANET.height = PLANET_RAW_HEIGHT;
+  let out;
+  try { out = generatePlanet(); } finally { PLANET.height = height; }
+  for (const it of out) if (it.body === PLANET) it.base.copy(it.dir).multiplyScalar(PLANET.radius + PLANET.height(it.dir));
+  return out;
+}
+export const FLORA = placedOnRawGround() // the island moon's plants are its own (see IslandPlants.jsx)
   .filter((t) => !(t.body === PLANET && REMOVED.some((d) => d.angleTo(t.dir) < 1e-4)))
   .filter((t) => !(t.body === PLANET && /ush|twig/.test(t.species) && gardenGreenAt(t.dir) > 0.05));
 export { forestNoise, slopeAt };
