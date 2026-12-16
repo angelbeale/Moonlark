@@ -5,9 +5,9 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { Character, useCharacterRefs, animateCharacter } from './Bird.jsx';
 import { COLLIDERS, FLORA } from './flora.js';
 import * as THREE from 'three';
-import Feathers, { emitImpact, emitCrash, emitSplash } from './Feathers.jsx';
+import Feathers, { emitImpact, emitCrash, emitSplash, clearDebris } from './Feathers.jsx';
 import { updateWake } from './wake.js';
-import Craters, { addCrater } from './Craters.jsx';
+import Craters, { addCrater, clearCraters } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import {
   VIEW, islandToWorld, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, WORLD_TIME, moonCenterAt, moonSpinAt, MOON_REACH, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
@@ -308,6 +308,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       // M: start again on the moon, by the pond (for looking the island over).
       if (e.code === 'KeyM' && !paused.current && !e.repeat) {
         st.current = moonSpawnState();
+        clearDebris();
+        clearCraters();
         return;
       }
       keys.current[e.code] = true;
@@ -481,6 +483,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       s.vel.set(0, 0, 0);
       if (s.broken > RESPAWN_DELAY) {
         st.current = spawnState();
+        clearDebris(); // no trace of where it died: no feathers, no crater
+        clearCraters();
         return;
       }
     }

@@ -146,6 +146,18 @@ export function addCrater(point) {
   updateGrassForCraters();
 }
 
+/** A fresh start: every crater fills in again, the ground and grass as they were. */
+export function clearCraters() {
+  if (!CRATERS.length) return;
+  const gone = CRATERS.splice(0);
+  for (const m of meshes.splice(0)) {
+    m.removeFromParent();
+    m.geometry.dispose();
+  }
+  for (const c of gone) refreshTerrain(c.dir);
+  updateGrassForCraters();
+}
+
 export default function Craters() {
   const ref = useRef();
   useEffect(() => {

@@ -100,6 +100,13 @@ export function emitCrash(at, normal, vel) {
   for (let i = 0; i < 60; i++) spawnDust(at, normal, impact);
 }
 
+/** A fresh start: every feather, puff of dust and splash vanishes at once, leaving no trace of the crash. */
+export function clearDebris() {
+  for (const f of feathers) f.alive = false;
+  for (const p of dust) p.alive = false;
+  for (const p of splash) p.alive = false;
+}
+
 function spawnSplash(at, up, froth) {
   const p = splash[nextSplash];
   nextSplash = (nextSplash + 1) % MAX_SPLASH;
