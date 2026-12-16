@@ -1,4 +1,5 @@
-// The crocodiles. The first is a hunter that always knows where the bird is. The second wanders
+// The crocodiles. The first is a hunter that always knows where the bird is while it's within
+// HUNT_RANGE (farther off, it roams the water like the second until the bird comes back). The second wanders
 // from water to water and knows nothing of the bird until it sees it (within SIGHT, inside its
 // field of view, or right beside it); then it hunts the same way, and if it loses sight of the bird
 // it makes for where it last saw it and looks a while before wandering off again. The third, twice
@@ -35,6 +36,7 @@ const ATTACK_CHANCE = 0.5; // each time it is in striking range and decides
 const RECONSIDER = 3; // s: after letting the bird be, it holds still and watches this long
 // The wanderer: what it can see, how long it remembers, how it roams.
 const SIGHT = 35; // m
+const HUNT_RANGE = 200; // m across the planet: the hunter stalks a bird this close (it lets go at HUNT_RANGE + 10)
 const FOV = THREE.MathUtils.degToRad(120); // its field of view, all told
 const FEEL = 4; // m: a bird this close it notices whichever way it faces
 const MEMORY = 5; // s: after losing sight of the bird it hunts where it last saw it this long
@@ -414,7 +416,12 @@ function Croc({ croc }) {
     // What it knows of the bird. The hunter always knows. The wanderer knows only what it sees,
     // and remembers where it last saw it for a while.
     let knows = alive;
-    if (c.kind === 'wanderer') {
+    if (c.kind === 'hunter') {
+      const hunting = c.mode === 'stalk' || c.mode === 'watch';
+      knows = alive && dist < HUNT_RANGE + (hunting ? 10 : 0);
+      if (!knows && hunting) { c.mode = 'wander'; c.wanderT = 0; c.pause = 0; }
+      if (knows && c.mode === 'wander') { c.mode = 'stalk'; c.timer = 0; }
+    } else if (c.kind === 'wanderer') {
       c.sees = false;
       if (alive) {
         const eye = to.copy(c.dir).multiplyScalar((c.base ?? R) + 1).add(PLANET.center);
