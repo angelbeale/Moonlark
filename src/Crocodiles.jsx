@@ -290,7 +290,7 @@ function makeCroc(home, i) {
 // pattern. Faint by day, brighter at night, as the bird's feathers are.
 const BELLY_GLOW = new THREE.Color('#5dffd0');
 const bellyStrength = { value: 0 };
-const SPECKLE = { value: 180 }; // speckles across the skin's texture, each way
+const SPECKLE = { value: 110 }; // speckles across the skin's texture, each way
 
 /** Per vertex of the body: 1 on the underside (facing down in the rest pose) … 0 on the back and sides. */
 function bellyWeights(geometry) {
@@ -310,14 +310,22 @@ function glowingBelly(material) {
       '#include <emissivemap_fragment>',
       `#include <emissivemap_fragment>
       {
-        // Speckles: a scatter of glowing dots over the skin (cells of its texture, each with its own
-        // chance, place and brightness), thick down the middle of the belly, thinning up the sides.
+        // Speckles: soft glowing dots over the skin (cells of its texture, each with its own chance,
+        // place and brightness), thick down the middle of the belly and fading out up the sides, over
+        // a faint even glow, and brightest on the pale scales, so they sit in the skin.
         vec2 g = vMapUv * uSpeckle;
         vec2 id = floor( g );
         vec3 h = fract( sin( vec3( dot( id, vec2( 127.1, 311.7 ) ), dot( id, vec2( 269.5, 183.3 ) ), dot( id, vec2( 419.2, 371.9 ) ) ) ) * 43758.5453 );
-        float spot = 1.0 - smoothstep( 0.1, 0.24, length( fract( g ) - 0.5 - ( h.xy - 0.5 ) * 0.45 ) );
-        float lit = step( h.z, vBelly * 0.85 );
-        totalEmissiveRadiance += uBellyColor * uBellyGlow * spot * lit * ( 1.0 + 1.8 * h.x );
+        float r = length( fract( g ) - 0.5 - ( h.xy - 0.5 ) * 0.35 );
+        float spot = exp( -r * r * 16.0 ); // a soft glow, no hard edge
+        float lit = smoothstep( h.z - 0.25, h.z + 0.25, vBelly * 0.85 ); // fading in, not switching on
+        float bright = lit * spot * ( 0.6 + 0.8 * h.x );
+        // Too far off to draw them dot by dot: their average, so they never shimmer.
+        float px = max( fwidth( g.x ), fwidth( g.y ) );
+        bright = mix( bright, lit * 0.16, smoothstep( 0.3, 0.8, px ) );
+        float skin = dot( diffuseColor.rgb, vec3( 0.3, 0.59, 0.11 ) ); // the scale's own lightness
+        float glow = bright * ( 0.4 + 1.4 * skin ) + vBelly * vBelly * 0.04;
+        totalEmissiveRadiance += uBellyColor * uBellyGlow * glow * 1.1;
       }`,
     );
   };
