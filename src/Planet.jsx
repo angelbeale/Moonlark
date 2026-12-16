@@ -22,8 +22,7 @@ import {
 } from './world.js';
 import { shoreType } from './world.js';
 import { WAKE_GLSL, wakePlanet, CROC_WAKE_GLSL, crocBody, crocTrailPts } from './wake.js';
-import { islandGeometry } from './island.js';
-import { ISLAND_TO_MOON } from './world.js';
+import { MOONS } from './world.js';
 
 const C = {
   // Volcanic shores: grey and black sand, darker where wet, a dark seabed under deep water.
@@ -388,28 +387,28 @@ function HorizonGlow() {
   );
 }
 
-/** The island moon's ground: the BLDG study island (see island.js), its planted top toward the planet. */
-function IslandGround() {
+/** A moon's ground: its island (see island.js), its planted top toward the planet. */
+function IslandGround({ moon }) {
   const geometry = useMemo(() => {
-    const g = islandGeometry().applyMatrix4(ISLAND_TO_MOON);
+    const g = moon.island.islandGeometry().applyMatrix4(moon.toMoon);
     g.computeBoundingSphere();
     return g;
-  }, []);
+  }, [moon]);
   return <mesh geometry={geometry} material={MOON_MATERIAL} />;
 }
 
-/** The moon (the floating island) and everything on it, carried along its orbit every frame. */
-function Moon() {
+/** A moon (a floating island) and everything on it, carried along its orbit every frame. */
+function Moon({ moon }) {
   const ref = useRef();
   useFrame(() => {
-    ref.current.position.copy(MOON.center);
-    ref.current.quaternion.copy(MOON.quat);
-    if (window.__moonGroup !== ref.current && new URLSearchParams(location.search).has('debug')) window.__moonGroup = ref.current; // (for tests)
+    ref.current.position.copy(moon.center);
+    ref.current.quaternion.copy(moon.quat);
+    if (moon === MOON && window.__moonGroup !== ref.current && new URLSearchParams(location.search).has('debug')) window.__moonGroup = ref.current; // (for tests)
   });
   return (
     <group ref={ref}>
-      <IslandGround />
-      <IslandPlants />
+      <IslandGround moon={moon} />
+      <IslandPlants moon={moon} />
     </group>
   );
 }
@@ -427,8 +426,8 @@ export default function World() {
       <Marsh />
       <GroundFuzz />
       <Glow />
-      <Moon />
-      <Beam />
+      {MOONS.map((m) => <Moon key={m.name} moon={m} />)}
+      {MOONS.map((m) => <Beam key={m.name} moon={m} />)}
       {MARCH_CLOUDS ? <Clouds /> : <PuffClouds />}
     </group>
   );

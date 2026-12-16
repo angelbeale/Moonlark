@@ -2,7 +2,7 @@
 // Each body's terrain mesh, the player's ground collision and prop placement all use the
 // same height function, so what you see is exactly what you walk on.
 import * as THREE from 'three';
-import { core, exitDistance, overTop, topPull, overPond, POND_PLANE, ISLAND_REACH } from './island.js';
+import { ISLAND, ISLAND2, ISLAND_REACH } from './island.js';
 
 /* ---------- Bodies ---------- */
 export const SEA = 0; // planet sea level, relative to its radius
@@ -10,7 +10,7 @@ export const PLANET_RADIUS = 100;
 export const PLANET_GRAVITY = 9.8; // m/s² at the planet's surface (like Earth)
 // The moon is the floating island from the BLDG study, about 120 m long (see island.js).
 export const MOON_RADIUS = 30; // a nominal size (for escape speed and the like): it's a slab, not a ball
-export const MOON_REACH = ISLAND_REACH + 2; // the farthest the island reaches from its centre
+export const MOON_REACH = ISLAND_REACH + 2; // the farthest the island reaches from its centre (the larger moon's)
 export const MOON_GRAVITY = 4; // m/s² (before the planet's pull against it), pulling into the slab: light on its feet
 export const MOON_DISTANCE = PLANET_RADIUS + 150; // center to center: its planted top about 120–145 m up
 export const MOON_DIR = new THREE.Vector3(0.35, 0.8, 0.45).normalize();
@@ -44,10 +44,15 @@ export const ISLAND_X = MOON_AXIS.clone();
 export const ISLAND_Y = MOON_DIR.clone().negate();
 export const ISLAND_Z = ISLAND_X.clone().cross(ISLAND_Y).normalize();
 export const ISLAND_TO_MOON = new THREE.Matrix4().makeBasis(ISLAND_X, ISLAND_Y, ISLAND_Z);
-/** Moon center at time t. Writes into out. */
+// The second moon: on the same orbit, half a turn ahead, so it is always on the opposite side of the
+// planet. Its planted top faces the planet too, its long side along the same axis.
+export const MOON2_DIR = MOON_DIR.clone().negate();
+const ISLAND2_Y = MOON2_DIR.clone().negate();
+const ISLAND2_Z = ISLAND_X.clone().cross(ISLAND2_Y).normalize();
+/** Moon center at time t (the first moon's, unless another is given). Writes into out. */
 export const orbitAngle = (t) => (t / MOON_PERIOD) * Math.PI * 2;
-export function moonCenterAt(t, out) {
-  return out.copy(MOON_DIR).applyAxisAngle(MOON_AXIS, orbitAngle(t)).multiplyScalar(MOON_DISTANCE);
+export function moonCenterAt(t, out, moon) {
+  return out.copy(moon ? moon.dir0 : MOON_DIR).applyAxisAngle(MOON_AXIS, orbitAngle(t)).multiplyScalar(MOON_DISTANCE);
 }
 /** The moon's turn at time t: it is tidally locked, turning once per orbit so its long axis stays
  * pointed along the planet's pull. Writes into out (a quaternion). */
@@ -224,16 +229,36 @@ export const PLANET = {
   floor: -Infinity, // you walk along the seabed, under the water
 };
 
-export const MOON = {
-  name: 'Moon',
-  center: MOON_DIR.clone().multiplyScalar(MOON_DISTANCE), // moves along its orbit (see moonCenterAt)
-  radius: MOON_RADIUS,
-  surfaceGravity: MOON_GRAVITY,
-  quat: new THREE.Quaternion(), // its current turn (see moonSpinAt)
-  floor: -Infinity,
-};
+/** A floating-island moon: its island (island.js), where it starts on the orbit, and its frame. */
+function makeMoon(name, island, dir0, X, Y, Z) {
+  return {
+    name,
+    isMoon: true,
+    island,
+    dir0,
+    X, Y, Z, // the island's axes in the moon's own frame
+    toMoon: new THREE.Matrix4().makeBasis(X, Y, Z),
+    reach: island.REACH + 2,
+    center: dir0.clone().multiplyScalar(MOON_DISTANCE), // moves along its orbit (see moonCenterAt)
+    radius: MOON_RADIUS,
+    surfaceGravity: MOON_GRAVITY,
+    quat: new THREE.Quaternion(), // its current turn (see moonSpinAt)
+    floor: -Infinity,
+  };
+}
+export const MOON = makeMoon('Moon', ISLAND, MOON_DIR, ISLAND_X, ISLAND_Y, ISLAND_Z);
+export const MOON2 = makeMoon('second moon', ISLAND2, MOON2_DIR, ISLAND_X, ISLAND2_Y, ISLAND2_Z);
+export const MOONS = [MOON, MOON2];
+/** Move every moon along its orbit to time t. */
+export function placeMoons(t) {
+  for (const m of MOONS) { moonCenterAt(t, m.center, m); moonSpinAt(t, m.quat); }
+}
+/** The moon nearest point p (by distance from its centre). */
+export function nearestMoon(p) {
+  return p.distanceToSquared(MOON2.center) < p.distanceToSquared(MOON.center) ? MOON2 : MOON;
+}
 
-export const BODIES = [PLANET, MOON];
+export const BODIES = [PLANET, MOON, MOON2];
 
 /** The ground's real slope direction (surface normal) under direction d, from the height function. */
 export function surfaceNormal(body, d, out = new THREE.Vector3()) {
@@ -253,9 +278,14 @@ const mi = new THREE.Vector3();
 const mc = new THREE.Vector3();
 const mu = new THREE.Vector3();
 const mUnspin = new THREE.Quaternion();
-export const islandToWorld = (v, out, point) => {
-  out.copy(ISLAND_X).multiplyScalar(v.x).addScaledVector(ISLAND_Y, v.y).addScaledVector(ISLAND_Z, v.z).applyQuaternion(MOON.quat);
-  return point ? out.add(MOON.center) : out;
+export const islandToWorld = (v, out, point, moon = MOON) => {
+  out.copy(moon.X).multiplyScalar(v.x).addScaledVector(moon.Y, v.y).addScaledVector(moon.Z, v.z).applyQuaternion(moon.quat);
+  return point ? out.add(moon.center) : out;
+};
+/** World point p in a moon's island frame (metres). Writes into out. */
+export const worldToIsland = (p, out, moon = MOON) => {
+  zq.copy(p).sub(moon.center).applyQuaternion(mUnspin.copy(moon.quat).invert());
+  return out.set(zq.dot(moon.X), zq.dot(moon.Y), zq.dot(moon.Z));
 };
 
 /**
@@ -265,7 +295,7 @@ export const islandToWorld = (v, out, point) => {
  * its gravity pulls. Writes into out ({ origin, dir, r, ground }).
  */
 export function groundFrame(body, p, out) {
-  if (body !== MOON) {
+  if (!body.isMoon) {
     out.origin.copy(body.center);
     out.dir.copy(p).sub(body.center);
     out.r = out.dir.length();
@@ -274,26 +304,28 @@ export function groundFrame(body, p, out) {
     out.water = false;
     return out;
   }
-  mUnspin.copy(MOON.quat).invert();
-  mq.copy(p).sub(MOON.center);
-  const far = mq.length() - MOON_REACH; // well clear of it: skip measuring its ground exactly
+  const I = body.island;
+  mUnspin.copy(body.quat).invert();
+  mq.copy(p).sub(body.center);
+  const far = mq.length() - body.reach; // well clear of it: skip measuring its ground exactly
   mq.applyQuaternion(mUnspin);
-  mi.set(mq.dot(ISLAND_X), mq.dot(ISLAND_Y), mq.dot(ISLAND_Z));
-  core(mi, mc);
+  mi.set(mq.dot(body.X), mq.dot(body.Y), mq.dot(body.Z));
+  I.core(mi, mc);
   mu.subVectors(mi, mc);
   out.r = mu.length();
   if (out.r < 1e-6) mu.set(0, 1, 0);
   else mu.divideScalar(out.r);
-  out.ground = far > 2 ? out.r - far : exitDistance(mc, mu);
-  // The pond: its water is ground you float on.
+  out.ground = far > 2 ? out.r - far : I.exitDistance(mc, mu);
+  // The ponds: their water is ground you float on.
   out.water = false;
-  if (far <= 2 && mu.y > 0.3 && overPond(mi)) {
-    const P = POND_PLANE; // where the line out from the core meets the (tilted) water
+  const pond = far <= 2 && mu.y > 0.3 ? I.pondOver(mi) : null;
+  if (pond) {
+    const P = pond.plane; // where the line out from the core meets the (tilted) water
     const w = (P.a + P.bx * mc.x + P.bz * mc.z - mc.y) / (mu.y - P.bx * mu.x - P.bz * mu.z);
     if (w > out.ground) { out.ground = w; out.water = true; }
   }
-  islandToWorld(mc, out.origin, true);
-  islandToWorld(mu, out.dir, false);
+  islandToWorld(mc, out.origin, true, body);
+  islandToWorld(mu, out.dir, false, body);
   return out;
 }
 /*
@@ -308,28 +340,28 @@ export function groundFrame(body, p, out) {
 const ISLAND_PULL_FALLOFF = 60; // m from the garden where its pull is down to half
 const zq = new THREE.Vector3();
 const smooth01 = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-/** Where p is over the island's planted top ({ edge, h }, see island.js overTop), or null if far off. */
-export function islandOverTop(p) {
-  zq.copy(p).sub(MOON.center);
-  if (zq.lengthSq() > (MOON_REACH + 90) ** 2) return null;
-  zq.applyQuaternion(mUnspin.copy(MOON.quat).invert());
-  return overTop(mi.set(zq.dot(ISLAND_X), zq.dot(ISLAND_Y), zq.dot(ISLAND_Z)));
+/** Where p is over a moon's planted top ({ edge, h }, see island.js overTop), or null if far off. */
+export function islandOverTop(p, moon = MOON) {
+  zq.copy(p).sub(moon.center);
+  if (zq.lengthSq() > (moon.reach + 90) ** 2) return null;
+  zq.applyQuaternion(mUnspin.copy(moon.quat).invert());
+  return moon.island.overTop(mi.set(zq.dot(moon.X), zq.dot(moon.Y), zq.dot(moon.Z)));
 }
-/** The island's "up" (out of its planted top) in the world right now. Writes into out. */
-export const islandUp = (out) => out.copy(ISLAND_Y).applyQuaternion(MOON.quat);
+/** A moon's "up" (out of its planted top) in the world right now. Writes into out. */
+export const islandUp = (out, moon = MOON) => out.copy(moon.Y).applyQuaternion(moon.quat);
 
 export const newGroundFrame = () => ({ origin: new THREE.Vector3(), dir: new THREE.Vector3(), r: 0, ground: 0, water: false });
 
 const gfA = newGroundFrame(), gfB = newGroundFrame(), gfC = newGroundFrame();
 const nT1 = new THREE.Vector3(), nT2 = new THREE.Vector3(), nP = new THREE.Vector3();
 /** The island's real ground slope (surface normal) under point p. Writes into out. */
-export function moonNormal(p, out) {
-  groundFrame(MOON, p, gfA);
+export function moonNormal(p, out, moon = MOON) {
+  groundFrame(moon, p, gfA);
   const d = gfA.dir;
   nT1.crossVectors(d, Math.abs(d.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)).normalize();
   nT2.crossVectors(d, nT1);
   const e = 0.5;
-  const at = (g, t) => { groundFrame(MOON, nP.copy(p).addScaledVector(t, e), g); return g.origin.addScaledVector(g.dir, g.ground); };
+  const at = (g, t) => { groundFrame(moon, nP.copy(p).addScaledVector(t, e), g); return g.origin.addScaledVector(g.dir, g.ground); };
   const a = gfA.origin.clone().addScaledVector(d, gfA.ground);
   const b = at(gfB, nT1).sub(a);
   const c = at(gfC, nT2).sub(a);
@@ -342,24 +374,25 @@ export function moonNormal(p, out) {
 export const groundRadius = (body, d) => body.radius + Math.max(body.height(d), body.floor);
 
 /** Sum of every body's inverse-square pull at point p. Writes into `out`. */
-const gUp = new THREE.Vector3();
+const gUp = new THREE.Vector3(), gw = new THREE.Vector3();
 export function gravityAt(p, out) {
   out.set(0, 0, 0);
-  zq.copy(p).sub(MOON.center);
-  if (zq.lengthSq() < (MOON_REACH + 200) ** 2) {
-    zq.applyQuaternion(mUnspin.copy(MOON.quat).invert());
-    const pull = topPull(mi.set(zq.dot(ISLAND_X), zq.dot(ISLAND_Y), zq.dot(ISLAND_Z)), gUp);
+  for (const m of MOONS) {
+    zq.copy(p).sub(m.center);
+    if (zq.lengthSq() >= (m.reach + 200) ** 2) continue;
+    zq.applyQuaternion(mUnspin.copy(m.quat).invert());
+    const pull = m.island.topPull(mi.set(zq.dot(m.X), zq.dot(m.Y), zq.dot(m.Z)), gUp);
     // On the planted side only (the underside doesn't pull); out past the rim, only within a cone
     // over it (higher than you are out), so stepping off the rim at ground level lets you go.
     const above = smooth01(-4, 0, pull.h) * smooth01(-6, 0, pull.h - pull.beyond);
     const k = pull.dist / ISLAND_PULL_FALLOFF;
     const mag = (MOON_GRAVITY * above) / (1 + k * k);
     // Island frame → world.
-    out.addScaledVector(ISLAND_X, gUp.x * mag).addScaledVector(ISLAND_Y, gUp.y * mag).addScaledVector(ISLAND_Z, gUp.z * mag);
-    out.applyQuaternion(MOON.quat);
+    gw.set(0, 0, 0).addScaledVector(m.X, gUp.x * mag).addScaledVector(m.Y, gUp.y * mag).addScaledVector(m.Z, gUp.z * mag);
+    out.add(gw.applyQuaternion(m.quat));
   }
   for (const b of BODIES) {
-    if (b === MOON) continue; // its pull is above
+    if (b.isMoon) continue; // their pull is above
     const dx = p.x - b.center.x;
     const dy = p.y - b.center.y;
     const dz = p.z - b.center.z;

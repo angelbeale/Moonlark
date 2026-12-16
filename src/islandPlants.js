@@ -5,11 +5,12 @@
 // about 4.5 units tall on the study stands about 25 m tall on the moon.
 //
 // The changes: the plants are smaller (PLANT_SIZE) and more of them, nothing grows in the pond
-// (see island.js), and the shrubs keep back from its shore.
+// (see island.js), and the shrubs keep back from its shore. The second moon is planted by the
+// same rules (without the path and its steps).
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { growTree, varyPreset, PRESETS } from './islandTree.js';
-import { T, rng } from './island.js';
+import { ISLAND, rng } from './island.js';
 
 // Plant palettes (sRGB).
 const SHRUB_GREENS = ['#5d7d34', '#71903c', '#4b6a30', '#8ea04c', '#64793f', '#98a866', '#557035'];
@@ -32,8 +33,6 @@ const TREE = 1.6;
 const LEAF_SIZE = 0.7;
 // ...and so are the shrubs, a little (their leaf cards too: see IslandPlants.jsx).
 export const SHRUB = 1.25 * 1.3;
-// Clear of the pond by at least `margin` (study units) out from its shore.
-const dry = (x, z, margin) => (T.pondD(x, z) - 1) * T.pond.r > margin;
 
 /**
  * Where every plant goes (study units, island frame, +Y up). Plain lists for the renderers:
@@ -44,14 +43,20 @@ const dry = (x, z, margin) => (T.pondD(x, z) - 1) * T.pond.r > margin;
  *   rocks:   boulders                { p, scale }
  *   steps:   flat stones on the path  { p, scale (Vector3), yaw, shape }
  */
-let PLANTS = null;
-export const islandPlants = () => (PLANTS ??= growVegetation(7));
+const PLANTS = new Map();
+/** The plants of an island (the first moon's unless another is given). */
+export function islandPlants(island = ISLAND) {
+  if (!PLANTS.has(island)) PLANTS.set(island, growVegetation(island.T, island === ISLAND ? 7 : 13));
+  return PLANTS.get(island);
+}
 
-function growVegetation(seed) {
+function growVegetation(T, seed) {
+  // Clear of the ponds by at least `margin` (study units) out from their shores.
+  const dry = (x, z, margin) => { const P = T.pondNear(x, z); return (P.D(x, z) - 1) * P.r > margin; };
   const rand = rng(seed * 31 + 5);
   const trees = [], foliage = [], flowers = [], tufts = [], rocks = [], steps = [];
   // Grass may stand in the pond's shallows, as long as at least half of it sticks out of the water.
-  const inShallows = (p, height) => dry(p.x, p.z, 0.03) || T.pond.waterAt(p.x, p.z) - p.y < height * 0.5;
+  const inShallows = (p, height) => dry(p.x, p.z, 0.03) || T.pondNear(p.x, p.z).waterAt(p.x, p.z) - p.y < height * 0.5;
   const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
   const ground = (x, z, sink = 0.08 * K) => v3(x, T.height(x, z) - sink, z);
   const plant = (kind, x, z, scale) =>
@@ -62,7 +67,7 @@ function growVegetation(seed) {
   const WALK = 0.5;
   // (A leafy volume's cards stick out past its radius r by up to about half a card: LEAF_REACH.)
   const LEAF_REACH = 0.25 * SHRUB;
-  const onWalk = (x, z, r) => T.smooth(3.4, 0.5, x) > 0.1 && Math.abs(z - T.pathZ(x)) - (r > 0 ? r + LEAF_REACH : 0) < WALK;
+  const onWalk = (x, z, r) => T.hasPath && T.smooth(3.4, 0.5, x) > 0.1 && Math.abs(z - T.pathZ(x)) - (r > 0 ? r + LEAF_REACH : 0) < WALK;
 
   // A shrub: a mound of leafy volumes; some carry yellow flowers.
   function shrub(x, z, s, palette) {
@@ -95,7 +100,7 @@ function growVegetation(seed) {
   // One airy tree on the dry slope.
   for (let tries = 0; tries < 400; tries++) {
     const p = T.randomTop(rand, 0.2);
-    if (p.x > 6 && T.green(p.x, p.z) < 0.05 && T.path(p.x, p.z) < 0.05) { plant('savanna', p.x, p.z, TREE); break; }
+    if (p.x > T.savannaX && T.green(p.x, p.z) < 0.05 && T.path(p.x, p.z) < 0.05) { plant('savanna', p.x, p.z, TREE); break; }
   }
 
   // Twiggy bushes on the dry grass.
@@ -124,13 +129,12 @@ function growVegetation(seed) {
       break;
     }
   }
-  // And one standing in the pond, off its middle, on the shoal there (T.pond.rock).
-  const pr = T.pond.rock;
-  rocks.push({ p: v3(pr.x, T.pond.waterAt(pr.x, pr.z) + 0.02, pr.z), scale: 0.34, rot: 2.6 });
+  // And one standing in the pond, off its middle, on the shoal there (T.pond.rock: the study's pond only).
+  for (const P of T.ponds) if (P.rock) rocks.push({ p: v3(P.rock.x, P.waterAt(P.rock.x, P.rock.z) + 0.02, P.rock.z), scale: 0.34, rot: 2.6 });
 
   // Rustic steps: flat stones laid level down the steepest stretch of the path to the pond, one
   // rise apart, two or three side by side across the path.
-  {
+  if (T.hasPath) {
     const along = (x) => [x, T.pathZ(x)];
     const hAt = (x) => T.height(...along(x));
     let end = -9; // where the path meets the pond's level bank
@@ -194,16 +198,19 @@ function growVegetation(seed) {
     });
   }
 
-  // And a band of green tufts along the pond's edge, in and out of the water, so the bank runs
-  // into the pond instead of stopping at a line where the grass's base shows.
-  for (let tries = 0, n = 0; n < Math.round(700 * MORE) && tries < 20000 * MORE; tries++) {
+  // And a band of green tufts along each pond's edge, in and out of the water, so the bank runs
+  // into the pond instead of stopping at a line where the grass's base shows. (As many as the
+  // study's pond has for its size.)
+  const shoreR = T.ponds.reduce((sum, P) => sum + P.r, 0);
+  for (let tries = 0, n = 0; n < Math.round((700 * MORE * shoreR) / 1.7) && tries < 20000 * MORE; tries++) {
+    const pond = T.ponds.length > 1 ? T.ponds[Math.floor(rand() * T.ponds.length)] : T.pond;
     const a = rand() * Math.PI * 2;
     const f = 0.88 + rand() * 0.22; // from a little inside the shore to a little beyond it
     const [sx, sz] = [Math.cos(a), Math.sin(a)];
     // (Walk out from the pond's middle along this direction to the shore, then take fraction f.)
-    let lo = 0, hi = 4 * T.pond.r;
-    for (let k = 0; k < 20; k++) { const m = (lo + hi) / 2; if (T.pondD(T.pond.x + sx * m, T.pond.z + sz * m) < 1) lo = m; else hi = m; }
-    const x = T.pond.x + sx * lo * f, z = T.pond.z + sz * lo * f;
+    let lo = 0, hi = 4 * pond.r;
+    for (let k = 0; k < 20; k++) { const m = (lo + hi) / 2; if (pond.D(pond.x + sx * m, pond.z + sz * m) < 1) lo = m; else hi = m; }
+    const x = pond.x + sx * lo * f, z = pond.z + sz * lo * f;
     const p = v3(x, T.height(x, z), z);
     if (!clear(p, -0.2)) continue;
     if (T.path(x, z) > 0.05 || steps.some((s) => Math.hypot(x - s.p.x, z - s.p.z) < s.scale.z * 1.3)) continue; // not on the path

@@ -2,31 +2,33 @@
 // IslandPlants.jsx's pond): the bird, and the last moment of its path behind it, count as a shore.
 // Each frame the water gets WAKE_N points (xyz, and w: 1 fresh … 0 gone): the bird where it floats
 // now (a ring of foam round it, moving or not) and a short trail of where it was, each fading.
-// On the planet the points are in world space; on the island moon's pond, in the island's own
-// frame (metres), so they stay put on the pond as the moon moves.
+// On the planet the points are in world space; on a moon's pond, in that island's own frame
+// (metres), so they stay put on the pond as the moon moves. Each moon's ponds get their own list.
 import * as THREE from 'three';
-import { MOON, ISLAND_X, ISLAND_Y, ISLAND_Z, PLANET, SEA } from './world.js';
+import { MOON, MOON2, PLANET, SEA, worldToIsland } from './world.js';
 
 export const WAKE_N = 16;
 export const wakePlanet = Array.from({ length: WAKE_N }, () => new THREE.Vector4());
-export const wakePond = Array.from({ length: WAKE_N }, () => new THREE.Vector4());
+export const wakePond = Array.from({ length: WAKE_N }, () => new THREE.Vector4()); // (the first moon's)
+const wakePond2 = Array.from({ length: WAKE_N }, () => new THREE.Vector4());
+/** The wake points for a moon's ponds. */
+export const wakeFor = (moon) => (moon === MOON2 ? wakePond2 : wakePond);
 
 const LIFE = 0.8; // s: how long a trail point lasts
 const EVERY = 0.06; // s: how often one is laid down (while moving)
-const trail = []; // { p: Vector3, age, pond }
+const trail = []; // { p: Vector3, age, pond (the moon, or null on the planet) }
 let since = 0;
 const at = new THREE.Vector3();
-const unspin = new THREE.Quaternion();
 
-// Where p is in the frame the water's foam is worked in.
+// Where p is in the frame the water's foam is worked in (pond: the moon whose pond it is, or null).
 function frame(p, pond, out) {
   if (!pond) return out.copy(p).sub(PLANET.center).setLength(PLANET.radius + SEA).add(PLANET.center);
-  out.copy(p).sub(MOON.center).applyQuaternion(unspin.copy(MOON.quat).invert());
-  return out.set(out.dot(ISLAND_X), out.dot(ISLAND_Y), out.dot(ISLAND_Z));
+  return worldToIsland(p, out, pond);
 }
 
-/** Call every frame. floating: on the water now; pos: the bird; pond: on the island moon's pond. */
+/** Call every frame. floating: on the water now; pos: the bird; pond: the moon whose pond it's on (or null). */
 export function updateWake(dt, floating, pos, pond) {
+  pond = pond || null;
   for (const t of trail) t.age += dt;
   while (trail.length && trail[0].age > LIFE) trail.shift();
   since += dt;
@@ -39,9 +41,10 @@ export function updateWake(dt, floating, pos, pond) {
       since = 0;
     }
   }
-  for (const list of [wakePlanet, wakePond]) for (const v of list) v.w = 0;
-  if (floating) (pond ? wakePond : wakePlanet)[0].set(at.x, at.y, at.z, 1);
-  trail.forEach((t, i) => (t.pond ? wakePond : wakePlanet)[i + 1].set(t.p.x, t.p.y, t.p.z, Math.max(0, 1 - t.age / LIFE)));
+  for (const list of [wakePlanet, wakePond, wakePond2]) for (const v of list) v.w = 0;
+  const listFor = (m) => (m ? wakeFor(m) : wakePlanet);
+  if (floating) listFor(pond)[0].set(at.x, at.y, at.z, 1);
+  trail.forEach((t, i) => listFor(t.pond)[i + 1].set(t.p.x, t.p.y, t.p.z, Math.max(0, 1 - t.age / LIFE)));
 }
 
 /**
@@ -84,7 +87,7 @@ export function updateCrocTrail(k, dt, centre, moving) {
   for (const t of list) t.age += dt;
   while (list.length && list[0].age > CROC_LIFE) list.shift();
   tr.since += dt;
-  frame(centre, false, at);
+  frame(centre, null, at);
   const last = list[list.length - 1];
   if (moving && tr.since >= 0.12 && (!last || last.p.distanceTo(at) > 0.15)) {
     list.push({ p: at.clone(), age: 0 });

@@ -2,17 +2,17 @@
 // floating island all the way down to the planet, brightest at the rim and fading toward the
 // ground, with soft streaks like shafts through haze. Seen face-on it is barely there; looking
 // along it (through more of it) it glows a little more, as a real beam of light in the air would.
+// One for each moon.
 import { useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { rimPoints } from './island.js';
-import { islandToWorld, PLANET_RADIUS, SEA } from './world.js';
+import { islandToWorld, PLANET_RADIUS, SEA, MOON } from './world.js';
 
 const N = 200; // points round the rim
 const STRENGTH = 0.011; // overall brightness: very faint
 
-export default function Beam() {
-  const rim = useMemo(() => rimPoints(N), []);
+export default function Beam({ moon = MOON }) {
+  const rim = useMemo(() => moon.island.rimPoints(N), [moon]);
   const { geometry, material } = useMemo(() => {
     const g = new THREE.BufferGeometry();
     const pos = new Float32Array((N + 1) * 2 * 3);
@@ -75,7 +75,7 @@ export default function Beam() {
   const tmp = useMemo(() => ({ a: new THREE.Vector3(), b: new THREE.Vector3(), t: new THREE.Vector3(), n: new THREE.Vector3() }), []);
   useFrame(() => {
     // The rim where the island is now, and straight below it toward the planet's centre, on the ground.
-    for (let i = 0; i < N; i++) islandToWorld(rim[i], top[i], true);
+    for (let i = 0; i < N; i++) islandToWorld(rim[i], top[i], true, moon);
     const pos = geometry.attributes.position.array;
     const nor = geometry.attributes.normal.array;
     const ground = PLANET_RADIUS + SEA;

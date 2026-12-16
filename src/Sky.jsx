@@ -4,7 +4,7 @@
 import { useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOON, MOON_REACH, ISLAND_Y, rng, randomUnit } from './world.js';
+import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOONS, nearestMoon, rng, randomUnit } from './world.js';
 import { GLOW } from './glow.js';
 import { WEATHER, rainAt } from './weather.js';
 
@@ -305,7 +305,7 @@ export default function Sky() {
   const skyMaterial = useMemo(makeSkyMaterial, []);
   const sunMaterial = useMemo(makeSunMaterial, []);
   const fog = useMemo(() => new THREE.FogExp2('#a9c8e8', 0.003), []);
-  const tmp = useMemo(() => ({ up: new THREE.Vector3(), haze: new THREE.Color(), moonDir: new THREE.Vector3(), v: new THREE.Vector3(), c: new THREE.Color() }), []);
+  const tmp = useMemo(() => ({ up: new THREE.Vector3(), haze: new THREE.Color(), moonDir: new THREE.Vector3(), v: new THREE.Vector3(), c2: new THREE.Vector3(), c: new THREE.Color() }), []);
 
   useFrame(({ camera }, delta) => {
     scene.fog = fog;
@@ -377,12 +377,17 @@ export default function Sky() {
     sunMaterial.uniforms.uTint.value.multiplyScalar(1 - rain);
     sunMaterial.uniforms.uLook.value *= 1 - rain;
     // Moonlight at night: cool light from wherever the moon is, stronger the fuller it is (lit
-    // side toward the planet when it's opposite the sun) and the higher it stands in the sky.
+    // side toward the planet when it's opposite the sun) and the higher it stands in the sky. Of
+    // the two moons, the one giving the more light (they're always on opposite sides, one waxing
+    // as the other wanes).
     const { moonDir } = tmp;
-    moonDir.copy(MOON.center).sub(camera.position).normalize();
-    const phase = 0.5 * (1 - MOON.center.clone().normalize().dot(SUN_DIR)); // 0 new … 1 full
-    const moonUp = smoothstep(-0.15, 0.3, up.dot(moonDir));
-    const moonGlow = (1 - day) * (0.3 + 0.7 * phase) * moonUp; // 0 … 1
+    let phase = 0, moonGlow = -1;
+    for (const m of MOONS) {
+      const dir = tmp.v.copy(m.center).sub(camera.position).normalize();
+      const ph = 0.5 * (1 - tmp.c2.copy(m.center).normalize().dot(SUN_DIR)); // 0 new … 1 full
+      const glow = (1 - day) * (0.3 + 0.7 * ph) * smoothstep(-0.15, 0.3, up.dot(dir)); // 0 … 1
+      if (glow > moonGlow) { moonGlow = glow; phase = ph; moonDir.copy(dir); }
+    }
     moonLight.current.position.copy(moonDir).multiplyScalar(200);
     // Always on (the planet's shadow keeps it off whatever the moon can't see); the sun drowns it by day.
     moonLight.current.intensity = 0.6 * (0.3 + 0.7 * phase);
@@ -402,9 +407,10 @@ export default function Sky() {
       hemi.current.color.lerp(FLASH_LIGHT, flash);
     }
 
-    // On the island moon: it keeps its own air, so it gets daylight's sky light whenever the sun
+    // On an island moon: it keeps its own air, so it gets daylight's sky light whenever the sun
     // reaches it (whenever it's out of the planet's shadow), whatever the time of day below.
-    const atMoon = 1 - smoothstep(MOON_REACH, MOON_REACH + 70, camera.position.distanceTo(MOON.center));
+    const MOON = nearestMoon(camera.position);
+    const atMoon = 1 - smoothstep(MOON.reach, MOON.reach + 70, camera.position.distanceTo(MOON.center));
     if (atMoon > 0) {
       const along = MOON.center.dot(SUN_DIR);
       const off = tmp.v.copy(MOON.center).addScaledVector(SUN_DIR, -along).length();
@@ -412,7 +418,7 @@ export default function Sky() {
       hemi.current.intensity = THREE.MathUtils.lerp(hemi.current.intensity, 0.06 + 0.5 * lit, atMoon);
       hemi.current.color.lerp(tmp.c.copy(DAY_HAZE).lerp(WHITE, 0.3), atMoon * lit);
       hemi.current.groundColor.lerp(GROUND_BOUNCE, atMoon * lit);
-      hemi.current.position.lerp(tmp.v.copy(ISLAND_Y).applyQuaternion(MOON.quat), atMoon).normalize(); // sky above its planted top
+      hemi.current.position.lerp(tmp.v.copy(MOON.Y).applyQuaternion(MOON.quat), atMoon).normalize(); // sky above its planted top
       moonLight.current.intensity *= 1 - atMoon; // (not its own moonlight, shining up out of it)
       GLOW.night *= 1 - atMoon * lit;
     }

@@ -1,23 +1,24 @@
 // Everything growing on the island moon, drawn the way the BLDG study draws it (BLDG
 // src/island/Island.jsx): instanced grass tufts, merged trees and twiggy bushes, shrubs made of
 // leaf cards, yellow blossom, a boulder (the planet's kind); plus the pond's water. Built in the study's units and
-// scaled up with the island, so it all keeps the study's proportions. Goes inside the moon's group.
+// scaled up with the island, so it all keeps the study's proportions. Goes inside the moon's group
+// (each moon its own: the second moon's island has two small ponds and no path).
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { rock } from './Props.jsx';
-import { T, rng, ISLAND_SCALE, ISLAND_OFFSET_Y } from './island.js';
+import { rng, ISLAND_SCALE } from './island.js';
 import { islandPlants, buildTrees, buildCardCloud, PLANT_SIZE, SHRUB } from './islandPlants.js';
 import { leafTexture } from './islandTree.js';
-import { ISLAND_TO_MOON } from './world.js';
-import { WAKE_GLSL, wakePond } from './wake.js';
+import { MOON } from './world.js';
+import { WAKE_GLSL, wakeFor } from './wake.js';
 
 const wind = { value: 0 };
 
-// Study units (island frame) to the moon's frame.
-const STUDY_TO_MOON = new THREE.Matrix4()
-  .copy(ISLAND_TO_MOON)
-  .multiply(new THREE.Matrix4().makeTranslation(0, ISLAND_OFFSET_Y, 0))
+// Study units (island frame) to a moon's frame.
+const studyToMoon = (moon) => new THREE.Matrix4()
+  .copy(moon.toMoon)
+  .multiply(new THREE.Matrix4().makeTranslation(0, moon.island.OFFSET_Y, 0))
   .multiply(new THREE.Matrix4().makeScale(ISLAND_SCALE, ISLAND_SCALE, ISLAND_SCALE));
 
 // A grass tuft: thin curved blades fanning out from one spot, dark at the base, pale straw at the
@@ -171,8 +172,8 @@ function Steps({ steps }) {
 // you look through it, the sky mirrored at grazing angles, drifting ripples, a little foam at the
 // shore. Each point carries the depth of water under it (aDepth, metres). The ground hides
 // whatever of the sheet lies under the bank.
-function pondGeometry() {
-  const { x, z } = T.pond;
+function pondGeometry(T, P) {
+  const { x, z } = P;
   // Rings follow the ragged shoreline out to just past it (EDGE of the way), well inside the bank
   // that stays level with the water, so the sheet's edge never shows above the ground.
   const RINGS = 24, SEGS = 96, EDGE = 1.1;
@@ -180,9 +181,9 @@ function pondGeometry() {
   for (let i = 0; i <= RINGS; i++) {
     for (let j = 0; j < SEGS; j++) {
       const a = (j / SEGS) * Math.PI * 2;
-      const d = (EDGE * T.pond.shore(Math.cos(a), Math.sin(a)) * i) / RINGS;
+      const d = (EDGE * P.shore(Math.cos(a), Math.sin(a)) * i) / RINGS;
       const px = x + Math.cos(a) * d, pz = z + Math.sin(a) * d;
-      const wy = T.pond.waterAt(px, pz);
+      const wy = P.waterAt(px, pz);
       pos.push(px, wy, pz);
       depth.push(ISLAND_SCALE * (wy - T.height(px, pz))); // below 0 under the bank
       if (i === 0) break; // the centre is one point
@@ -205,11 +206,12 @@ function pondGeometry() {
 
 // The pond rock's outline at the water line, as its radius (metres) at ROCK_BINS angles round its
 // centre, so the water can foam round it as it does at the shore. (The rock as Rocks draws it:
-// the boulder geometry, placed as islandPlants places T.pond.rock.)
+// the boulder geometry, placed as islandPlants places the pond's rock.) A pond with no rock: none.
 const ROCK_BINS = 64;
-function pondRockOutline() {
-  const pr = T.pond.rock;
-  const level = T.pond.waterAt(pr.x, pr.z);
+function pondRockOutline(pond) {
+  const pr = pond.rock;
+  if (!pr) return { centre: new THREE.Vector2(1e5, 1e5), radii: new Array(ROCK_BINS).fill(0) };
+  const level = pond.waterAt(pr.x, pr.z);
   const g = rock(rng(5), { angular: false, moss: false, base: new THREE.Color('#8a857c'), detailLevel: 3 }).clone();
   g.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(pr.x, level + 0.02, pr.z), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 2.6, 0.1)), new THREE.Vector3(0.34, 0.34, 0.34)));
   const P = g.attributes.position, idx = g.index;
@@ -233,18 +235,22 @@ function pondRockOutline() {
     for (let i = 0; i < ROCK_BINS; i++) if (radii[i] === 0) radii[i] = Math.max(radii[(i + ROCK_BINS - 1) % ROCK_BINS], radii[(i + 1) % ROCK_BINS]);
   return { centre: new THREE.Vector2(pr.x * ISLAND_SCALE, pr.z * ISLAND_SCALE), radii };
 }
-const ROCK_OUTLINE = pondRockOutline();
-if (typeof window !== 'undefined') window.pondRockOutline = ROCK_OUTLINE; // (for tests)
-
-const pondUniforms = {
-  uWake: { value: wakePond },
-  uRockC: { value: ROCK_OUTLINE.centre },
-  uRockR: { value: ROCK_OUTLINE.radii },
-  uTime: { value: 0 },
-  uSky: { value: new THREE.Color('#9cc3e0') },
-  uUp: { value: new THREE.Vector3(-T.pond.gx, 1, -T.pond.gz).normalize() }, // the water's up (study frame)
-};
-function makePondMaterial() {
+// Shared by every pond: the time (for the ripples) and the sky colour mirrored in them.
+const pondTime = { value: 0 };
+const pondSky = { value: new THREE.Color('#9cc3e0') };
+function pondUniformsFor(moon, P) {
+  const outline = pondRockOutline(P);
+  if (moon === MOON && P.index === 0 && typeof window !== 'undefined') window.pondRockOutline = outline; // (for tests)
+  return {
+    uWake: { value: wakeFor(moon) },
+    uRockC: { value: outline.centre },
+    uRockR: { value: outline.radii },
+    uTime: pondTime,
+    uSky: pondSky,
+    uUp: { value: new THREE.Vector3(-P.gx, 1, -P.gz).normalize() }, // the water's up (study frame)
+  };
+}
+function makePondMaterial(pondUniforms) {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.06, metalness: 0, transparent: true, depthWrite: false });
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, pondUniforms);
@@ -328,7 +334,8 @@ float pRipple( vec3 p ) {
 }
 
 // Lily pads: round leaves with a notch cut to the middle, lying flat on the water in a few loose
-// clumps round the shallower half of the pond (clear of the rock), some with a pale flower.
+// clumps round the shallower half of the pond (clear of the rock), some with a pale flower. A small
+// pond gets fewer clumps.
 function padGeometry() {
   const SEG = 22, NOTCH = 0.32;
   const pos = [0, 0, 0], idx = [];
@@ -344,20 +351,20 @@ function padGeometry() {
   g.computeVertexNormals();
   return g;
 }
-function lilies() {
-  const P = T.pond, rand = rng(21), pads = [], blooms = [];
+function lilies(T, P, seed, clumps) {
+  const rand = rng(seed), pads = [], blooms = [];
   const up = new THREE.Vector3(-P.gx, 1, -P.gz).normalize();
   const tilt = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), up);
-  for (let c = 0, tries = 0; c < 6 && tries < 200; tries++) {
+  for (let c = 0, tries = 0; c < clumps && tries < 200; tries++) {
     const a = rand() * Math.PI * 2, f = 0.45 + rand() * 0.4, R = P.shore(Math.cos(a), Math.sin(a));
     const cx = P.x + Math.cos(a) * R * f, cz = P.z + Math.sin(a) * R * f;
-    if (Math.hypot(cx - P.rock.x, cz - P.rock.z) < 0.6) continue;
+    if (P.rock && Math.hypot(cx - P.rock.x, cz - P.rock.z) < 0.6) continue;
     c++;
     const n = 4 + Math.floor(rand() * 6);
     for (let k = 0, t2 = 0; k < n && t2 < 60; t2++) {
       const x = cx + (rand() - 0.5) * 0.6, z = cz + (rand() - 0.5) * 0.6;
       const size = 0.05 + rand() * 0.05;
-      if (T.pondD(x, z) > 0.9 || Math.hypot(x - P.rock.x, z - P.rock.z) < 0.4) continue;
+      if (P.D(x, z) > 0.9 || (P.rock && Math.hypot(x - P.rock.x, z - P.rock.z) < 0.4)) continue;
       if (pads.some((q) => Math.hypot(q.x - x, q.z - z) < (q.size + size) * 0.9)) continue;
       pads.push({ x, z, size, spin: rand() * Math.PI * 2, shade: rand() });
       if (rand() < 0.22) blooms.push({ x: x + size * 0.2, z: z - size * 0.15, size: 0.022 + rand() * 0.012, pink: rand() < 0.5 });
@@ -387,8 +394,9 @@ function Instanced({ items, geometry, material }) {
   }, [items]);
   return <instancedMesh ref={ref} args={[geometry, material, items.length]} frustumCulled={false} />;
 }
-function Lilies() {
-  const { pads, blooms } = useMemo(lilies, []);
+function Lilies({ T, P }) {
+  // (The study's pond: six clumps, as before; a small pond, three.)
+  const { pads, blooms } = useMemo(() => (P.rock ? lilies(T, P, 21, 6) : lilies(T, P, 21 + 17 * (P.index + 1), 3)), [T, P]);
   const padGeo = useMemo(padGeometry, []);
   const bloomGeo = useMemo(() => new THREE.SphereGeometry(1, 8, 5, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.7, 1), []);
   const padMat = useMemo(() => new THREE.MeshStandardMaterial({ roughness: 0.45, side: THREE.DoubleSide }), []);
@@ -401,31 +409,45 @@ function Lilies() {
   );
 }
 
-function Pond() {
-  const geometry = useMemo(pondGeometry, []);
-  const material = useMemo(makePondMaterial, []);
-  const { scene } = useThree();
-  useFrame((_, dt) => {
-    pondUniforms.uTime.value += dt;
-    if (scene.fog) pondUniforms.uSky.value.copy(scene.fog.color);
-  });
+function Pond({ moon, P }) {
+  const geometry = useMemo(() => pondGeometry(moon.island.T, P), [moon, P]);
+  const material = useMemo(() => makePondMaterial(pondUniformsFor(moon, P)), [moon, P]);
   return <mesh geometry={geometry} material={material} />;
 }
 
-/** The island's plants and pond, at the BLDG study's scale. */
-export default function IslandPlants() {
-  const plants = useMemo(islandPlants, []);
-  useFrame((_, dt) => { wind.value += dt; });
+// The clock and the wind, advanced once a frame for every moon's ponds and plants.
+let ticked = -1;
+function useTick() {
+  const { scene } = useThree();
+  useFrame((state, dt) => {
+    if (ticked === state.clock.elapsedTime) return;
+    ticked = state.clock.elapsedTime;
+    wind.value += dt;
+    pondTime.value += dt;
+    if (scene.fog) pondSky.value.copy(scene.fog.color);
+  });
+}
+
+/** A moon's plants and ponds, at the BLDG study's scale. */
+export default function IslandPlants({ moon = MOON }) {
+  const plants = useMemo(() => islandPlants(moon.island), [moon]);
+  const matrix = useMemo(() => studyToMoon(moon), [moon]);
+  const T = moon.island.T;
+  useTick();
   return (
-    <group matrix={STUDY_TO_MOON} matrixAutoUpdate={false}>
+    <group matrix={matrix} matrixAutoUpdate={false}>
       <Grass tufts={plants.tufts} />
       <Trees trees={plants.trees} />
       <Foliage foliage={plants.foliage} />
       <Flowers flowers={plants.flowers} />
       <Rocks rocks={plants.rocks} />
       <Steps steps={plants.steps} />
-      <Pond />
-      <Lilies />
+      {T.ponds.map((P) => (
+        <group key={P.index}>
+          <Pond moon={moon} P={P} />
+          <Lilies T={T} P={P} />
+        </group>
+      ))}
     </group>
   );
 }
