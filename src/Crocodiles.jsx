@@ -1,7 +1,7 @@
 // The crocodiles. The first is a hunter that always knows where the bird is while it's within
 // HUNT_RANGE (farther off, it roams the water like the second until the bird comes back). The second wanders
-// from water to water and knows nothing of the bird until it sees it (within SIGHT, inside its
-// field of view, or right beside it); then it hunts the same way, and if it loses sight of the bird
+// its water slowly and knows nothing of the bird until it sees it (within SIGHT, 10 m, inside its
+// field of view, or right beside it); then it follows it, slowly and calmly, at half the others' pace, and if it loses sight of the bird
 // it makes for where it last saw it and looks a while before wandering off again. The third, 2.4 times
 // their size, keeps to the largest body of water, waiting on the bottom in its middle; each
 // time the bird lands in that water it may (three times in four) rise and hunt it, never leaving the pool;
@@ -22,7 +22,7 @@ import { rainAt } from './weather.js';
 import { THREAT } from './threats.js';
 import { POOL, inMarsh } from './pool.js';
 import { emitSplash } from './Feathers.jsx';
-import { updateCrocTrail, crocBody, CROC_BODY_N } from './wake.js';
+import { crocBody, CROC_BODY_N } from './wake.js';
 import { GLOW } from './glow.js';
 
 const BASE = import.meta.env.BASE_URL;
@@ -36,12 +36,13 @@ const LOW = 4; // m above the ground or water under it: the bird is "low", withi
 const ATTACK_CHANCE = 0.5; // each time it is in striking range and decides
 const RECONSIDER = 3; // s: after letting the bird be, it holds still and watches this long
 // The wanderer: what it can see, how long it remembers, how it roams.
-const SIGHT = 35; // m
+const SIGHT = 10; // m: the wanderer pays the bird no mind farther off than this
 const HUNT_RANGE = 200; // m across the planet: the hunter stalks a bird this close (it lets go at HUNT_RANGE + 10)
 const FOV = THREE.MathUtils.degToRad(120); // its field of view, all told
 const FEEL = 4; // m: a bird this close it notices whichever way it faces
 const MEMORY = 5; // s: after losing sight of the bird it hunts where it last saw it this long
 const WANDER_SWIM = 1.5; // m/s
+const CALM = 0.5; // the wanderer moves at this fraction of the others' speeds (but for the snap), and never rushes
 const WANDER_HOP = [15, 45]; // m: how far each leg of its wandering goes
 const STALK_SWIM = 1.4; // m/s: creeping up on the bird in the water, eyes just out...
 const STALK_WALK = 1.1; // ...and on land (the walk's own pace)
@@ -250,7 +251,7 @@ function pickWander(c, swimming) {
       // The whole way there in water deep enough to swim (checked every 3 m).
       let clear = depthAt(spot) > SWIM_DEPTH + 0.5 && mayGo(c, spot);
       for (let d = 3 / R; clear && d < hop; d += 3 / R) { mid.copy(c.dir).addScaledVector(t, d).normalize(); clear = depthAt(mid) > SWIM_DEPTH && mayGo(c, mid); }
-      if (clear) { c.wander.copy(spot); c.wanderT = (hop * R) / WANDER_SWIM * 1.5 + 5; return; }
+      if (clear) { c.wander.copy(spot); c.wanderT = (hop * R) / (WANDER_SWIM * (c.kind === 'wanderer' ? CALM : 1)) * 1.5 + 5; return; }
     }
   }
   c.wander.copy(c.home);
@@ -473,9 +474,9 @@ function Croc({ croc }) {
         if (c.timer > RECONSIDER) { c.mode = 'stalk'; c.timer = 0; }
       } else if (alive && low) {
         // A low bird: slow and patient far off, faster the closer it gets.
-        close = 1 - THREE.MathUtils.smoothstep(dist, LUNGE_RANGE * k + 1, STALK_FAR * k);
+        close = c.kind === 'wanderer' ? 0 : 1 - THREE.MathUtils.smoothstep(dist, LUNGE_RANGE * k + 1, STALK_FAR * k); // (the wanderer stays low and unhurried)
         const slow = swimming ? STALK_SWIM : STALK_WALK, fast = swimming ? SPRINT_SWIM : SPRINT_RUN;
-        speed = slow + (fast - slow) * close * close;
+        speed = c.kind === 'wanderer' ? slow : slow + (fast - slow) * close * close; // (the wanderer just follows, calmly)
         if (dist < LUNGE_RANGE * k && (c.kind !== 'wanderer' || c.sees)) {
           if (c.kind === 'giant' || c.r() < ATTACK_CHANCE) { // (the giant decided when it rose)
             c.mode = 'lunge'; c.timer = 0; c.bitten = false; c.lungeInWater = swimming;
@@ -553,6 +554,7 @@ function Croc({ croc }) {
         tangent(c.heading, up);
       }
     }
+    if (c.kind === 'wanderer' && c.mode !== 'lunge') speed *= CALM;
     c.speed += (speed - c.speed) * (1 - Math.exp(-3 * dt));
     if (c.speed > 0.01) {
       next.copy(c.dir).addScaledVector(c.heading, (c.speed * dt) / R).normalize();
@@ -626,7 +628,8 @@ function Croc({ croc }) {
     } else if (THREAT.mouth.active && THREAT.mouth.owner === c) THREAT.mouth.active = false; // (only the one holding the bird lets it go)
 
     // Foam where its body breaks the surface: at each cross-section, how wide the body is at the
-    // water's level (an oval section cut by the waterline); then a trail behind it as it swims.
+    // water's level (an oval section cut by the waterline). (No trail of rings behind it: they showed
+    // as a second ring of froth behind the head.)
     const inWater = depth > 0.3;
     for (let i = 0; i < CROC_BODY_N; i++) {
       const sec = inst.sections[i];
@@ -636,7 +639,6 @@ function Croc({ croc }) {
       mid.setLength(R).add(PLANET.center);
       crocBody[c.index * CROC_BODY_N + i].set(mid.x, mid.y, mid.z, inWater && k > 0 ? sec.hw * Math.sqrt(k) : -1);
     }
-    updateCrocTrail(c.index, dt, next.copy(c.dir).multiplyScalar(R).add(PLANET.center), inWater && c.speed > 0.3);
   });
 
   return (
