@@ -47,6 +47,8 @@ const WALK_PACE = 1.69, TROT_PACE = 4.6, RUN_PACE = 8.4;
 
 const depthAt = (dir) => SEA - PLANET.height(dir);
 
+const SHORE_SPOTS = []; // every shallow spot by a shore: where a crocodile can start (see relocate)
+
 /** Spots in the middle of a stretch of water near land, well apart. */
 function crocHomes() {
   const r = rng(9191);
@@ -72,6 +74,7 @@ function crocHomes() {
     }
     if (shore) cands.push(d.clone());
   }
+  SHORE_SPOTS.push(...cands);
   const homes = [];
   while (cands.length && homes.length < COUNT) {
     const c = cands.splice(Math.floor(r() * cands.length), 1)[0];
@@ -123,6 +126,28 @@ if (typeof window !== 'undefined') window.crocHomes = () => CROC_HOMES.map((d) =
 
 const tangent = (v, up) => v.addScaledVector(up, -v.dot(up)).normalize();
 
+const NEW_WATER = 0.6; // rad (60 m): a fresh start is at least this far from where it was...
+const CLEAR_OF_BIRD = 0.4; // ...and this far from the bird
+
+/** A fresh start somewhere else: the middle of another stretch of water, away from the bird. */
+function relocate(c, birdDir) {
+  for (let k = 0; k < 60; k++) {
+    const spot = SHORE_SPOTS[Math.floor(c.r() * SHORE_SPOTS.length)];
+    if (spot.angleTo(c.dir) < NEW_WATER || (birdDir && spot.angleTo(birdDir) < CLEAR_OF_BIRD)) continue;
+    c.home = toMiddle(spot);
+    c.dir.copy(c.home);
+    c.heading.set(c.r() - 0.5, c.r() - 0.5, c.r() - 0.5);
+    tangent(c.heading, c.dir);
+    c.tilt.copy(c.dir);
+    c.base = undefined;
+    c.speed = 0;
+    c.y = LURK_Y;
+    c.mode = 'rest'; c.timer = 0; c.prey = null;
+    return true;
+  }
+  return false;
+}
+
 function makeCroc(home, i) {
   const r = rng(700 + i);
   const fwd = new THREE.Vector3(r() - 0.5, r() - 0.5, r() - 0.5);
@@ -141,6 +166,7 @@ function makeCroc(home, i) {
 // pattern. Faint by day, brighter at night, as the bird's feathers are.
 const BELLY_GLOW = new THREE.Color('#5dffd0');
 const bellyStrength = { value: 0 };
+const SPECKLE = { value: 180 }; // speckles across the skin's texture, each way
 
 /** Per vertex of the body: 1 on the underside (facing down in the rest pose) … 0 on the back and sides. */
 function bellyWeights(geometry) {
@@ -154,15 +180,20 @@ function glowingBelly(material) {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uBellyGlow = bellyStrength;
     shader.uniforms.uBellyColor = { value: BELLY_GLOW };
+    shader.uniforms.uSpeckle = SPECKLE;
     shader.vertexShader = 'attribute float aBelly;\nvarying float vBelly;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vBelly = aBelly;');
-    shader.fragmentShader = 'uniform float uBellyGlow;\nuniform vec3 uBellyColor;\nvarying float vBelly;\n' + shader.fragmentShader.replace(
+    shader.fragmentShader = 'uniform float uBellyGlow;\nuniform vec3 uBellyColor;\nuniform float uSpeckle;\nvarying float vBelly;\n' + shader.fragmentShader.replace(
       '#include <emissivemap_fragment>',
       `#include <emissivemap_fragment>
       {
-        // Each scale glows, its grooves stay dark: the skin's own light and dark, sharpened.
-        float lum = dot( diffuseColor.rgb, vec3( 0.3, 0.59, 0.11 ) );
-        float scale = smoothstep( 0.06, 0.16, lum );
-        totalEmissiveRadiance += uBellyColor * uBellyGlow * vBelly * scale;
+        // Speckles: a scatter of glowing dots over the skin (cells of its texture, each with its own
+        // chance, place and brightness), thick down the middle of the belly, thinning up the sides.
+        vec2 g = vMapUv * uSpeckle;
+        vec2 id = floor( g );
+        vec3 h = fract( sin( vec3( dot( id, vec2( 127.1, 311.7 ) ), dot( id, vec2( 269.5, 183.3 ) ), dot( id, vec2( 419.2, 371.9 ) ) ) ) * 43758.5453 );
+        float spot = 1.0 - smoothstep( 0.1, 0.24, length( fract( g ) - 0.5 - ( h.xy - 0.5 ) * 0.45 ) );
+        float lit = step( h.z, vBelly * 0.85 );
+        totalEmissiveRadiance += uBellyColor * uBellyGlow * spot * lit * ( 1.0 + 1.8 * h.x );
       }`,
     );
   };
@@ -241,6 +272,8 @@ function Croc({ croc }) {
     // The bird: it always knows where it is. Its distance across the planet, and whether it is low
     // (near the ground or water under it).
     const p = THREAT.player;
+    if (p && c.lastPlayer && p !== c.lastPlayer && !relocate(c, tmp.bird.copy(p.pos).sub(PLANET.center).normalize())) { c.mode = 'rest'; c.timer = 0; c.prey = null; } // the bird is back: so is the crocodile, somewhere else
+    c.lastPlayer = p;
     const alive = p && !p.broken && !(p.limp > 0);
     let dist = Infinity, low = false;
     if (alive) {
@@ -296,7 +329,6 @@ function Croc({ croc }) {
       tangent(c.away, up);
       goal = next.copy(c.dir).addScaledVector(c.away, 0.2);
       speed = swimming ? CARRY_SWIM : CARRY_RUN;
-      if (THREAT.player !== c.prey) { c.mode = 'rest'; c.timer = 0; c.prey = null; }
     } else if (c.mode === 'rest') {
       c.timer += dt;
       if (c.timer > REST) { c.mode = 'stalk'; c.timer = 0; }

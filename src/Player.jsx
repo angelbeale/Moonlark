@@ -1149,12 +1149,14 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // On the first frame (and after a respawn, which is a fresh state) the camera goes straight to
     // its place: easing in from three.js's default spot near the planet's centre, it rose up through
     // the inside of the planet, where the ground can't be seen, showing the bird alone for a moment.
-    // Caught: the camera stays where it was and only turns to watch the bird carried off.
+    // Caught: the camera stays exactly where it was when the game ended (see the look below too).
     if (s.caught) { /* (held still) */ } else if (!s.cameraPlaced || camera.position.distanceTo(desired) > 150) camera.position.copy(desired);
     else camera.position.lerp(desired, 1 - Math.exp(-14 * dt));
     s.cameraPlaced = true;
-    camera.up.copy(up);
-    camera.lookAt(target);
+    if (!s.caught) {
+      camera.up.copy(up);
+      camera.lookAt(target);
+    }
 
     // Stretch the view range with altitude so nothing gets clipped away.
     const camAlt = Math.max(0, nearestSurface(camera.position, d).alt);
