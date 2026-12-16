@@ -86,7 +86,7 @@ function placeTufts() {
   return out;
 }
 
-function makeMaterial() {
+export function makeMaterial() {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 1 });
   mat.userData.time = { value: 0 };
   mat.onBeforeCompile = (shader) => {

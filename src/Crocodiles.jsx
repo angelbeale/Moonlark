@@ -220,7 +220,7 @@ function largestPool() {
   }
   return { inside: (dir) => label[cell(dir)] === best, lair: dirOf(bestDeep, new THREE.Vector3()), depth: depth[bestDeep] };
 }
-const POOL = largestPool();
+export const POOL = largestPool(); // (also where the marsh grows: Marsh.jsx)
 const GIANT = 2; // the pool's crocodile: this many times the others' size
 const PURSUE_CHANCE = 0.5; // each time the bird lands in its pool (in the rain: always)
 const STORMY = 0.3; // rain this heavy over the pond (0 … 1) and it hunts anything in it
