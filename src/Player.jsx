@@ -1,4 +1,5 @@
 import { RAIN_CENTRE, startInRain } from './weather.js';
+import { THREAT } from './threats.js';
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Character, useCharacterRefs, animateCharacter } from './Bird.jsx';
@@ -465,6 +466,12 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
   // One fixed-size simulation step. Called several times per rendered frame when needed.
   const tick = (dt) => {
     const s = st.current;
+    // For whatever hunts the bird (threats.js): where it is, and a way to be eaten.
+    THREAT.player = s;
+    THREAT.eat ??= (normal) => {
+      const b = st.current;
+      if (!b.broken) crash(b, refs.root.current, normal, b.vel);
+    };
     // Limp or crashed: the controls do nothing.
     const k = s.limp > 0 || s.broken > 0 ? NO_KEYS : keys.current;
     if (!s.broken && !refs.root.current.visible) refs.root.current.visible = true; // respawned

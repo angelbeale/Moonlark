@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import Sky from './Sky.jsx';
 import Planet from './Planet.jsx';
+import Crocodiles from './Crocodiles.jsx';
 import Player from './Player.jsx';
 import Effects from './Effects.jsx';
 import Rain from './Rain.jsx';
@@ -145,6 +146,7 @@ export default function App() {
         <color attach="background" args={['#05070d']} />
         <Sky />
         <Planet />
+        <Crocodiles />
         <Rain />
         <Effects />
         <Player hudRef={hudRef} chargeRef={chargeRef} warnRef={warnRef} onPauseChange={onPauseChange} />
