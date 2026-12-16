@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { PLANET, SEA, rng, randomUnit, shoreType } from './world.js';
 import { forestNoise, canopyMask, zones } from './canopy.js';
+import { gardenGreenAt } from './places.js';
 
 /** variants: how many distinct shapes are generated; collide: trunk/rock radius at scale 1 (0 = walk through). */
 export const SPECIES = {
@@ -277,7 +278,14 @@ function generateCanopyTrees() {
   return out;
 }
 
-export const FLORA = generatePlanet(); // the island moon's plants are its own (see IslandPlants.jsx)
+// Plants taken out by hand: two twig shrubs in the hunter's way as it sets off from its start
+// toward the bird's.
+const REMOVED = [[0.87969, 0.47541, -0.01092], [0.88947, 0.44934, -0.08326]].map((d) => new THREE.Vector3(...d).normalize());
+// And in the garden (places.js, planetGarden.js) the moon-style planting takes the place of the
+// planet's own bushes; its trees and rocks stay.
+export const FLORA = generatePlanet() // the island moon's plants are its own (see IslandPlants.jsx)
+  .filter((t) => !(t.body === PLANET && REMOVED.some((d) => d.angleTo(t.dir) < 1e-4)))
+  .filter((t) => !(t.body === PLANET && /ush|twig/.test(t.species) && gardenGreenAt(t.dir) > 0.05));
 export { forestNoise, slopeAt };
 
 /** Things you bump into: tree trunks and sizeable rocks. */

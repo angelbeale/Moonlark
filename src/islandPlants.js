@@ -259,6 +259,7 @@ export function buildCardCloud(volumes, { cardSize = 0.34, perArea = 22, seed = 
   const CORNERS = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
 
   for (const v of volumes) {
+    // (v.unit: metres to the study's units, for volumes given in metres: same cards per volume.)
     const count = Math.max(minCards, Math.round(perArea * 4 * Math.PI * v.r * v.r));
     for (let i = 0; i < count; i++) {
       // Direction from the centre, and depth: most cards near the skin, some inside.
@@ -266,14 +267,15 @@ export function buildCardCloud(volumes, { cardSize = 0.34, perArea = 22, seed = 
       if (dir.lengthSq() > 1 || dir.lengthSq() < 1e-4) { i--; continue; }
       dir.normalize();
       const depth = 0.55 + 0.45 * Math.sqrt(rand());
+      const up = v.up ?? Y; // (its own up, on a round world; +Y on the island)
       centre.copy(v.p).addScaledVector(dir, v.r * depth);
-      centre.y = v.p.y + (centre.y - v.p.y) * 0.85; // slightly squat
-      const size = cardSize * (0.75 + rand() * 0.5) * Math.min(1, 0.6 + v.r);
+      centre.addScaledVector(up, -0.15 * v.r * depth * dir.dot(up)); // slightly squat
+      const size = cardSize * (0.75 + rand() * 0.5) * Math.min(1, 0.6 + v.r * (v.unit ?? 1));
       q.setFromEuler(e.set(rand() * Math.PI, rand() * Math.PI, rand() * Math.PI));
       // Soft-volume lighting: the ball's outward direction, tipped toward the sky.
-      n.copy(dir).lerp(Y, 0.25).normalize();
+      n.copy(dir).lerp(up, 0.25).normalize();
       // Darker deep inside and underneath; a little variation card to card.
-      const k = (0.6 + 0.4 * depth + 0.15 * dir.y) * (0.9 + rand() * 0.2);
+      const k = (0.6 + 0.4 * depth + 0.15 * dir.dot(up)) * (0.9 + rand() * 0.2);
       c.copy(v.color).multiplyScalar(k);
       for (const idx of [0, 1, 2, 0, 2, 3]) {
         const [x, y] = CORNERS[idx];

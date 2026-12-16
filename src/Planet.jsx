@@ -8,6 +8,7 @@ import Grass from './Grass.jsx';
 import Marsh from './Marsh.jsx';
 import GroundFuzz from './GroundFuzz.jsx';
 import IslandPlants from './IslandPlants.jsx';
+import PlanetGarden from './PlanetGarden.jsx';
 import Beam from './Beam.jsx';
 import Clouds from './Clouds.jsx';
 import PuffClouds from './PuffClouds.jsx';
@@ -421,6 +422,7 @@ export default function World() {
       {!TEST_FLAGS.has('noatmo') && <Atmosphere />}
       {!TEST_FLAGS.has('noedge') && <HorizonGlow />}
       <Flora body={PLANET} />
+      <PlanetGarden />
       <Grass />
       <Marsh />
       <GroundFuzz />

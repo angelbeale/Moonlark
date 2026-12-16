@@ -22,6 +22,7 @@ import { PLANET, SEA, rng, WORLD_TIME } from './world.js';
 import { rainAt } from './weather.js';
 import { THREAT } from './threats.js';
 import { POOL, inMarsh } from './pool.js';
+import { HUNTER_START } from './places.js'; // (it starts there, chosen by the user)
 import { emitSplash } from './Feathers.jsx';
 import { crocBody, CROC_BODY_N } from './wake.js';
 import { GLOW } from './glow.js';
@@ -70,6 +71,8 @@ const SWIM_DEPTH = 1.35; // m of water: deeper than this it swims, shallower it 
 const LURK_Y = -1.12; // m: the model's origin below the surface while stalking (eyes just out)
 const SWIM_Y = -0.98; // ...while swimming hard
 const STALK_SINK = 0.85; // m: stalking, it sinks this much more...
+const STRIKE_Y = LURK_Y - 0.5 * STALK_SINK; // m: striking in the water, its body stays this low (back just under), and it reaches up with its head
+const STRIKE_TILT = 0.6; // rad: the most it tilts its head and front up to bring its jaws onto a bird above them
 const DIVE = 1.1; // m: fully under, it rides this much deeper than its usual level (and level, not nose up)
 const DIVE_DEPTH = 3.2; // m of water it needs to go fully under (at the others' size)
 const POSTURE_TIME = [8, 20]; // s: how long it keeps to one way of swimming before choosing again
@@ -199,7 +202,8 @@ const tangent = (v, up) => v.addScaledVector(up, -v.dot(up)).normalize();
 
 const ALL_CROCS = []; // (set by <Crocodiles />)
 
-export const CROC_HOMES = crocHomes();
+const HOMES = crocHomes();
+export const CROC_HOMES = [HUNTER_START, ...HOMES.slice(1)];
 if (typeof window !== 'undefined') window.crocHomes = () => CROC_HOMES.map((d) => d.clone().multiplyScalar(R)); // (for tests)
 
 /**
@@ -550,7 +554,7 @@ function Croc({ croc }) {
         gap.addScaledVector(c.heading, -Math.max(0, ahead)); // (what's left: sideways, and back if the bird is behind its jaws)
         const slide = Math.min(gap.length() * f, AIM_SLIDE * k * dt);
         if (slide > 1e-5) c.dir.addScaledVector(gap.normalize(), slide / R).normalize();
-        c.aim = THREE.MathUtils.clamp((c.aim ?? 0) + THREE.MathUtils.clamp(rise * f, -AIM_DROP * k * dt, AIM_DROP * k * dt), -2 * k, 1.2 * k);
+        c.aim = THREE.MathUtils.clamp((c.aim ?? 0) + THREE.MathUtils.clamp(rise * f, -AIM_DROP * k * dt, AIM_DROP * k * dt), -2 * k, (c.lungeInWater ? 1.2 + LURK_Y - STRIKE_Y : 1.2) * k); // (in the water, with its body lower, its head reaches that much higher)
       }
       // The jaws snap: caught if the bird is within reach of the snout.
       if (!c.bitten && c.timer >= BITE_AT) {
@@ -666,7 +670,8 @@ function Croc({ croc }) {
 
     // How high it rides: in the water low (only its eyes out while it stalks), rising as it
     // bursts; on land, on the ground; in the shallows, on whichever is higher.
-    const yGoal = nesting ? -(depth + 2) : (c.mode === 'lunge' ? LURK_Y : c.mode === 'rest' ? SWIM_Y : THREE.MathUtils.lerp(LURK_Y, SWIM_Y, close)) * k;
+    const waterStrike = c.mode === 'lunge' && c.lungeInWater && swimming;
+    const yGoal = nesting ? -(depth + 2) : (waterStrike ? STRIKE_Y : c.mode === 'lunge' ? LURK_Y : c.mode === 'rest' ? SWIM_Y : THREE.MathUtils.lerp(LURK_Y, SWIM_Y, close)) * k;
     // In the water: lower, and nose up, so only the head shows (stalking, roaming, resting, carrying);
     // levelling out for the burst.
     // How it swims, chosen afresh every so often: mostly head out; three times in ten fully under
@@ -691,13 +696,20 @@ function Croc({ croc }) {
     c.dive = (c.dive ?? 0) + (dive - (c.dive ?? 0)) * (1 - Math.exp(-(striking ? 6 : surfacing || ambush ? 2 : 1) * dt));
     c.sink = (c.sink ?? 0) + (sunk - (c.sink ?? 0)) * (1 - Math.exp(-(striking ? 6 : 2) * dt));
     c.y += (yGoal - (STALK_SINK * sunk + (STALK_SINK + DIVE) * c.dive) * k - c.y) * (1 - Math.exp(-(striking ? 6 : c.mode === 'carry' && nesting ? 0.6 : 2) * dt)); // (sinking home slowly)
-    const target = Math.max(ground, R + c.y + (c.aim ?? 0));
+    // Striking in the water it doesn't heave its body up out of it to reach a bird above its jaws:
+    // the body stays down, and it tilts its head and front up instead (below, as a nose-up dip).
+    const aim = c.aim ?? 0;
+    const lift = waterStrike ? Math.min(0, aim) : aim;
+    const target = Math.max(ground, R + c.y + lift);
     // On land it can't sink into the ground to bring its jaws down to a bird on it: what of its aim
     // the ground blocks, it makes up by dipping its head, nose down, for the snap.
-    const blocked = target - (Math.max(ground, R + c.y) + Math.min(0, c.aim ?? 0));
-    const dipTo = c.mode === 'lunge' && !c.bitten ? Math.asin(THREE.MathUtils.clamp(blocked / (SNOUT * k), 0, 0.6)) : 0;
+    const blocked = target - (Math.max(ground, R + c.y) + Math.min(0, aim));
+    const reachUp = waterStrike ? Math.max(0, aim) : 0;
+    const dipTo = c.mode === 'lunge' && !c.bitten
+      ? (waterStrike ? -Math.asin(THREE.MathUtils.clamp(reachUp / (SNOUT * k), 0, Math.sin(STRIKE_TILT))) : Math.asin(THREE.MathUtils.clamp(blocked / (SNOUT * k), 0, 0.6)))
+      : 0;
     c.place = target; c.dipTo = dipTo;
-    c.dip = (c.dip ?? 0) + (dipTo - (c.dip ?? 0)) * (1 - Math.exp(-(dipTo > (c.dip ?? 0) ? 25 : 3) * dt));
+    c.dip = (c.dip ?? 0) + (dipTo - (c.dip ?? 0)) * (1 - Math.exp(-(Math.abs(dipTo) > Math.abs(c.dip ?? 0) ? 25 : 3) * dt));
     c.base = c.base === undefined ? target : c.base + (target - c.base) * (1 - Math.exp(-8 * dt));
     const rear = 0; // (no rearing up as it strikes: the jaws come down on the bird at its height)
     inst.mixer.update(dt);
@@ -718,7 +730,7 @@ function Croc({ croc }) {
     const g = group.current;
     g.quaternion.setFromRotationMatrix(m);
     if (c.sink > 0.001) g.quaternion.multiply(tmp.pitch.setFromAxisAngle(X_AXIS, -STALK_PITCH * c.sink));
-    if (c.dip > 0.001) g.quaternion.multiply(tmp.pitch.setFromAxisAngle(X_AXIS, c.dip)); // (head down, on land)
+    if (Math.abs(c.dip) > 0.001) g.quaternion.multiply(tmp.pitch.setFromAxisAngle(X_AXIS, c.dip)); // (head down on land; head up, striking in the water)
     g.position.copy(c.dir).multiplyScalar(c.base + rear).add(PLANET.center);
 
     g.updateMatrixWorld(true); // (its bones where they are this frame: for the catch and the foam)

@@ -97,7 +97,7 @@ function Grass({ tufts }) {
 
 // Leaf cards: a painted spray cut out by an alpha test, lit from both sides, swaying a little.
 const leafMaterials = {};
-function leafMaterial(kind) {
+export function leafMaterial(kind) {
   if (leafMaterials[kind]) return leafMaterials[kind];
   const m = new THREE.MeshStandardMaterial({ map: leafTexture(kind), vertexColors: true, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.85 });
   m.onBeforeCompile = (shader) => {
