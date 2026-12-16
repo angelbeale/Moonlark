@@ -195,8 +195,6 @@ const vertexShader = /* glsl */ `
     a *= 1.0 - uFadeOn * smoothstep(uFade, uFade + 200.0, dist);
     vec3 up = normalize(p);
     vSunH = dot(up, uSun);
-    // Night: no cloud at all (fading out through dusk), instead of dark shapes against the stars.
-    a *= smoothstep(-0.06, 0.22, vSunH);
     vAlpha = a;
     mv.xy += position.xy * size;
     float cr = cos(iData.w), sr = sin(iData.w);
@@ -254,6 +252,10 @@ const fragmentShader = /* glsl */ `
     // made the clouds look like bubbles.)
     vec3 glowCol = sunCol * mix(vec3(1.0), vec3(1.0, 0.72, 0.38), gold);
     col += glowCol * (pow(cosSun, 6.0) * 0.35 * (1.0 - 0.5 * vHn) + gold * diff * 0.2);
+    // Night: no sunlight, only a dim cool moonlit grey (paler at the tops), so the clouds stay
+    // as soft shapes against the stars. Dusk blends one into the other.
+    vec3 nightCol = vec3(0.075, 0.085, 0.12) * (0.65 + 0.35 * vHn) * (0.85 + 0.3 * diff);
+    col = mix(nightCol, col, smoothstep(-0.06, 0.22, vSunH));
     // In the wandering rain (weather.js): heavy grey rain cloud; lightning lights them up.
     col = mix(col, uMist, uRain * 0.9);
     col += vec3(0.75, 0.8, 1.0) * uFlash * 1.5;
