@@ -10,25 +10,25 @@ import { updateWake } from './wake.js';
 import Craters, { addCrater, clearCraters } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import {
-  VIEW, islandToWorld, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON2, nearestMoon, placeMoons, WORLD_TIME, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, JET_THRUST, gravityAt, groundRadius, startDirection,
+  VIEW, islandToWorld, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON2, MOON3, nearestMoon, placeMoons, WORLD_TIME, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, EARTH_GRAVITY, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
 import { ISLAND_SCALE } from './island.js';
 import { islandPlants } from './islandPlants.js';
 import { PRESETS } from './islandTree.js';
+import { isRock, rocksNear, rockHit } from './rocks.js';
 
-// A moon's solid things: its boulders (the pond's rock too) and tree trunks, as upright
-// cylinders in island metres { base, radius, height }. (Its steps are flat: you walk over them.)
+// A moon's tree trunks, as upright cylinders in island metres { base, radius, height }. (Its
+// boulders are stood on and bumped into by their real shape: rocks.js. Its steps are flat: you
+// walk over them.)
 const moonColliders = new Map();
 function getMoonColliders(moon = MOON) {
   if (moonColliders.has(moon)) return moonColliders.get(moon);
   const S = ISLAND_SCALE;
   const at = (p) => new THREE.Vector3(p.x * S, p.y * S + moon.island.OFFSET_Y, p.z * S);
-  const { rocks, trees } = islandPlants(moon.island);
+  const { trees } = islandPlants(moon.island);
   const list = [
-    // (The boulder mesh reaches about 1.1 × its scale across, 0.72 × as high: Props.jsx rock().)
-    ...rocks.map((b) => ({ base: at(b.p).addScaledVector(Y_UP, -b.scale * S * 0.5), radius: b.scale * S * 1.05, height: b.scale * S * 1.3 })),
     ...trees
       .filter((t) => (PRESETS[t.kind]?.radius?.[0] ?? 0) > 0.1)
       .map((t) => ({ base: at(t.p), radius: PRESETS[t.kind].radius[0] * t.scale * S * 0.8, height: 6 })),
@@ -42,7 +42,7 @@ const V = () => new THREE.Vector3();
 
 
 // Close to a moon you move with it (its frame), so you can stand on it while it orbits.
-const MOON_FRAME_OUT = 60; // m past the moon's reach, from its center (covers its landing zone)
+const MOON_FRAME_OUT = 240; // m past the moon's reach, from its center: the farthest out you can ride along with it
 const hitGF = newGroundFrame(); // ground under the player, per body
 const camGF = newGroundFrame(); // ground under the camera
 const moonPrev = new THREE.Vector3();
@@ -112,6 +112,7 @@ const GARDEN_GRAVITY = 8.7; // m/s²: on the island's garden, the same as on the
 const GARDEN_GRAVITY_TOP = 8; // m above the garden: the planet-strength pull fades out between 4 m and this
 const LAND_START_SINK = 3; // m/s: coming down toward the garden faster than this starts a landing
 const moonGF = newGroundFrame();
+const rideGF = newGroundFrame(); // (the moon's ground, for the halfway rule)
 function moonAir(p) {
   groundFrame(nearestMoon(p), p, moonGF);
   const x = Math.max(0, moonGF.r - moonGF.ground) / MOON_AIR;
@@ -138,6 +139,9 @@ const BUOYANCY = 2.2; // upward push under water, in multiples of gravity (when 
 // cross-sections, snout to tail: see THREAT.backs.)
 const CROC_BACK = { name: 'crocodile', center: PLANET.center }; // (what you stand on, on a crocodile's back)
 const BIRD_GIRTH = 0.2; // m: the bird's own half-width, against a crocodile's side
+const ROCK_GIRTH = 0.3; // m: how close the bird's middle comes to a rock's side
+const ROCK_STEP = 0.6; // m: below a rock's top no more than this, you're put on top (a kerb's step)
+const rk = { u: new THREE.Vector3(), o: new THREE.Vector3(), d: new THREE.Vector3(), p: new THREE.Vector3(), off: new THREE.Vector3(), out: new THREE.Vector3(), at: new THREE.Vector3() };
 const STEP_UP = 0.5; // m: below its back no more than this, you're put on top (not pushed off the side)
 const cb = { u: new THREE.Vector3(), seg: new THREE.Vector3(), q: new THREE.Vector3(), m: new THREE.Vector3(), side: new THREE.Vector3(), mv: new THREE.Vector3() };
 function standOnCrocs(s, prevGround) {
@@ -222,15 +226,16 @@ function spawnState() {
   };
 }
 
-/** For reviewing a moon (the M key, the N key for the second): a fresh start just short of its
+/** For reviewing a moon (keys 1, 2 and 3): a fresh start just short of its
  * (first) pond and facing it: on the first moon, on the path where it runs in; on the second,
  * on the side toward the island's middle. */
 function moonSpawnState(moon = MOON) {
   const s = spawnState();
-  const I = moon.island, T = I.T, P = T.pond;
-  // Round the pond, a little out from its bank: where the path is (or nearest the middle).
-  let best = -Infinity, bx = P.x, bz = P.z;
-  for (let i = 0; i < 72; i++) {
+  const I = moon.island, T = I.T, P = T.pond ?? { x: 1, z: 0, waterY: I.topPoint(1, 0).y, shore: () => 0 };
+  // Round the pond, a little out from its bank: where the path is (or nearest the middle). With no
+  // pond (the small moon), in the middle, facing along it.
+  let best = -Infinity, bx = T.pond ? P.x : -0.6, bz = T.pond ? P.z : 0;
+  for (let i = 0; T.pond && i < 72; i++) {
     const a = (i / 72) * Math.PI * 2, c = Math.cos(a), sn = Math.sin(a);
     const d = 1.6 * P.shore(c, sn), x = P.x + c * d, z = P.z + sn * d;
     const on = T.hasPath ? T.path(x, z) : -Math.hypot(x, z);
@@ -302,9 +307,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     st.current.timeSet = true;
   }
   startInRain(st.current.pos, WORLD_TIME.t); // the game always starts in the rain (weather.js)
-  // ?spawn=moon2: by the second moon's pond (as the N key does).
-  if (q?.get('spawn') === 'moon2' && !st.current.moonTest) {
-    st.current = moonSpawnState(MOON2);
+  // ?spawn=moon2 / moon3: on the second or the small moon (as the 2 and 3 keys do).
+  if ((q?.get('spawn') === 'moon2' || q?.get('spawn') === 'moon3') && !st.current.moonTest) {
+    st.current = moonSpawnState(q.get('spawn') === 'moon3' ? MOON3 : MOON2);
     st.current.moonTest = true;
   }
   if (q?.get('spawn')?.startsWith('moon') && !st.current.moonTest) {
@@ -372,9 +377,11 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         } else setPaused(true);
         return;
       }
-      // M: start again on the moon, by the pond (for looking the island over); N: on the second moon.
-      if ((e.code === 'KeyM' || e.code === 'KeyN') && !paused.current && !e.repeat) {
-        st.current = moonSpawnState(e.code === 'KeyN' ? MOON2 : MOON);
+      // 1, 2, 3 (top row or number pad): start again on the first, second or third moon (the first
+      // by its pond), for looking the islands over.
+      const moonKey = { Digit1: MOON, Numpad1: MOON, Digit2: MOON2, Numpad2: MOON2, Digit3: MOON3, Numpad3: MOON3 }[e.code];
+      if (moonKey && !paused.current && !e.repeat) {
+        st.current = moonSpawnState(moonKey);
         clearDebris();
         clearCraters();
         return;
@@ -560,8 +567,10 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const L = look.current;
     const { up, right, wish, vTan, d, g, rel } = tmp;
 
-    // Advance the clock and move the moons along their orbit. Near a moon you ride along with it;
-    // crossing in or out of that zone swaps your velocity between frames so nothing jumps.
+    // Advance the clock and move the moons along their orbit. Past the halfway point from the
+    // planet's surface to a moon's (nearer its surface than the planet's), you ride along with the
+    // moon; short of it, its orbit doesn't touch you. (Crossing over, your speed relative to the
+    // frame you were in carries on.)
     // (M: the moon you're on, or the nearer one. They're on opposite sides of the planet, far apart.)
     const M = s.ground?.isMoon ? s.ground : nearestMoon(s.pos);
     moonPrev.copy(M.center);
@@ -569,7 +578,10 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     WORLD_TIME.t += dt;
     placeMoons(WORLD_TIME.t);
     moonStep.subVectors(M.center, moonPrev);
-    const nearMoon = s.ground === M || s.pos.distanceTo(M.center) < M.reach + MOON_FRAME_OUT;
+    groundFrame(M, s.pos, rideGF);
+    const nearMoon = s.ground === M
+      || (s.pos.distanceTo(M.center) < M.reach + MOON_FRAME_OUT
+        && rideGF.r - rideGF.ground < s.pos.length() - groundRadius(PLANET, rel.copy(s.pos).normalize()));
     // (The island's air carries you along with it: coming near, you don't keep your speed relative
     // to the planet, so it doesn't slide away from under you as you come in to land.)
     s.inMoonFrame = nearMoon;
@@ -581,8 +593,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       camera.position.add(moonStep);
     }
     // Standing on the moon: turned with it as it turns.
-    // In its landing zone too, so the island doesn't turn away under a bird in the air over it.
-    if (s.ground === M || s.overIsland) {
+    // In its landing zone too (past the halfway point), so the island doesn't turn away under a bird in the air over it.
+    if (s.ground === M || (s.overIsland && nearMoon)) {
       moonSpin.copy(M.quat).multiply(moonPrevQ.invert());
       s.pos.sub(M.center).applyQuaternion(moonSpin).add(M.center);
       s.vel.applyQuaternion(moonSpin);
@@ -663,12 +675,12 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const iz = Math.min(1, (k.KeyW || k.ArrowUp ? 1 : 0) - (k.KeyS || k.ArrowDown ? 1 : 0) + fingerFwd);
     const planetDir = rel.copy(s.pos).normalize();
     const waterDepth = SEA - PLANET.height(planetDir); // > 0 where the ground is under water
-    const inWater = s.ground === PLANET && waterDepth > 0.2;
+    const inWater = s.ground === PLANET && !s.onRock && waterDepth > 0.2; // (not standing on a rock in it)
     // Deep water: you float on the surface. Hold C to dive; let go and you bob back up.
     const seaR = PLANET.radius + SEA;
     const diveKey = !!(k.KeyC || k.ControlLeft || k.ControlRight);
     if (s.under && waterDepth <= FLOAT_DEPTH) s.under = false; // paddled into the shallows
-    if (!s.under && diveKey && s.ground === PLANET && waterDepth > FLOAT_DEPTH) {
+    if (!s.under && diveKey && s.ground === PLANET && !s.onRock && waterDepth > FLOAT_DEPTH) {
       s.under = true;
       s.ground = null;
       s.vel.addScaledVector(up, -3);
@@ -852,7 +864,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       const h = JUMP_RUN_HEIGHT;
       const from = s.ground === CROC_BACK ? PLANET : s.ground || PLANET;
       // (The island's pull doesn't fade over a jump's height: treat it as coming from far below.)
-      const r0 = from.isMoon ? 1e6 : rel.copy(s.pos).sub(from.center).length();
+      const r0 = from.isMoon || (EARTH_GRAVITY && from === PLANET) ? 1e6 : rel.copy(s.pos).sub(from.center).length(); // (Earth gravity: the pull holds over the jump too)
       vUp = Math.sqrt((2 * gMag * gMult * h * r0) / (r0 + h));
       jumped = true;
       s.jumpHold = true;
@@ -1032,6 +1044,55 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
 
     standOnCrocs(s, prevGround);
 
+    // Rocks, on the planet and the moons, are ground: you land, stand, walk and perch on their tops
+    // (found by a ray straight down through the bird, on the rock's real shape), stepping up onto a
+    // low one as onto a kerb. Below its top (against a steep side) you're pushed off its side,
+    // found by a ray across at the bird's height.
+    {
+      const wasOn = s.onRock;
+      s.onRock = null;
+      if (!s.caught && !s.broken) rocksNear(s.pos, 3, (R, centre) => {
+        const u = R.body === PLANET ? rk.u.copy(s.pos).sub(PLANET.center).normalize() : islandUp(rk.u, R.body);
+        const vn = s.vel.dot(u);
+        const allow = ROCK_STEP + Math.max(0, -vn) * dt; // (a fast fall goes this much farther in a step)
+        const high = R.size * 2 + 3;
+        const top = rockHit(R, rk.o.copy(s.pos).addScaledVector(u, high), rk.d.copy(u).negate(), high + allow + 0.5, rk.p);
+        const h = top ? rk.o.copy(s.pos).sub(top).dot(u) : Infinity; // feet above (+) or below (−) its top
+        const land = top && !s.under && h <= 0.02 && h >= -allow;
+        const stick = top && wasOn === R && h > 0 && h < 0.35 && vn <= 0.5; // walking on down its slope
+        if (land || stick) {
+          s.pos.addScaledVector(u, -h);
+          if (wasOn !== R && vn < 0) {
+            if (-vn > CRASH_SPEED) crash(s, refs.root.current, u, s.vel);
+            else knock(s, -vn, u);
+          }
+          if (vn < 0) s.vel.addScaledVector(u, -vn);
+          s.ground = R.body;
+          s.onRock = R;
+          return;
+        }
+        if (top && h >= -allow) return; // above it
+        // Against its side: across at the bird's height, from outside in toward its middle.
+        rk.off.copy(s.pos).sub(centre);
+        rk.off.addScaledVector(u, -rk.off.dot(u));
+        const dist = rk.off.length();
+        if (dist > 1e-4) rk.out.copy(rk.off).divideScalar(dist);
+        else rk.out.copy(s.fwd).projectOnPlane(u).normalize();
+        rk.at.copy(s.pos).addScaledVector(u, 0.4);
+        const far = R.size * 2 + 2;
+        const side = rockHit(R, rk.o.copy(rk.at).addScaledVector(rk.out, far), rk.d.copy(rk.out).negate(), far + dist + 1, rk.p);
+        if (!side) return;
+        const pen = rk.p.sub(rk.at).dot(rk.out) + ROCK_GIRTH;
+        if (pen <= 0) return;
+        s.pos.addScaledVector(rk.out, pen);
+        const into = s.vel.dot(rk.out);
+        if (into < 0) {
+          knock(s, -into, rk.out);
+          s.vel.addScaledVector(rk.out, -into);
+        }
+      });
+    }
+
     // Escape velocity: flash the screen the moment you're fast enough to leave the body you jumped from.
     if (s.ground) {
       s.launchBody = null;
@@ -1046,8 +1107,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     s.limp = 0;
     if (warnRef.current && warnRef.current.textContent) warnRef.current.textContent = '';
 
-    // Bump into tree trunks and boulders (unless you're above them).
+    // Bump into tree trunks (unless you're above them). (Rocks: above.)
     for (const t of COLLIDERS) {
+      if (isRock(t)) continue;
       d.copy(s.pos).sub(t.body.center).sub(t.base);
       const reach = t.radius + 4;
       if (d.lengthSq() > reach * reach) continue;
@@ -1066,7 +1128,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       }
     }
 
-    // ...and the island's: its boulders (the pond rock among them) and tree trunks.
+    // ...and the island's tree trunks.
     if (s.ground === M || s.overIsland) {
       const mUp = islandToWorld(Y_UP, tmp.mUp, false, M);
       for (const c of getMoonColliders(M)) {
@@ -1138,7 +1200,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     }
     // Animation: walk, skim, take off, flap, glide, land, swim, dive.
     const grounded = !!s.ground;
-    const floating = (s.ground === PLANET && !s.under && SEA - PLANET.height(rel.copy(s.pos).sub(PLANET.center).normalize()) > FLOAT_DEPTH)
+    const floating = (s.ground === PLANET && !s.onRock && !s.under && SEA - PLANET.height(rel.copy(s.pos).sub(PLANET.center).normalize()) > FLOAT_DEPTH)
       || (s.ground === M && groundFrame(M, s.pos, moonGF).water); // on an island's pond
     updateWake(dt, floating, s.pos, s.ground === M ? M : null); // foam round the bird and behind it as it swims (drawn by the water)
     // Coming in to land: near land (not water), sinking slower than a crash and not flapping, the

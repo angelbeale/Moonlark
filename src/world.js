@@ -2,12 +2,19 @@
 // Each body's terrain mesh, the player's ground collision and prop placement all use the
 // same height function, so what you see is exactly what you walk on.
 import * as THREE from 'three';
-import { ISLAND, ISLAND2, ISLAND_REACH } from './island.js';
+import { ISLAND, ISLAND2, ISLAND3, ISLAND_REACH } from './island.js';
 
 /* ---------- Bodies ---------- */
 export const SEA = 0; // planet sea level, relative to its radius
 export const PLANET_RADIUS = 100;
 export const PLANET_GRAVITY = 9.8; // m/s² at the planet's surface (like Earth)
+// Earth gravity at all heights (user's trial, 2026-12-16): the planet pulls PLANET_GRAVITY however
+// high you are, and there's no tripling in space. Except near a moon's garden, where the planet's
+// pull is the old inverse-square one (else it would pull you off the moon), blending into the
+// constant pull between EARTH_NEAR_MOON and EARTH_FAR_MOON from the garden.
+// false: the old rules (inverse square everywhere, ×3 beyond the atmosphere).
+export const EARTH_GRAVITY = true;
+const EARTH_NEAR_MOON = 60, EARTH_FAR_MOON = 100; // m from a moon's garden
 // The moon is the floating island from the BLDG study, about 120 m long (see island.js).
 export const MOON_RADIUS = 30; // a nominal size (for escape speed and the like): it's a slab, not a ball
 export const MOON_REACH = ISLAND_REACH + 2; // the farthest the island reaches from its centre (the larger moon's)
@@ -49,6 +56,11 @@ export const ISLAND_TO_MOON = new THREE.Matrix4().makeBasis(ISLAND_X, ISLAND_Y, 
 export const MOON2_DIR = MOON_DIR.clone().negate();
 const ISLAND2_Y = MOON2_DIR.clone().negate();
 const ISLAND2_Z = ISLAND_X.clone().cross(ISLAND2_Y).normalize();
+// The third (small) moon: on the same orbit too, a quarter turn ahead of the first, as far as it
+// can be from both of the others (they're half a turn apart).
+export const MOON3_DIR = MOON_DIR.clone().applyAxisAngle(MOON_AXIS, Math.PI / 2);
+const ISLAND3_Y = MOON3_DIR.clone().negate();
+const ISLAND3_Z = ISLAND_X.clone().cross(ISLAND3_Y).normalize();
 /** Moon center at time t (the first moon's, unless another is given). Writes into out. */
 export const orbitAngle = (t) => (t / MOON_PERIOD) * Math.PI * 2;
 export function moonCenterAt(t, out, moon) {
@@ -107,6 +119,7 @@ const SPACE_BLEND = 20; // m: ramp from ×1 to ×3 over this distance so the cha
 
 /** Gravity multiplier at distance r from the planet's center (1 inside the atmosphere, 3 in space). */
 export function spaceGravityFactor(r) {
+  if (EARTH_GRAVITY) return 1;
   const t = Math.min(1, Math.max(0, (r - ATMOSPHERE_RADIUS) / SPACE_BLEND));
   return 1 + (SPACE_GRAVITY_MULT - 1) * t;
 }
@@ -248,17 +261,20 @@ function makeMoon(name, island, dir0, X, Y, Z) {
 }
 export const MOON = makeMoon('Moon', ISLAND, MOON_DIR, ISLAND_X, ISLAND_Y, ISLAND_Z);
 export const MOON2 = makeMoon('second moon', ISLAND2, MOON2_DIR, ISLAND_X, ISLAND2_Y, ISLAND2_Z);
-export const MOONS = [MOON, MOON2];
+export const MOON3 = makeMoon('small moon', ISLAND3, MOON3_DIR, ISLAND_X, ISLAND3_Y, ISLAND3_Z);
+export const MOONS = [MOON, MOON2, MOON3];
 /** Move every moon along its orbit to time t. */
 export function placeMoons(t) {
   for (const m of MOONS) { moonCenterAt(t, m.center, m); moonSpinAt(t, m.quat); }
 }
 /** The moon nearest point p (by distance from its centre). */
 export function nearestMoon(p) {
-  return p.distanceToSquared(MOON2.center) < p.distanceToSquared(MOON.center) ? MOON2 : MOON;
+  let best = MOON, bd = Infinity;
+  for (const m of MOONS) { const d = p.distanceToSquared(m.center); if (d < bd) { bd = d; best = m; } }
+  return best;
 }
 
-export const BODIES = [PLANET, MOON, MOON2];
+export const BODIES = [PLANET, ...MOONS];
 
 /** The ground's real slope direction (surface normal) under direction d, from the height function. */
 export function surfaceNormal(body, d, out = new THREE.Vector3()) {
@@ -373,18 +389,48 @@ export function moonNormal(p, out, moon = MOON) {
 /** Distance from a body's center to its walkable surface in unit direction d. */
 export const groundRadius = (body, d) => body.radius + Math.max(body.height(d), body.floor);
 
+/*
+ * A moon's beam: the column hanging from its rim straight down to the planet (the light curtain,
+ * Beam.jsx). Its pull works only in there. inBeam: 1 inside, 0 outside, with a soft edge a few
+ * percent of the island's size wide. q: island point (metres); the moon's turn must be in mUnspin.
+ */
+const BEAM_SOFT = 0.03; // of the way out to the rim
+const pcI = new THREE.Vector3(), bq = new THREE.Vector3();
+function inBeam(m, q) {
+  // The planet's centre in the island's frame (straight out of its planted top: it's tidally locked).
+  pcI.copy(PLANET.center).sub(m.center).applyQuaternion(mUnspin);
+  pcI.set(pcI.dot(m.X), pcI.dot(m.Y), pcI.dot(m.Z));
+  // Follow the line from the planet's centre through q to the ground's level, and see whether it
+  // comes down inside the rim there. (The ground's height there isn't known until we know where
+  // that is: start from the middle's, and correct it a few times.)
+  const dy = q.y - pcI.y;
+  if (Math.abs(dy) < 1e-6) return 0;
+  let y0 = m.gardenY ??= m.island.topPoint(0, 0).y, over = null;
+  for (let i = 0; i < 3; i++) {
+    const t = (y0 - pcI.y) / dy;
+    if (t <= 0) return 0;
+    bq.copy(q).sub(pcI).multiplyScalar(t).add(pcI);
+    over = m.island.overTop(bq);
+    y0 = bq.y - over.h; // the ground there (over the rim's edge, beyond it)
+  }
+  return 1 - smooth01(1 - BEAM_SOFT, 1 + BEAM_SOFT, over.edge);
+}
+
 /** Sum of every body's inverse-square pull at point p. Writes into `out`. */
 const gUp = new THREE.Vector3(), gw = new THREE.Vector3();
 export function gravityAt(p, out) {
   out.set(0, 0, 0);
+  let moonish = 0; // how much the old (inverse-square) planet pull applies here: 1 near a moon's garden
   for (const m of MOONS) {
     zq.copy(p).sub(m.center);
     if (zq.lengthSq() >= (m.reach + 200) ** 2) continue;
     zq.applyQuaternion(mUnspin.copy(m.quat).invert());
     const pull = m.island.topPull(mi.set(zq.dot(m.X), zq.dot(m.Y), zq.dot(m.Z)), gUp);
-    // On the planted side only (the underside doesn't pull); out past the rim, only within a cone
-    // over it (higher than you are out), so stepping off the rim at ground level lets you go.
-    const above = smooth01(-4, 0, pull.h) * smooth01(-6, 0, pull.h - pull.beyond);
+    const beam = inBeam(m, mi);
+    moonish = Math.max(moonish, beam * (1 - smooth01(EARTH_NEAR_MOON, EARTH_FAR_MOON, pull.dist)));
+    // On the planted side only (the underside doesn't pull), and only inside its beam: the column
+    // from its rim down to the planet (so stepping off the rim lets you go).
+    const above = smooth01(-4, 0, pull.h) * beam;
     const k = pull.dist / ISLAND_PULL_FALLOFF;
     const mag = (MOON_GRAVITY * above) / (1 + k * k);
     // Island frame → world.
@@ -398,7 +444,8 @@ export function gravityAt(p, out) {
     const dz = p.z - b.center.z;
     const r2 = Math.max(dx * dx + dy * dy + dz * dz, b.radius * b.radius);
     const r = Math.sqrt(r2);
-    const mag = (b.surfaceGravity * b.radius * b.radius) / r2;
+    let mag = (b.surfaceGravity * b.radius * b.radius) / r2;
+    if (EARTH_GRAVITY && b === PLANET) mag = b.surfaceGravity + (mag - b.surfaceGravity) * moonish;
     out.x -= (dx / r) * mag;
     out.y -= (dy / r) * mag;
     out.z -= (dz / r) * mag;
@@ -408,6 +455,7 @@ export function gravityAt(p, out) {
 
 /** Peak height above the launch point for a straight-up jump of speed v (Infinity = escapes). */
 export function jumpApex(body, r0, v) {
+  if (EARTH_GRAVITY && body === PLANET) return (v * v) / (2 * body.surfaceGravity);
   const mu = body.surfaceGravity * body.radius * body.radius;
   const inv = 1 / r0 - (v * v) / (2 * mu);
   const apex = inv <= 0 ? Infinity : 1 / inv - r0;
@@ -420,6 +468,7 @@ export function jumpApex(body, r0, v) {
 
 /** Speed needed at distance r from a body's center to escape its gravity for good. */
 export function escapeSpeed(body, r) {
+  if (EARTH_GRAVITY && body === PLANET) return Infinity; // (a pull that never weakens: nothing escapes it)
   const mu = body.surfaceGravity * body.radius * body.radius;
   if (body !== PLANET) return Math.sqrt((2 * mu) / r);
   // Climb to the atmosphere's edge at normal gravity, then out to infinity at triple gravity.
