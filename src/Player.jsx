@@ -1192,6 +1192,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
   // now: a gap of the moon's movement in a frame, changing with each frame's length, so the island
   // shook in view while the sky held still.
   useFrame((_, rawDt) => {
+    THREAT.paused = paused.current; // (the crocodiles pause with the bird)
     // Paused: everything holds still (a microsecond step keeps the view and the bird drawn).
     if (paused.current) {
       tick(1e-6);

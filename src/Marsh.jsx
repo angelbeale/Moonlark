@@ -1,7 +1,7 @@
 // The giant crocodile's marsh: a stand of tall reeds 60 m long and 40 m wide over its nest
 // (Crocodiles.jsx), its long side along the pool's deep water. The reeds stand 1.5–2.5 m out
 // of the water and climb onto the low banks: thickest at the nest, thinning out toward the ragged
-// edges, with open channels between clumps. A big mossy boulder rises from the water beside the nest.
+// edges, with open channels between clumps. A big bare boulder rises from the water beside the nest.
 // One instanced mesh, swaying in the same wind as the grass (Grass.jsx).
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
@@ -99,7 +99,7 @@ function marshFrame() {
 function makeBoulder() {
   const { up, across } = marshFrame();
   const dir = up.clone().addScaledVector(across, BOULDER_OFF / PLANET.radius).normalize();
-  const geometry = rock(rng(4242), { angular: false, moss: true, base: new THREE.Color('#77726a'), detailLevel: 4 });
+  const geometry = rock(rng(4242), { angular: false, moss: false, base: new THREE.Color('#77726a'), detailLevel: 4 });
   const top = BOULDER_SIZE.y * 0.72;
   const centre = dir.clone().multiplyScalar(PLANET.radius + SEA + BOULDER_UP - top);
   const quaternion = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir)

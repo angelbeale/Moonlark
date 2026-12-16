@@ -2,10 +2,10 @@
 // HUNT_RANGE (farther off, it roams the water like the second until the bird comes back). The second wanders
 // from water to water and knows nothing of the bird until it sees it (within SIGHT, inside its
 // field of view, or right beside it); then it hunts the same way, and if it loses sight of the bird
-// it makes for where it last saw it and looks a while before wandering off again. The third, twice
+// it makes for where it last saw it and looks a while before wandering off again. The third, 2.4 times
 // their size, keeps to the largest body of water, waiting on the bottom in its middle; each
 // time the bird lands in that water it may (half the time) rise and hunt it, never leaving the pool;
-// while it's raining there, it always does. Catching the bird, it sinks back to its nest with it.
+// while it's raining there, it always does. Catching the bird, it takes it calmly down to its nest.
 // A hunter starts in the middle of a cove, and from there it stalks the bird wherever it goes: swimming low with only its eyes out, wading,
 // walking over land. Slow and patient while far off, it gathers speed as it closes in, and in
 // striking range it makes up its mind: half the time it strikes (a lunge and a snap of the jaws:
@@ -256,7 +256,8 @@ function clearAhead(c, way) {
   for (let m = 2; m <= 8; m += 2) if (!mayGo(c, p.copy(c.dir).addScaledVector(way, (m * c.size) / R).normalize())) return false;
   return true;
 }
-const GIANT = 2; // the pool's crocodile: this many times the others' size
+const GIANT = 2.4; // the pool's crocodile: this many times the others' size
+const HOMEWARD = 0.9; // m/s: the giant's unhurried swim home to its nest with a catch
 const PURSUE_CHANCE = 0.5; // each time the bird lands in its pool (in the rain: always)
 const STORMY = 0.3; // rain this heavy over the pond (0 … 1) and it hunts anything in it
 const NEW_WATER = 0.6; // rad (60 m): a fresh start is at least this far from where it was...
@@ -444,6 +445,7 @@ function Croc({ croc }) {
   };
 
   useFrame((_, rawDt) => {
+    if (THREAT.paused) return; // (paused with the game: frozen mid-move)
     const dt = Math.min(rawDt, 0.1);
     bellyStrength.value = 0.35 + 1.1 * GLOW.night;
     const c = croc;
@@ -552,7 +554,7 @@ function Croc({ croc }) {
       // The giant doesn't run: it sinks back to its nest on the bottom with its catch.
       c.timer += dt;
       goal = c.home;
-      speed = c.home.angleTo(c.dir) * R > 2 ? WANDER_SWIM * 1.5 : 0;
+      speed = c.home.angleTo(c.dir) * R > 2 ? HOMEWARD : 0;
     } else if (c.mode === 'carry') {
       // Running off with its catch, until the bird is back (a new bird: the player respawned).
       c.timer += dt;
@@ -593,7 +595,7 @@ function Croc({ croc }) {
       to.copy(goal).addScaledVector(up, -goal.dot(up));
       if (to.lengthSq() > 1e-10) {
         to.normalize();
-        const turn = c.mode === 'lunge' || c.mode === 'carry' ? 4 : 0.8 + 3 * close;
+        const turn = c.mode === 'carry' && c.kind === 'giant' ? 0.7 : c.mode === 'lunge' || c.mode === 'carry' ? 4 : 0.8 + 3 * close; // (the giant turns for home slowly)
         c.heading.lerp(to, 1 - Math.exp(-turn * dt));
         tangent(c.heading, up);
       }
@@ -632,7 +634,7 @@ function Croc({ croc }) {
     // Stalking in the water: lower, and nose up, so only the head shows; levelling out for the burst.
     const sunk = swimming && !onBottom && (c.mode === 'stalk' || c.mode === 'watch') ? 1 - close : 0;
     c.sink = (c.sink ?? 0) + (sunk - (c.sink ?? 0)) * (1 - Math.exp(-2 * dt));
-    c.y += (yGoal - STALK_SINK * k * sunk - c.y) * (1 - Math.exp(-2 * dt));
+    c.y += (yGoal - STALK_SINK * k * sunk - c.y) * (1 - Math.exp(-(c.mode === 'carry' && nesting ? 0.6 : 2) * dt)); // (sinking home slowly)
     const target = Math.max(ground, R + c.y);
     c.base = c.base === undefined ? target : c.base + (target - c.base) * (1 - Math.exp(-8 * dt));
     const rear = c.mode === 'lunge' && c.lungeInWater ? Math.sin(Math.min(1, c.timer / 0.9) * Math.PI) * 0.6 * k : 0;
