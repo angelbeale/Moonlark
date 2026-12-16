@@ -4,7 +4,7 @@
 // its water slowly and knows nothing of the bird until it sees it (within SIGHT, 10 m, inside its
 // field of view, or right beside it); then it follows it, slowly and calmly, at half the others' pace, and if it loses sight of the bird
 // it makes for where it last saw it and looks a while before wandering off again. The third, 2.4 times
-// their size, keeps to the largest body of water, waiting on the bottom in its middle; each
+// their size, keeps to the largest body of water, waiting on the bottom at its deepest point; each
 // time the bird lands in that water it may (three times in four) rise and hunt it, never leaving the pool;
 // while it's raining there, or when the bird is among the reeds of its marsh, it always does. Catching the bird, it takes it calmly down to its nest.
 // A hunter starts in the middle of a cove, and from there it stalks the bird wherever it goes: swimming low with only its eyes out, wading,
@@ -573,7 +573,7 @@ function Croc({ croc }) {
       speed = swimming ? WANDER_SWIM : STALK_WALK;
       if (c.target.angleTo(c.dir) * R < 3) { c.home.copy(c.target); c.mode = 'wander'; c.wanderT = 0; c.pause = 0; }
     } else if (c.mode === 'lair') {
-      // Back to its nest in the middle of its pool, and down to the bottom, to wait.
+      // Back to its nest at the deepest point of its pool, and down to the bottom, to wait.
       goal = c.home;
       speed = c.home.angleTo(c.dir) * R > 2 ? WANDER_SWIM * 1.5 : 0;
     } else if (c.mode === 'rest') {

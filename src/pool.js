@@ -7,7 +7,7 @@ const depthAt = (dir) => SEA - PLANET.height(dir);
 
 /**
  * The largest body of water: water cells on a 1.5 m latitude-longitude grid joined up by flood fill,
- * the biggest kept. inside(dir): whether a spot is in it; lair: its middle (farthest from its shores), the giant's nest.
+ * the biggest kept. inside(dir): whether a spot is in it; lair: its deepest point, the giant's nest.
  */
 function largestPool() {
   const step = 1.5 / PLANET.radius, NLAT = Math.round(Math.PI / step), NLON = Math.round((2 * Math.PI) / step);
@@ -43,27 +43,8 @@ function largestPool() {
     if (area > bestArea) { bestArea = area; best = id; bestDeep = deep; }
     id++;
   }
-  // Its middle: the cell farthest from the pool's shores (distance spreading in from its edge cells).
-  const far = new Int32Array(depth.length).fill(-1), queue = [];
-  for (let c = 0; c < depth.length; c++) {
-    if (label[c] !== best) continue;
-    const i = Math.floor(c / NLON), j = c % NLON;
-    const edge = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([di, dj]) => { const a = i + di; return a < 0 || a >= NLAT || label[a * NLON + ((j + dj + NLON) % NLON)] !== best; });
-    if (edge) { far[c] = 0; queue.push(c); }
-  }
-  let middle = bestDeep;
-  for (let h = 0; h < queue.length; h++) {
-    const c = queue[h], i = Math.floor(c / NLON), j = c % NLON;
-    if (far[c] > far[middle] || (far[c] === far[middle] && depth[c] > depth[middle])) middle = c;
-    for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const a = i + di;
-      if (a < 0 || a >= NLAT) continue;
-      const k = a * NLON + ((j + dj + NLON) % NLON);
-      if (label[k] === best && far[k] < 0) { far[k] = far[c] + 1; queue.push(k); }
-    }
-  }
   // body(dir): which body of water a spot is in (an id; -1 on land or in the shallows at the edge).
-  return { id: best, body: (dir) => label[cell(dir)], inside: (dir) => label[cell(dir)] === best, lair: dirOf(middle, new THREE.Vector3()), depth: depth[middle], deepest: dirOf(bestDeep, new THREE.Vector3()) };
+  return { id: best, body: (dir) => label[cell(dir)], inside: (dir) => label[cell(dir)] === best, lair: dirOf(bestDeep, new THREE.Vector3()), depth: depth[bestDeep] };
 }
 export const POOL = largestPool();
 
