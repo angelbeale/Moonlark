@@ -1,9 +1,10 @@
-// The crocodile: one lurks in the middle of a cove off the shore, all but its eyes and the ridge of its
-// back under water, drifting slowly about its spot. When the bird comes near and low (swimming,
-// wading, or skimming the water), it makes up its mind: half the time it lets the bird be
-// (for a few seconds: a bird that hangs about gets considered again); otherwise it sprints at it and lunges, and if the jaws close with the
-// bird in reach, the bird is eaten. A bird that flies off fast enough gets away.
-// The model is a rigged crocodile (converted GLB: five clips, played in place; see the commit notes).
+// The crocodile: a hunter that always knows where the bird is. It starts in the middle of a cove,
+// and from there it stalks the bird wherever it goes: swimming low with only its eyes out, wading,
+// walking over land. Slow and patient while far off, it gathers speed as it closes in, and in
+// striking range it makes up its mind: half the time it strikes (a lunge and a snap of the jaws:
+// the bird is eaten if it's within reach), otherwise it holds still and watches a few seconds and
+// decides again. Under a bird flying high it waits. A bird that flies off fast enough gets away.
+// The model is a rigged crocodile (converted GLB: ten clips, played in place; see the commit notes).
 import { Suspense, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { useGLTF, useTexture } from '@react-three/drei';
@@ -11,6 +12,8 @@ import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { PLANET, SEA, rng } from './world.js';
 import { THREAT } from './threats.js';
+import { emitSplash } from './Feathers.jsx';
+import { updateCrocWake } from './wake.js';
 
 const BASE = import.meta.env.BASE_URL;
 const MODEL_URL = `${BASE}models/crocodile.glb`;
@@ -19,23 +22,26 @@ const SCALE = 0.015; // the model is in cm and 4.2 m long: ×1.5 makes a 6.3 m c
 const R = PLANET.radius + SEA; // the water's surface, from the planet's centre
 
 /* ---------- Behaviour ---------- */
-const MIN_DEPTH = 0.6; // m of water a crocodile needs under it
-const HOME_RANGE = 7; // m: how far it drifts from its spot
-const DRIFT_SPEED = 0.6; // m/s
-const NOTICE = 14; // m: the bird comes this close (and low) and the crocodile decides
-const LOW = 4; // m above the water: "low"
-const FORGET = 22; // m: it gives up a chase once the bird is this far off
-const RECONSIDER = 3; // s: after letting the bird be, it thinks again this soon if the bird is still about
-const ATTACK_CHANCE = 0.5;
-const SPRINT = 9; // m/s
-const CHASE_TIME = 6; // s: then it gives up
+const LOW = 4; // m above the ground or water under it: the bird is "low", within reach
+const ATTACK_CHANCE = 0.5; // each time it is in striking range and decides
+const RECONSIDER = 3; // s: after letting the bird be, it holds still and watches this long
+const STALK_SWIM = 1.4; // m/s: creeping up on the bird in the water, eyes just out...
+const STALK_WALK = 1.1; // ...and on land (the walk's own pace)
+const STALK_FAR = 12; // m: from this close to a low bird it gathers speed...
+const SPRINT_SWIM = 9; // m/s: ...to a burst over the last few metres
+const SPRINT_RUN = 6; // ...or a run on land
+const WAIT_UNDER = 3; // m: under a high bird it stops this close and waits
 const LUNGE_RANGE = 4; // m: close enough to lunge
-const BITE_AT = 0.55; // s into the lunge: the jaws snap shut
+const BITE_AT = 0.55; // s into the lunge: the jaws snap shut (both bites)
 const BITE_REACH = 2.2; // m from the snout: the bird is caught
-const REST = 4; // s after a lunge before it can be roused again
-const LURK_Y = -0.75; // m: the model's origin below the surface while lurking (eyes just out)
-const SWIM_Y = -0.65; // ...while swimming
+const REST = 2.5; // s after a lunge before it hunts again
+const SWIM_DEPTH = 0.9; // m of water: deeper than this it swims, shallower it walks on the bottom
+const LURK_Y = -0.75; // m: the model's origin below the surface while stalking (eyes just out)
+const SWIM_Y = -0.65; // ...while swimming hard
 const SNOUT = 3.0; // m ahead of the origin: the snout (scaled)
+const BODY_FOAM = [2.3, 1.1, -0.2, -1.6]; // m along it: foam round the head, back and base of the tail
+// The land gaits, in m/s at their own pace (the clip's stride, scaled): played faster or slower to match.
+const WALK_PACE = 1.125, TROT_PACE = 3.1, RUN_PACE = 5.6;
 
 const depthAt = (dir) => SEA - PLANET.height(dir);
 
@@ -121,10 +127,10 @@ function makeCroc(home, i) {
   return {
     home, r,
     dir: home.clone(), heading: tangent(fwd, home),
-    mode: 'lurk', // lurk | chase | lunge | rest
-    wander: home.clone(), wanderT: 0,
-    calm: 0, // s left before it considers the bird again
-    timer: 0, bitten: false, rise: 0, y: LURK_Y, speed: 0,
+    mode: 'stalk', // stalk | watch | lunge | rest
+    timer: 0, bitten: false, y: LURK_Y, speed: 0,
+    tilt: home.clone(), // its up: the ground's slope on land, straight up in the water
+    land: false,
   };
 }
 
@@ -139,7 +145,8 @@ function useCrocModel() {
     albedo.colorSpace = THREE.SRGBColorSpace;
     eye.colorSpace = THREE.SRGBColorSpace;
     const skin = new THREE.MeshStandardMaterial({ map: albedo, normalMap: normal, roughnessMap: rough, roughness: 1, metalness: 0 });
-    const eyes = new THREE.MeshStandardMaterial({ map: eye, roughness: 0.15, emissive: new THREE.Color('#3a2a00'), emissiveIntensity: 0.4 });
+    // The eyes glow yellow, bright enough to bloom: two lamps on the water, day or night.
+    const eyes = new THREE.MeshStandardMaterial({ map: eye, roughness: 0.15, emissive: new THREE.Color('#ffc21a'), emissiveMap: eye, emissiveIntensity: 3 });
     scene.traverse((o) => {
       if (!o.isMesh) return;
       o.material = /Eyes/.test(o.name) ? eyes : skin;
@@ -158,17 +165,16 @@ function Croc({ croc }) {
     const actions = {};
     for (const clip of animations) {
       const a = mixer.clipAction(clip);
-      if (clip.name === 'bite') { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
+      if (clip.name === 'bite' || clip.name === 'landbite') { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
       actions[clip.name] = a;
     }
-    actions.lurk.time = croc.r() * 4; // not all in step
     croc.obj = root; // (for tests)
     actions.lurk.play();
     return { root, mixer, actions, current: 'lurk' };
   }, [scene, animations, croc]);
   useEffect(() => () => inst.mixer.stopAllAction(), [inst]);
 
-  const tmp = useMemo(() => ({ up: new THREE.Vector3(), to: new THREE.Vector3(), right: new THREE.Vector3(), m: new THREE.Matrix4(), next: new THREE.Vector3(), snout: new THREE.Vector3(), bird: new THREE.Vector3() }), []);
+  const tmp = useMemo(() => ({ up: new THREE.Vector3(), to: new THREE.Vector3(), right: new THREE.Vector3(), m: new THREE.Matrix4(), next: new THREE.Vector3(), snout: new THREE.Vector3(), bird: new THREE.Vector3(), body: BODY_FOAM.map(() => new THREE.Vector3()), none: [], fa: new THREE.Vector3(), fb: new THREE.Vector3(), n: new THREE.Vector3(), fwd: new THREE.Vector3() }), []);
 
   const play = (name, rate = 1, fade = 0.3) => {
     const a = inst.actions[name];
@@ -184,97 +190,121 @@ function Croc({ croc }) {
     const c = croc;
     const { up, to, right, m, next, snout, bird } = tmp;
     up.copy(c.dir);
+    const depth = depthAt(c.dir);
+    const swimming = depth > SWIM_DEPTH;
+    c.land = !swimming;
+
+    // The bird: it always knows where it is. Its distance across the planet, and whether it is low
+    // (near the ground or water under it).
     const p = THREAT.player;
-    // The bird, relative to this crocodile: its distance across the water and its height above it.
-    let dist = Infinity, low = false;
     const alive = p && !p.broken && !(p.limp > 0);
+    let dist = Infinity, low = false;
     if (alive) {
       bird.copy(p.pos).sub(PLANET.center);
       const birdR = bird.length();
-      dist = bird.normalize().angleTo(c.dir) * R;
-      low = birdR - R < LOW;
+      bird.normalize();
+      dist = bird.angleTo(c.dir) * R;
+      low = birdR - (PLANET.radius + Math.max(SEA, PLANET.height(bird))) < LOW;
     }
 
-    // Making up its mind, once per encounter.
-    c.calm -= dt;
-    if (c.mode === 'lurk' && alive && low && dist < NOTICE && c.calm <= 0) {
-      if (c.r() < ATTACK_CHANCE) { c.mode = 'chase'; c.timer = 0; }
-      else c.calm = RECONSIDER;
-    }
-
-    // Where it heads, and how fast.
-    let goal = null, speed = 0;
-    if (c.mode === 'lurk') {
-      c.wanderT -= dt;
-      if (c.wanderT <= 0) {
-        // A new spot to drift to, near home and in deep enough water.
-        c.wanderT = 6 + c.r() * 10;
-        for (let k = 0; k < 8; k++) {
-          right.set(c.r() - 0.5, c.r() - 0.5, c.r() - 0.5);
-          tangent(right, c.home);
-          next.copy(c.home).addScaledVector(right, (HOME_RANGE / R) * c.r()).normalize();
-          if (depthAt(next) > MIN_DEPTH) { c.wander.copy(next); break; }
+    let goal = null, speed = 0, close = 0; // close: 0 stalking from afar … 1 the final burst
+    if (c.mode === 'stalk' || c.mode === 'watch') {
+      if (alive) goal = bird;
+      if (c.mode === 'watch') {
+        // It let the bird be: it holds still and watches, then decides again.
+        c.timer += dt;
+        if (c.timer > RECONSIDER) { c.mode = 'stalk'; c.timer = 0; }
+      } else if (alive && low) {
+        // A low bird: slow and patient far off, faster the closer it gets.
+        close = 1 - THREE.MathUtils.smoothstep(dist, LUNGE_RANGE + 1, STALK_FAR);
+        const slow = swimming ? STALK_SWIM : STALK_WALK, fast = swimming ? SPRINT_SWIM : SPRINT_RUN;
+        speed = slow + (fast - slow) * close * close;
+        if (dist < LUNGE_RANGE) {
+          if (c.r() < ATTACK_CHANCE) {
+            c.mode = 'lunge'; c.timer = 0; c.bitten = false; c.lungeInWater = swimming;
+            // Bursting up out of the water.
+            if (swimming) emitSplash(snout.copy(c.dir).addScaledVector(c.heading, (SNOUT * 0.6) / R).setLength(R).add(PLANET.center), up, 14);
+          } else { c.mode = 'watch'; c.timer = 0; }
         }
+      } else if (alive) {
+        // A bird up high: it follows underneath, and waits.
+        speed = dist > WAIT_UNDER ? (swimming ? STALK_SWIM : STALK_WALK) : 0;
       }
-      if (c.wander.angleTo(c.dir) * R > 0.8) { goal = c.wander; speed = DRIFT_SPEED; }
-    } else if (c.mode === 'chase') {
-      c.timer += dt;
-      goal = bird; speed = SPRINT;
-      if (!alive || dist > FORGET || c.timer > CHASE_TIME) { c.mode = 'rest'; c.timer = 0; }
-      else if (dist < LUNGE_RANGE && low) { c.mode = 'lunge'; c.timer = 0; c.bitten = false; }
     } else if (c.mode === 'lunge') {
       c.timer += dt;
       if (alive) { goal = bird; speed = 1.5; }
       // The jaws snap: caught if the bird is within reach of the snout.
       if (!c.bitten && c.timer >= BITE_AT) {
         c.bitten = true;
-        snout.copy(c.dir).multiplyScalar(R + c.y + 0.8).addScaledVector(c.heading, SNOUT).add(PLANET.center);
+        snout.copy(c.dir).multiplyScalar(c.base + 0.8).addScaledVector(c.heading, SNOUT).add(PLANET.center);
         if (alive && snout.distanceTo(p.pos) < BITE_REACH && THREAT.eat) THREAT.eat(up.clone());
+        // The jaws slam down into the water.
+        if (swimming) emitSplash(snout.copy(c.dir).addScaledVector(c.heading, SNOUT / R).setLength(R).add(PLANET.center), up, 8);
       }
-      if (c.timer > inst.actions.bite.getClip().duration) { c.mode = 'rest'; c.timer = 0; }
+      if (c.timer > inst.actions[c.lungeInWater ? 'bite' : 'landbite'].getClip().duration) { c.mode = 'rest'; c.timer = 0; }
     } else if (c.mode === 'rest') {
       c.timer += dt;
-      goal = c.home; speed = DRIFT_SPEED * 1.5;
-      if (c.timer > REST) c.mode = 'lurk';
+      if (c.timer > REST) { c.mode = 'stalk'; c.timer = 0; }
     }
 
-    // Turn toward the goal and move, staying in the water.
+    // Turn toward the goal (deliberately while stalking) and move, over water or land.
     if (goal) {
-      to.copy(goal).sub(up.clone().multiplyScalar(goal.dot(up)));
+      to.copy(goal).addScaledVector(up, -goal.dot(up));
       if (to.lengthSq() > 1e-10) {
         to.normalize();
-        const turn = c.mode === 'lurk' || c.mode === 'rest' ? 0.6 : 4;
+        const turn = c.mode === 'lunge' ? 4 : 0.8 + 3 * close;
         c.heading.lerp(to, 1 - Math.exp(-turn * dt));
         tangent(c.heading, up);
       }
     }
     c.speed += (speed - c.speed) * (1 - Math.exp(-3 * dt));
     if (c.speed > 0.01) {
-      next.copy(c.dir).addScaledVector(c.heading, (c.speed * dt) / R).normalize();
-      if (depthAt(next) > MIN_DEPTH) {
-        // Keep the heading tangent as it travels round the planet.
-        c.dir.copy(next);
-        tangent(c.heading, c.dir);
-      } else c.speed = 0; // the shore: it stops there
+      c.dir.addScaledVector(c.heading, (c.speed * dt) / R).normalize();
+      tangent(c.heading, c.dir); // (keep the heading level as it travels round the planet)
     }
 
-    // Animation and how deep it rides: low and still while lurking, higher when swimming, rearing
-    // out of the water in the lunge.
-    if (c.mode === 'lunge') play('bite', 1, 0.15);
-    else if (c.speed > 4) play('sprint', THREE.MathUtils.clamp(c.speed / 7, 0.7, 1.4), 0.25);
-    else if (c.speed > 0.25) play('swim', THREE.MathUtils.clamp(c.speed / 1.2, 0.5, 1.5), 0.5);
-    else play('lurk', 1, 0.6);
-    const yGoal = c.mode === 'lurk' ? LURK_Y : SWIM_Y;
+    // Animation: swimming strokes in the water, walking gaits on land, matched to its speed.
+    if (c.mode === 'lunge') play(c.lungeInWater ? 'bite' : 'landbite', 1, 0.15);
+    else if (swimming) {
+      if (c.speed > 4) play('sprint', THREE.MathUtils.clamp(c.speed / 7, 0.7, 1.4), 0.25);
+      else if (c.speed > 0.25) play('swim', THREE.MathUtils.clamp(c.speed / 1.2, 0.5, 1.5), 0.5);
+      else play('lurk', 1, 0.6);
+    } else if (c.speed > 4) play('run', c.speed / RUN_PACE, 0.3);
+    else if (c.speed > 1.8) play('trot', c.speed / TROT_PACE, 0.3);
+    else if (c.speed > 0.15) play('walk', Math.max(0.4, c.speed / WALK_PACE), 0.4);
+    else play('idle', 1, 0.5);
+
+    // How high it rides: in the water low (only its eyes out while it stalks), rising as it
+    // bursts; on land, on the ground; in the shallows, on whichever is higher.
+    const yGoal = c.mode === 'lunge' || c.mode === 'rest' ? SWIM_Y : THREE.MathUtils.lerp(LURK_Y, SWIM_Y, close);
     c.y += (yGoal - c.y) * (1 - Math.exp(-2 * dt));
-    const rear = c.mode === 'lunge' ? Math.sin(Math.min(1, c.timer / 0.9) * Math.PI) * 0.4 : 0;
+    const ground = PLANET.radius + PLANET.height(c.dir);
+    const target = Math.max(ground, R + c.y);
+    c.base = c.base === undefined ? target : c.base + (target - c.base) * (1 - Math.exp(-8 * dt));
+    const rear = c.mode === 'lunge' && c.lungeInWater ? Math.sin(Math.min(1, c.timer / 0.9) * Math.PI) * 0.4 : 0;
     inst.mixer.update(dt);
 
-    // Place it: standing along the local up, facing its heading (the model faces +z, up +y).
+    // Its up: the slope of the ground under it on land (from the heights fore, aft and to the sides),
+    // straight up in the water.
     right.crossVectors(up, c.heading).normalize();
-    m.makeBasis(right, up, c.heading);
+    const { fa, fb, n, fwd } = tmp;
+    if (!swimming) {
+      const h = (along, side) => PLANET.radius + Math.max(SEA, PLANET.height(fa.copy(c.dir).addScaledVector(c.heading, along / R).addScaledVector(right, side / R).normalize()));
+      const slopeF = (h(2, 0) - h(-2, 0)) / 4, slopeS = (h(0, 0.8) - h(0, -0.8)) / 1.6;
+      n.copy(up).addScaledVector(c.heading, -slopeF).addScaledVector(right, -slopeS).normalize();
+    } else n.copy(up);
+    c.tilt.lerp(n, 1 - Math.exp(-6 * dt)).normalize();
+    fwd.copy(c.heading).addScaledVector(c.tilt, -c.heading.dot(c.tilt)).normalize();
+    fb.crossVectors(c.tilt, fwd).normalize();
+    m.makeBasis(fb, c.tilt, fwd);
     const g = group.current;
     g.quaternion.setFromRotationMatrix(m);
-    g.position.copy(c.dir).multiplyScalar(R + c.y + rear).add(PLANET.center);
+    g.position.copy(c.dir).multiplyScalar(c.base + rear).add(PLANET.center);
+
+    // Foam round its body where it lies in the water, and behind it as it swims (none on land).
+    const inWater = depth > 0.3;
+    if (inWater) tmp.body.forEach((b, i) => b.copy(c.dir).multiplyScalar(R).addScaledVector(c.heading, BODY_FOAM[i]).setLength(R).add(PLANET.center));
+    updateCrocWake(dt, inWater ? tmp.body : tmp.none, next.copy(c.dir).multiplyScalar(R).add(PLANET.center), inWater && c.speed > 0.3);
   });
 
   return (
