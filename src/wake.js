@@ -70,37 +70,41 @@ float wakeDepth( vec3 q, bool level, float fade ) { // fade: how much deeper a s
 // where it doesn't: wholly under, or out of the water); foam forms round that tapered shape, so it
 // bends with the tail. Behind it as it swims, a trail of fading points. Its own uniforms, so the
 // bird's foam is untouched.
-export const CROC_BODY_N = 19;
-export const CROC_TRAIL_N = 10;
-export const crocBody = Array.from({ length: CROC_BODY_N }, () => new THREE.Vector4(0, 0, 0, -1));
-export const crocTrailPts = Array.from({ length: CROC_TRAIL_N }, () => new THREE.Vector4());
+export const CROC_BODY_N = 19; // (per crocodile)
+export const CROC_TRAIL_N = 10; // (per crocodile)
+export const CROC_MAX = 2; // crocodiles the water draws foam for
+export const crocBody = Array.from({ length: CROC_BODY_N * CROC_MAX }, () => new THREE.Vector4(0, 0, 0, -1));
+export const crocTrailPts = Array.from({ length: CROC_TRAIL_N * CROC_MAX }, () => new THREE.Vector4());
 const CROC_LIFE = 1.6; // s
-const crocTrail = [];
-let crocSince = 0;
+const crocTrails = Array.from({ length: CROC_MAX }, () => ({ list: [], since: 0 }));
 
-/** Call every frame (after setting crocBody). centre: its middle, on the water; moving: swimming. */
-export function updateCrocTrail(dt, centre, moving) {
-  for (const t of crocTrail) t.age += dt;
-  while (crocTrail.length && crocTrail[0].age > CROC_LIFE) crocTrail.shift();
-  crocSince += dt;
+/** Call every frame for crocodile k (after setting its crocBody points). centre: its middle, on the water; moving: swimming. */
+export function updateCrocTrail(k, dt, centre, moving) {
+  const tr = crocTrails[k], list = tr.list;
+  for (const t of list) t.age += dt;
+  while (list.length && list[0].age > CROC_LIFE) list.shift();
+  tr.since += dt;
   frame(centre, false, at);
-  const last = crocTrail[crocTrail.length - 1];
-  if (moving && crocSince >= 0.12 && (!last || last.p.distanceTo(at) > 0.15)) {
-    crocTrail.push({ p: at.clone(), age: 0 });
-    if (crocTrail.length > CROC_TRAIL_N) crocTrail.shift();
-    crocSince = 0;
+  const last = list[list.length - 1];
+  if (moving && tr.since >= 0.12 && (!last || last.p.distanceTo(at) > 0.15)) {
+    list.push({ p: at.clone(), age: 0 });
+    if (list.length > CROC_TRAIL_N) list.shift();
+    tr.since = 0;
   }
-  for (const v of crocTrailPts) v.w = 0;
-  crocTrail.forEach((t, i) => crocTrailPts[i].set(t.p.x, t.p.y, t.p.z, Math.max(0, 1 - t.age / CROC_LIFE)));
+  for (let i = 0; i < CROC_TRAIL_N; i++) {
+    const t = list[i], v = crocTrailPts[k * CROC_TRAIL_N + i];
+    if (t) v.set(t.p.x, t.p.y, t.p.z, Math.max(0, 1 - t.age / CROC_LIFE)); else v.w = 0;
+  }
 }
 
 /** GLSL: like wakeDepth, for the crocodile: its outline at the waterline, and its trail. */
 export const CROC_WAKE_GLSL = /* glsl */ `
-uniform vec4 uCrocBody[${CROC_BODY_N}];
-uniform vec4 uCrocTrail[${CROC_TRAIL_N}];
+uniform vec4 uCrocBody[${CROC_BODY_N * CROC_MAX}];
+uniform vec4 uCrocTrail[${CROC_TRAIL_N * CROC_MAX}];
 float crocWakeDepth( vec3 q, float fade ) {
   float best = 1e3;
-  for ( int i = 0; i < ${CROC_BODY_N - 1}; i++ ) {
+  for ( int i = 0; i < ${CROC_BODY_N * CROC_MAX - 1}; i++ ) {
+    if ( ( i + 1 ) % ${CROC_BODY_N} == 0 ) continue; // (from one crocodile's tail to the next one's snout)
     vec4 a = uCrocBody[i], b = uCrocBody[i + 1];
     if ( a.w < 0.0 && b.w < 0.0 ) continue; // this stretch doesn't break the surface
     vec3 ab = b.xyz - a.xyz;
@@ -108,7 +112,7 @@ float crocWakeDepth( vec3 q, float fade ) {
     float d = length( q - a.xyz - ab * t ) - mix( max( a.w, 0.0 ), max( b.w, 0.0 ), t );
     best = min( best, max( d, 0.0 ) * 0.6 );
   }
-  for ( int i = 0; i < ${CROC_TRAIL_N}; i++ ) {
+  for ( int i = 0; i < ${CROC_TRAIL_N * CROC_MAX}; i++ ) {
     vec4 k = uCrocTrail[i];
     if ( k.w <= 0.0 ) continue;
     float out_ = length( q - k.xyz ) - 0.6 * k.w;

@@ -1,5 +1,8 @@
-// The crocodile: a hunter that always knows where the bird is. It starts in the middle of a cove,
-// and from there it stalks the bird wherever it goes: swimming low with only its eyes out, wading,
+// The crocodiles. The first is a hunter that always knows where the bird is. The second wanders
+// from water to water and knows nothing of the bird until it sees it (within SIGHT, inside its
+// field of view, or right beside it); then it hunts the same way, and if it loses sight of the bird
+// it makes for where it last saw it and looks a while before wandering off again.
+// A hunter starts in the middle of a cove, and from there it stalks the bird wherever it goes: swimming low with only its eyes out, wading,
 // walking over land. Slow and patient while far off, it gathers speed as it closes in, and in
 // striking range it makes up its mind: half the time it strikes (a lunge and a snap of the jaws:
 // the bird is eaten if it's within reach), otherwise it holds still and watches a few seconds and
@@ -18,7 +21,7 @@ import { GLOW } from './glow.js';
 
 const BASE = import.meta.env.BASE_URL;
 const MODEL_URL = `${BASE}models/crocodile.glb`;
-const COUNT = 1; // just the one
+const COUNT = 2; // the hunter, and the wanderer
 const SCALE = 0.0225; // the model is in cm and 4.2 m long: ×2.25 makes a 9.5 m crocodile (a monster)
 const R = PLANET.radius + SEA; // the water's surface, from the planet's centre
 
@@ -26,6 +29,13 @@ const R = PLANET.radius + SEA; // the water's surface, from the planet's centre
 const LOW = 4; // m above the ground or water under it: the bird is "low", within reach
 const ATTACK_CHANCE = 0.5; // each time it is in striking range and decides
 const RECONSIDER = 3; // s: after letting the bird be, it holds still and watches this long
+// The wanderer: what it can see, how long it remembers, how it roams.
+const SIGHT = 35; // m
+const FOV = THREE.MathUtils.degToRad(120); // its field of view, all told
+const FEEL = 4; // m: a bird this close it notices whichever way it faces
+const MEMORY = 5; // s: after losing sight of the bird it hunts where it last saw it this long
+const WANDER_SWIM = 1.5; // m/s
+const WANDER_HOP = [15, 45]; // m: how far each leg of its wandering goes
 const STALK_SWIM = 1.4; // m/s: creeping up on the bird in the water, eyes just out...
 const STALK_WALK = 1.1; // ...and on land (the walk's own pace)
 const STALK_FAR = 15; // m: from this close to a low bird it gathers speed...
@@ -164,6 +174,7 @@ if (typeof window !== 'undefined') window.crocHomes = () => CROC_HOMES.map((d) =
 
 const tangent = (v, up) => v.addScaledVector(up, -v.dot(up)).normalize();
 
+const ALL_CROCS = []; // (set by <Crocodiles />)
 const NEW_WATER = 0.6; // rad (60 m): a fresh start is at least this far from where it was...
 const CLEAR_OF_BIRD = 0.4; // ...and this far from the bird
 
@@ -172,6 +183,7 @@ function relocate(c, birdDir) {
   for (let k = 0; k < 60; k++) {
     const spot = SHORE_SPOTS[Math.floor(c.r() * SHORE_SPOTS.length)];
     if (spot.angleTo(c.dir) < NEW_WATER || (birdDir && spot.angleTo(birdDir) < CLEAR_OF_BIRD)) continue;
+    if (ALL_CROCS.some((o) => o !== c && spot.angleTo(o.dir) < NEW_WATER)) continue;
     c.home = toMiddle(spot);
     c.dir.copy(c.home);
     c.heading.set(c.r() - 0.5, c.r() - 0.5, c.r() - 0.5);
@@ -181,9 +193,29 @@ function relocate(c, birdDir) {
     c.speed = 0;
     c.y = LURK_Y;
     c.mode = 'rest'; c.timer = 0; c.prey = null;
+    c.memory = 0; c.sees = false; c.wanderT = 0; c.pause = 0;
     return true;
   }
   return false;
+}
+
+/** The wanderer's next spot: somewhere off across water it can swim (and on land, back to its own water). */
+function pickWander(c, swimming) {
+  c.wanderT = 60; // (giving up on it after a while: set to suit the distance below)
+  if (swimming) {
+    const t = new THREE.Vector3(), mid = new THREE.Vector3();
+    for (let k = 0; k < 16; k++) {
+      t.set(c.r() - 0.5, c.r() - 0.5, c.r() - 0.5);
+      tangent(t, c.dir);
+      const hop = (WANDER_HOP[0] + c.r() * (WANDER_HOP[1] - WANDER_HOP[0])) / R;
+      const spot = c.dir.clone().addScaledVector(t, hop).normalize();
+      // The whole way there in water deep enough to swim (checked every 3 m).
+      let clear = depthAt(spot) > SWIM_DEPTH + 0.5;
+      for (let d = 3 / R; clear && d < hop; d += 3 / R) clear = depthAt(mid.copy(c.dir).addScaledVector(t, d).normalize()) > SWIM_DEPTH;
+      if (clear) { c.wander.copy(spot); c.wanderT = (hop * R) / WANDER_SWIM * 1.5 + 5; return; }
+    }
+  }
+  c.wander.copy(c.home);
 }
 
 function makeCroc(home, i) {
@@ -192,7 +224,9 @@ function makeCroc(home, i) {
   return {
     home, r,
     dir: home.clone(), heading: tangent(fwd, home),
-    mode: 'stalk', // stalk | watch | lunge | carry | rest
+    kind: i === 0 ? 'hunter' : 'wanderer', index: i,
+    mode: i === 0 ? 'stalk' : 'wander', // stalk | watch | lunge | carry | rest | wander
+    sees: false, memory: 0, lastSeen: home.clone(), wander: home.clone(), wanderT: 0, pause: 0,
     timer: 0, bitten: false, y: LURK_Y, speed: 0, prey: null, away: new THREE.Vector3(),
     tilt: home.clone(), // its up: the ground's slope on land, straight up in the water
     land: false,
@@ -248,8 +282,8 @@ function useCrocModel() {
     eye.colorSpace = THREE.SRGBColorSpace;
     const skin = new THREE.MeshStandardMaterial({ map: albedo, normalMap: normal, roughnessMap: rough, roughness: 1, metalness: 0 });
     glowingBelly(skin);
-    // The eyes glow yellow, bright enough to bloom: two lamps on the water, day or night.
-    const eyes = new THREE.MeshStandardMaterial({ map: eye, roughness: 0.15, emissive: new THREE.Color('#ffc21a'), emissiveMap: eye, emissiveIntensity: 3 });
+    // The eyes glow a reddish yellow, bright enough to bloom: two lamps on the water, day or night.
+    const eyes = new THREE.MeshStandardMaterial({ map: eye, roughness: 0.15, emissive: new THREE.Color('#ff7a14'), emissiveMap: eye, emissiveIntensity: 4.5 });
     scene.traverse((o) => {
       if (!o.isMesh) return;
       o.material = /Eyes/.test(o.name) ? eyes : skin;
@@ -322,6 +356,24 @@ function Croc({ croc }) {
       low = birdR - (PLANET.radius + Math.max(SEA, PLANET.height(bird))) < LOW;
     }
 
+    // What it knows of the bird. The hunter always knows. The wanderer knows only what it sees,
+    // and remembers where it last saw it for a while.
+    let knows = alive;
+    if (c.kind === 'wanderer') {
+      c.sees = false;
+      if (alive) {
+        const eye = to.copy(c.dir).multiplyScalar((c.base ?? R) + 1).add(PLANET.center);
+        const look = eye.sub(p.pos).negate(); // eye → bird
+        const d3 = look.length();
+        c.sees = d3 < FEEL || (d3 < SIGHT && look.dot(c.heading) > d3 * Math.cos(FOV / 2));
+      }
+      if (c.sees) { c.memory = MEMORY; c.lastSeen.copy(bird); } else c.memory -= dt;
+      knows = alive && c.memory > 0;
+      if (!c.sees && knows) { bird.copy(c.lastSeen); dist = bird.angleTo(c.dir) * R; } // making for where it saw it
+      if (!knows && (c.mode === 'stalk' || c.mode === 'watch')) { c.mode = 'wander'; c.wanderT = 0; }
+      if (knows && c.mode === 'wander') { c.mode = 'stalk'; c.timer = 0; }
+    }
+
     let goal = null, speed = 0, close = 0; // close: 0 stalking from afar … 1 the final burst
     if (c.mode === 'stalk' || c.mode === 'watch') {
       if (alive) goal = bird;
@@ -334,7 +386,7 @@ function Croc({ croc }) {
         close = 1 - THREE.MathUtils.smoothstep(dist, LUNGE_RANGE + 1, STALK_FAR);
         const slow = swimming ? STALK_SWIM : STALK_WALK, fast = swimming ? SPRINT_SWIM : SPRINT_RUN;
         speed = slow + (fast - slow) * close * close;
-        if (dist < LUNGE_RANGE) {
+        if (dist < LUNGE_RANGE && (c.kind === 'hunter' || c.sees)) {
           if (c.r() < ATTACK_CHANCE) {
             c.mode = 'lunge'; c.timer = 0; c.bitten = false; c.lungeInWater = swimming;
             // Bursting up out of the water.
@@ -367,6 +419,18 @@ function Croc({ croc }) {
       tangent(c.away, up);
       goal = next.copy(c.dir).addScaledVector(c.away, 0.2);
       speed = swimming ? CARRY_SWIM : CARRY_RUN;
+    } else if (c.mode === 'wander') {
+      // Roaming the water: a spot some way off, then a pause there, then another.
+      if (c.pause > 0) c.pause -= dt;
+      else {
+        c.wanderT -= dt;
+        if (c.wanderT <= 0) pickWander(c, swimming);
+        else if (c.wander.angleTo(c.dir) * R < 2) { c.pause = 2 + c.r() * 5; c.wanderT = 0; }
+        goal = c.wander; speed = swimming ? WANDER_SWIM : STALK_WALK;
+        // A spot off to the side or behind: it turns (nearly on the spot) before setting off.
+        to.copy(c.wander).addScaledVector(up, -c.wander.dot(up));
+        if (to.lengthSq() > 1e-10 && to.normalize().dot(c.heading) < 0.7) speed *= 0.2;
+      }
     } else if (c.mode === 'rest') {
       c.timer += dt;
       if (c.timer > REST) { c.mode = 'stalk'; c.timer = 0; }
@@ -384,8 +448,12 @@ function Croc({ croc }) {
     }
     c.speed += (speed - c.speed) * (1 - Math.exp(-3 * dt));
     if (c.speed > 0.01) {
-      c.dir.addScaledVector(c.heading, (c.speed * dt) / R).normalize();
-      tangent(c.heading, c.dir); // (keep the heading level as it travels round the planet)
+      next.copy(c.dir).addScaledVector(c.heading, (c.speed * dt) / R).normalize();
+      if (c.mode === 'wander' && swimming && depthAt(next) < SWIM_DEPTH) { c.speed = 0; c.wanderT = 0; } // (wandering, it keeps to the water)
+      else {
+        c.dir.copy(next);
+        tangent(c.heading, c.dir); // (keep the heading level as it travels round the planet)
+      }
     }
 
     // Animation: swimming strokes in the water, walking gaits on land, matched to its speed.
@@ -447,9 +515,9 @@ function Croc({ croc }) {
       const h = mid.length() - R; // its middle, above (+) or below (−) the water
       const k = 1 - (h / sec.hh) ** 2;
       mid.setLength(R).add(PLANET.center);
-      crocBody[i].set(mid.x, mid.y, mid.z, inWater && k > 0 ? sec.hw * Math.sqrt(k) : -1);
+      crocBody[c.index * CROC_BODY_N + i].set(mid.x, mid.y, mid.z, inWater && k > 0 ? sec.hw * Math.sqrt(k) : -1);
     }
-    updateCrocTrail(dt, next.copy(c.dir).multiplyScalar(R).add(PLANET.center), inWater && c.speed > 0.3);
+    updateCrocTrail(c.index, dt, next.copy(c.dir).multiplyScalar(R).add(PLANET.center), inWater && c.speed > 0.3);
   });
 
   return (
@@ -460,7 +528,11 @@ function Croc({ croc }) {
 }
 
 export default function Crocodiles() {
-  const crocs = useMemo(() => CROC_HOMES.map(makeCroc), []);
+  const crocs = useMemo(() => {
+    const list = CROC_HOMES.map(makeCroc);
+    ALL_CROCS.splice(0, ALL_CROCS.length, ...list);
+    return list;
+  }, []);
   useEffect(() => {
     if (new URLSearchParams(location.search).has('debug')) { window.crocs = crocs; window.__threatPlayer = () => THREAT.player; } // (for tests)
   }, [crocs]);
