@@ -30,11 +30,11 @@ const SPRINT = 9; // m/s
 const CHASE_TIME = 6; // s: then it gives up
 const LUNGE_RANGE = 4; // m: close enough to lunge
 const BITE_AT = 0.63; // s into the lunge: the jaws snap shut
-const BITE_REACH = 2.6; // m from the snout: the bird is caught
+const BITE_REACH = 2.2; // m from the snout: the bird is caught
 const REST = 8; // s after a lunge before it can be roused again
-const LURK_Y = -0.55; // m: the model's origin below the surface while lurking (eyes just out)
-const SWIM_Y = -0.4; // ...while swimming
-const SNOUT = 2.6; // m ahead of the origin: the snout (scaled)
+const LURK_Y = -0.75; // m: the model's origin below the surface while lurking (eyes just out)
+const SWIM_Y = -0.65; // ...while swimming
+const SNOUT = 3.0; // m ahead of the origin: the snout (scaled)
 
 /** Spots in shallow water next to land, well apart. */
 function crocHomes() {
@@ -94,7 +94,7 @@ function useCrocModel() {
     `${BASE}models/crocodile_albedo.jpg`, `${BASE}models/crocodile_normal.jpg`, `${BASE}models/crocodile_rough.jpg`, `${BASE}models/crocodile_eye.jpg`,
   ]);
   return useMemo(() => {
-    for (const t of [albedo, normal, rough, eye]) { t.flipY = false; t.anisotropy = 4; }
+    for (const t of [albedo, normal, rough, eye]) { t.anisotropy = 4; }
     albedo.colorSpace = THREE.SRGBColorSpace;
     eye.colorSpace = THREE.SRGBColorSpace;
     const skin = new THREE.MeshStandardMaterial({ map: albedo, normalMap: normal, roughnessMap: rough, roughness: 1, metalness: 0 });
@@ -187,7 +187,7 @@ function Croc({ croc }) {
       // The jaws snap: caught if the bird is within reach of the snout.
       if (!c.bitten && c.timer >= BITE_AT) {
         c.bitten = true;
-        snout.copy(c.dir).multiplyScalar(R + c.y + 0.5).addScaledVector(c.heading, SNOUT).add(PLANET.center);
+        snout.copy(c.dir).multiplyScalar(R + c.y + 0.9).addScaledVector(c.heading, SNOUT).add(PLANET.center);
         if (alive && snout.distanceTo(p.pos) < BITE_REACH && THREAT.eat) THREAT.eat(up.clone());
       }
       if (c.timer > inst.actions.bite.getClip().duration) { c.mode = 'rest'; c.timer = 0; }
@@ -225,7 +225,7 @@ function Croc({ croc }) {
     else play('lurk', 1, 0.6);
     const yGoal = c.mode === 'lurk' ? LURK_Y : SWIM_Y;
     c.y += (yGoal - c.y) * (1 - Math.exp(-2 * dt));
-    const rear = c.mode === 'lunge' ? Math.sin(Math.min(1, c.timer / 0.9) * Math.PI) * 0.7 : 0;
+    const rear = c.mode === 'lunge' ? Math.sin(Math.min(1, c.timer / 0.9) * Math.PI) * 0.4 : 0;
     inst.mixer.update(dt);
 
     // Place it: standing along the local up, facing its heading (the model faces +z, up +y).
