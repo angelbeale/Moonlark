@@ -1,20 +1,26 @@
 // The giant crocodile's marsh: a stand of tall reeds 60 m long and 40 m wide over its nest
 // (Crocodiles.jsx), its long side along the pool's deep water. The reeds stand 1.5–2.5 m out
-// of the water and climb onto the low banks, with ragged edges and open channels between clumps.
+// of the water and climb onto the low banks: thickest at the nest, thinning out toward the ragged
+// edges, with open channels between clumps. A big mossy boulder rises from the water beside the nest.
 // One instanced mesh, swaying in the same wind as the grass (Grass.jsx).
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { PLANET, SEA, rng } from './world.js';
+import { COLLIDERS } from './flora.js';
+import { rock } from './Props.jsx';
 import { makeMaterial } from './Grass.jsx';
 import { POOL } from './Crocodiles.jsx';
 
 const LENGTH = 60; // m, along the trough
 const WIDTH = 40; // m, across it
-const SPACING = 0.5; // m between clumps where it's thickest
+const SPACING = 0.75; // m between clumps where it's thickest
 const SUNK = 0.4; // m: in the water a clump's foot is this far under the surface
 const BANK = 2.5; // m above the sea: no reeds on ground higher than this
 const DRAW_DISTANCE = 140; // m
+const BOULDER_OFF = 10; // m from the nest, to the side
+const BOULDER_SIZE = new THREE.Vector3(4.2, 5.2, 3.6); // m: its half-widths (it is squashed to 0.72 of its height)
+const BOULDER_UP = 3.2; // m it stands out of the water
 const BASE = new THREE.Color('#2c3a17');
 const TIP = new THREE.Color('#a9b86a');
 const TINTS = ['#ffffff', '#d5e3b0', '#c4d89c', '#ece2b4'].map((h) => new THREE.Color(h));
@@ -89,6 +95,20 @@ function marshFrame() {
   return { up, along, across };
 }
 
+/** The boulder beside the nest: where it stands, its shape, and a collider so the bird bumps into it. */
+function makeBoulder() {
+  const { up, across } = marshFrame();
+  const dir = up.clone().addScaledVector(across, BOULDER_OFF / PLANET.radius).normalize();
+  const geometry = rock(rng(4242), { angular: false, moss: true, base: new THREE.Color('#77726a'), detailLevel: 4 });
+  const top = BOULDER_SIZE.y * 0.72;
+  const centre = dir.clone().multiplyScalar(PLANET.radius + SEA + BOULDER_UP - top);
+  const quaternion = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir)
+    .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.7)); // (turned a little, for its best side)
+  COLLIDERS.push({ body: PLANET, base: dir.clone().multiplyScalar(PLANET.radius + SEA), radius: Math.min(BOULDER_SIZE.x, BOULDER_SIZE.z) * 0.95, height: BOULDER_UP, dir });
+  return { geometry, centre, quaternion };
+}
+const BOULDER = makeBoulder();
+
 function placeReeds() {
   const { up, along, across } = marshFrame();
   const r = rng(29);
@@ -102,9 +122,12 @@ function placeReeds() {
       // A rounded rectangle with a ragged edge, thinning out over its last few metres...
       const edge = Math.pow(Math.pow(Math.abs(x) / L, 4) + Math.pow(Math.abs(y) / W, 4), 0.25) + (noise2(x * 0.15, y * 0.15, 1) - 0.5) * 0.4;
       if (edge > 1 || r() < THREE.MathUtils.smoothstep(edge, 0.8, 1)) continue;
+      // Thick at the nest, thinning out from there.
+      if (r() > 1 - 0.85 * THREE.MathUtils.smoothstep(edge, 0.12, 1)) continue;
+      if (Math.hypot(x, y - BOULDER_OFF) < BOULDER_SIZE.x * 0.95) continue; // (none inside the boulder)
       // ...and broken into clumps, with open channels of water between them.
       const clump = noise2(x * 0.09, y * 0.09, 2) * 0.7 + noise2(x * 0.3, y * 0.3, 3) * 0.3;
-      if (r() > THREE.MathUtils.smoothstep(clump, 0.15, 0.35)) continue;
+      if (r() > THREE.MathUtils.smoothstep(clump, 0.3, 0.5)) continue;
       d.copy(up).addScaledVector(along, x / R).addScaledVector(across, y / R).normalize();
       const ground = PLANET.height(d);
       if (ground > SEA + BANK) continue;
@@ -151,5 +174,11 @@ export default function Marsh() {
     if (ref.current) ref.current.visible = camera.position.distanceTo(centre) < DRAW_DISTANCE;
   });
 
-  return <instancedMesh ref={ref} args={[geometry, material, reeds.length]} raycast={() => null} />;
+  const stone = useMemo(() => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 }), []);
+  return (
+    <>
+      <instancedMesh ref={ref} args={[geometry, material, reeds.length]} raycast={() => null} />
+      <mesh geometry={BOULDER.geometry} material={stone} position={BOULDER.centre} quaternion={BOULDER.quaternion} scale={BOULDER_SIZE} castShadow receiveShadow />
+    </>
+  );
 }
