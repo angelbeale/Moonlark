@@ -71,7 +71,7 @@ const CD0_TUCK = 0.008; // tucked: a streamlined dart
 const INDUCED_DRAG = 0.06; // drag that comes with lift (CD = CD0 + k·CL²): a lift-to-drag of about 16
 const MAX_LOAD = 4; // g: the hardest the wings can pull (a pull-out's tightest arc)
 const PATH_RATE = 1.5; // per second: how briskly the bird steers its flight path toward its aim
-const GLIDE_GAMMA = -0.06; // rad: a glide's shallow descent (about 3.4°)
+const GLIDE_GAMMA = -0.066; // rad: a glide's shallow descent (about 3.8°): it sinks about 6.6% of its speed
 const DIVE_GAMMA = -1.35; // rad: a dive's steep descent (about 77°)
 const SWOOP_SPEED = 18; // m/s: in a swoop, speed above this is turned into climb
 const SWOOP_HOLD = 1.2; // s: how long a swoop holds its climb
