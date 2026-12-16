@@ -1,4 +1,4 @@
-// The giant crocodile's pond (the second largest body of water) and the marsh around its nest: where they
+// The giant crocodile's pond (the largest body of water) and the marsh around its nest: where they
 // are, for the crocodiles (Crocodiles.jsx) and the reeds (Marsh.jsx).
 import * as THREE from 'three';
 import { PLANET, SEA } from './world.js';
@@ -6,9 +6,9 @@ import { PLANET, SEA } from './world.js';
 const depthAt = (dir) => SEA - PLANET.height(dir);
 
 /**
- * The giant's pond, the second largest body of water: water cells on a 1.5 m latitude-longitude grid
- * joined up by flood fill, ranked by size. inside(dir): whether a spot is in it; lair: its deepest
- * point, the giant's nest.
+ * The giant's pond, the largest body of water: water cells on a 1.5 m latitude-longitude grid joined
+ * up by flood fill, ranked by size. inside(dir): whether a spot is in it; lair: the giant's nest, at
+ * its deepest point.
  */
 function giantsPool() {
   const step = 1.5 / PLANET.radius, NLAT = Math.round(Math.PI / step), NLON = Math.round((2 * Math.PI) / step);
@@ -46,9 +46,9 @@ function giantsPool() {
     id++;
   }
   bodies.sort((a, b) => b.area - a.area);
-  const { id: best, deep: bestDeep } = bodies[1] ?? bodies[0];
+  const { id: best, deep: nest } = bodies[0];
   // body(dir): which body of water a spot is in (an id; -1 on land or in the shallows at the edge).
-  return { id: best, body: (dir) => label[cell(dir)], inside: (dir) => label[cell(dir)] === best, lair: dirOf(bestDeep, new THREE.Vector3()), depth: depth[bestDeep] };
+  return { id: best, body: (dir) => label[cell(dir)], inside: (dir) => label[cell(dir)] === best, lair: dirOf(nest, new THREE.Vector3()), depth: depth[nest] };
 }
 export const POOL = giantsPool();
 

@@ -1,7 +1,8 @@
 // The giant crocodile's marsh: a stand of tall reeds 30 m long and 20 m wide over its nest
 // (Crocodiles.jsx), its long side along the pool's deep water. The reeds stand 1.5–2.5 m out
 // of the water and climb onto the low banks: thickest at the nest, thinning out toward the ragged
-// edges, with open channels between clumps.
+// edges, with open channels between clumps. Lily pads float on the water over the nest and around it,
+// some in flower.
 // One instanced mesh, swaying in the same wind as the grass (Grass.jsx).
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
@@ -14,6 +15,11 @@ const SPACING = 0.75; // m between clumps where it's thickest
 const SUNK = 0.4; // m: in the water a clump's foot is this far under the surface
 const BANK = 2.5; // m above the sea: no reeds on ground higher than this
 const DRAW_DISTANCE = 140; // m
+const PADS = 260; // lily pads...
+const PAD_REACH = 14; // ...out to this far from the nest (m), thickest over it
+const PAD_SIZE = [0.25, 0.7]; // m: their radii
+const PAD_GREEN = ['#3f6a2a', '#4c7a30', '#5b8a3a', '#6b8f3c'].map((h) => new THREE.Color(h));
+const FLOWER = ['#f6d6e4', '#f2b8cf', '#fff3f6'].map((h) => new THREE.Color(h));
 const BASE = new THREE.Color('#2c3a17');
 const TIP = new THREE.Color('#a9b86a');
 const TINTS = ['#ffffff', '#d5e3b0', '#c4d89c', '#ece2b4'].map((h) => new THREE.Color(h));
@@ -52,6 +58,40 @@ function reedGeometry() {
   g.setAttribute('normal', new THREE.Float32BufferAttribute(pos.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
   g.setIndex(idx);
   return g;
+}
+
+/** A lily pad: a flat disc, radius 1, with its notch; darker to the middle. */
+function padGeometry() {
+  const g = new THREE.CircleGeometry(1, 22, 0.3, Math.PI * 2 - 0.3).rotateX(-Math.PI / 2);
+  const pos = g.attributes.position, col = [], c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const r = Math.hypot(pos.getX(i), pos.getZ(i));
+    c.setRGB(0.75, 0.82, 0.7).lerp(new THREE.Color(1, 1, 1), r);
+    col.push(c.r, c.g, c.b);
+  }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return g;
+}
+/** A water lily: a cup of petals, 0.2 m across. */
+function flowerGeometry() {
+  const g = new THREE.ConeGeometry(0.1, 0.12, 8, 1, true).rotateX(Math.PI).translate(0, 0.07, 0);
+  return g;
+}
+/** The pads: scattered round the nest (thicker near it), on open water, not overlapping. */
+function placePads() {
+  const { up, along, across } = MARSH_FRAME;
+  const r = rng(77);
+  const pads = [];
+  for (let tries = 0; tries < PADS * 12 && pads.length < PADS; tries++) {
+    const a = r() * Math.PI * 2, dist = PAD_REACH * Math.pow(r(), 0.8);
+    const x = Math.cos(a) * dist, y = Math.sin(a) * dist;
+    const size = THREE.MathUtils.lerp(PAD_SIZE[0], PAD_SIZE[1], r()) * (1 - 0.3 * (dist / PAD_REACH));
+    if (pads.some((p) => Math.hypot(p.x - x, p.y - y) < (p.size + size) * 0.95)) continue;
+    const d = up.clone().addScaledVector(along, x / PLANET.radius).addScaledVector(across, y / PLANET.radius).normalize();
+    if (SEA - PLANET.height(d) < 0.4) continue; // (on the water only)
+    pads.push({ x, y, d, size, twist: r() * Math.PI * 2, green: Math.floor(r() * PAD_GREEN.length), flower: r() < 0.1 ? Math.floor(r() * FLOWER.length) : -1 });
+  }
+  return pads;
 }
 
 /** Smooth value noise in the plane (0 … 1). */
@@ -106,6 +146,12 @@ export default function Marsh() {
   const reeds = useMemo(placeReeds, []);
   const centre = useMemo(() => POOL.lair.clone().multiplyScalar(PLANET.radius + SEA), []);
   const ref = useRef();
+  const padRef = useRef(), flowerRef = useRef();
+  const pads = useMemo(placePads, []);
+  const padGeo = useMemo(padGeometry, []), flowerGeo = useMemo(flowerGeometry, []);
+  const padMat = useMemo(() => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, side: THREE.DoubleSide }), []);
+  const flowerMat = useMemo(() => new THREE.MeshStandardMaterial({ vertexColors: false, roughness: 0.7, side: THREE.DoubleSide }), []);
+  const flowers = useMemo(() => pads.filter((p) => p.flower >= 0), [pads]);
 
   useLayoutEffect(() => {
     const mesh = ref.current;
@@ -122,12 +168,35 @@ export default function Marsh() {
     mesh.instanceMatrix.needsUpdate = true;
     mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
-  }, [reeds]);
+    // The lily pads, a few cm above the water, and their flowers.
+    const lay = (list, ref2, scaleOf, colorOf, lift) => {
+      const im = ref2.current;
+      list.forEach((p, i) => {
+        q.setFromUnitVectors(Y, p.d).multiply(twist.setFromAxisAngle(Y, p.twist));
+        pos.copy(p.d).multiplyScalar(PLANET.radius + SEA + lift);
+        const k = scaleOf(p);
+        im.setMatrixAt(i, m.compose(pos, q, sc.set(k, k, k)));
+        im.setColorAt(i, colorOf(p));
+      });
+      im.instanceMatrix.needsUpdate = true;
+      im.instanceColor.needsUpdate = true;
+      im.computeBoundingSphere();
+    };
+    lay(pads, padRef, (p) => p.size, (p) => PAD_GREEN[p.green], 0.03);
+    if (flowers.length) lay(flowers, flowerRef, (p) => 0.8 + p.size, (p) => FLOWER[p.flower], 0.03);
+  }, [reeds, pads, flowers]);
 
   useFrame(({ clock, camera }) => {
     material.userData.time.value = clock.elapsedTime;
-    if (ref.current) ref.current.visible = camera.position.distanceTo(centre) < DRAW_DISTANCE;
+    const near = camera.position.distanceTo(centre) < DRAW_DISTANCE;
+    for (const r2 of [ref, padRef, flowerRef]) if (r2.current) r2.current.visible = near;
   });
 
-  return <instancedMesh ref={ref} args={[geometry, material, reeds.length]} raycast={() => null} />;
+  return (
+    <>
+      <instancedMesh ref={ref} args={[geometry, material, reeds.length]} raycast={() => null} />
+      <instancedMesh ref={padRef} args={[padGeo, padMat, pads.length]} raycast={() => null} receiveShadow />
+      {flowers.length > 0 && <instancedMesh ref={flowerRef} args={[flowerGeo, flowerMat, flowers.length]} raycast={() => null} />}
+    </>
+  );
 }

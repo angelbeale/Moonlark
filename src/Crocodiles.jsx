@@ -4,8 +4,8 @@
 // its water slowly and knows nothing of the bird until it sees it (within SIGHT, 10 m, inside its
 // field of view, or right beside it); then it follows it, slowly and calmly, at half the others' pace, and if it loses sight of the bird
 // it makes for where it last saw it and looks a while before wandering off again. The third, 2.64 times
-// their size, keeps to the second largest body of water, waiting on the bottom at its deepest point; each
-// time the bird lands in that water it may (three times in four) rise and hunt it, never leaving the pool;
+// their size, keeps to the largest body of water, waiting on the bottom at its deepest point; each
+// time the bird lands in that water it may (three times in ten) rise and hunt it, never leaving the pool;
 // while it's raining there, or when the bird is among the reeds of its marsh, it always does. Catching the bird, it takes it calmly down to its nest.
 // A hunter starts in the middle of a cove, and from there it stalks the bird wherever it goes: swimming low with only its eyes out, wading,
 // walking over land. Slow and patient while far off, it gathers speed as it closes in, and in
@@ -51,8 +51,18 @@ const SPRINT_SWIM = 9; // m/s: ...to a burst over the last few metres
 const SPRINT_RUN = 6; // ...or a run on land
 const WAIT_UNDER = 4.5; // m: under a high bird it stops this close and waits
 const LUNGE_RANGE = 6; // m: close enough to lunge
-const BITE_AT = 0.55; // s into the lunge: the jaws snap shut (both bites)
-const BITE_REACH = 3; // m from the snout: the bird is caught
+const LUNGE_PACE = 1; // the lunge plays at this pace (1: the clips' own)
+const BITE_AT = 0.55 / LUNGE_PACE; // s into the lunge: the jaws snap shut (both bites)
+// The catch: only if its jaws really close on the bird, the bird's middle within BITE_REACH of
+// them across the ground and BITE_HEIGHT above or below; and even then one snap in five misses.
+const BITE_REACH = 0.8; // m
+const BITE_HEIGHT = 0.6; // m
+const BIRD_MIDDLE = 0.35; // m above the bird's feet
+const MISS = 0.2;
+const JAW_LIFT = 0.4; // m its jaws rise as they shut (at the others' size): it aims that much low
+const AIM_SLIDE = 3; // m/s: how fast it can shift sideways (and up or down) as it lunges, to bring its jaws onto the bird
+const AMBUSH = 10; // m: this close to the bird in the water, the hunter and the wanderer go fully under (where it's deep enough) and strike from below
+const GIANT_PACE = 0.5; // the giant swims at this fraction of the others' speeds (but for the lunge)
 const REST = 2.5; // s after a lunge before it hunts again
 const CARRY_SWIM = 5, CARRY_RUN = 5.5; // m/s: making off with its catch
 const SWIM_DEPTH = 1.35; // m of water: deeper than this it swims, shallower it walks on the bottom
@@ -228,7 +238,7 @@ function clearAhead(c, way) {
 }
 const GIANT = 2.64; // the pool's crocodile: this many times the others' size
 const HOMEWARD = 0.9; // m/s: the giant's unhurried swim home to its nest with a catch
-const PURSUE_CHANCE = 0.75; // each time the bird lands in its pool (in the rain, or among the marsh reeds: always)
+const PURSUE_CHANCE = 0.3; // each time the bird lands in its pool (in the rain, or among the marsh reeds: always)
 const STORMY = 0.3; // rain this heavy over the pond (0 … 1) and it hunts anything in it
 const NEW_WATER = 0.6; // rad (60 m): a fresh start is at least this far from where it was...
 const CLEAR_OF_BIRD = 0.4; // ...and this far from the bird
@@ -501,7 +511,10 @@ function Croc({ croc }) {
         close = c.kind === 'wanderer' ? 0 : 1 - THREE.MathUtils.smoothstep(dist, LUNGE_RANGE * k + 1, STALK_FAR * k); // (the wanderer stays low and unhurried)
         const slow = swimming ? STALK_SWIM : STALK_WALK, fast = swimming ? SPRINT_SWIM : SPRINT_RUN;
         speed = c.kind === 'wanderer' ? slow : slow + (fast - slow) * close * close; // (the wanderer just follows, calmly)
-        if (dist < LUNGE_RANGE * k && (c.kind !== 'wanderer' || c.sees)) {
+        // The giant strikes only from the surface, never straight up from deep under. (The others
+        // burst up from below.)
+        const surfaced = c.kind !== 'giant' || !swimming || ((c.dive ?? 0) < 0.15 && c.y > (LURK_Y - STALK_SINK - 0.3) * k);
+        if (dist < LUNGE_RANGE * k && surfaced && (c.kind !== 'wanderer' || c.sees)) {
           if (c.kind === 'giant' || c.r() < ATTACK_CHANCE) { // (the giant decided when it rose)
             c.mode = 'lunge'; c.timer = 0; c.bitten = false; c.lungeInWater = swimming;
             // Bursting up out of the water.
@@ -514,12 +527,32 @@ function Croc({ croc }) {
       }
     } else if (c.mode === 'lunge') {
       c.timer += dt;
-      if (alive) { goal = bird; speed = 1.5; }
+      if (alive) { goal = bird; speed = 1.5 * LUNGE_PACE; }
+      if (alive && !c.bitten) {
+        // Aiming the snap: each moment it closes what's left of the gap between its jaws and the
+        // bird's middle by the time they shut: forward, sideways, and up or down.
+        const jaws = snout.copy(inst.mouthLocal).applyMatrix4(inst.head.matrixWorld);
+        const gap = to.copy(p.pos).addScaledVector(up, BIRD_MIDDLE).sub(jaws);
+        const left = Math.max(dt, BITE_AT - c.timer), f = Math.min(1, dt / left);
+        const rise = gap.dot(up) - JAW_LIFT * k; // (allowing for the lift of its head as the jaws shut)
+        gap.addScaledVector(up, -rise);
+        const ahead = gap.dot(c.heading);
+        speed = THREE.MathUtils.clamp(ahead / left, 0, 8);
+        gap.addScaledVector(c.heading, -Math.max(0, ahead)); // (what's left: sideways, and back if the bird is behind its jaws)
+        const slide = Math.min(gap.length() * f, AIM_SLIDE * k * dt);
+        if (slide > 1e-5) c.dir.addScaledVector(gap.normalize(), slide / R).normalize();
+        c.aim = THREE.MathUtils.clamp((c.aim ?? 0) + THREE.MathUtils.clamp(rise * f, -AIM_SLIDE * k * dt, AIM_SLIDE * k * dt), -1.2 * k, 1.2 * k);
+      }
       // The jaws snap: caught if the bird is within reach of the snout.
       if (!c.bitten && c.timer >= BITE_AT) {
         c.bitten = true;
-        snout.copy(c.dir).multiplyScalar(c.base + 1.2 * k).addScaledVector(c.heading, SNOUT * k).add(PLANET.center);
-        if (alive && snout.distanceTo(p.pos) < BITE_REACH * k && THREAT.eat && THREAT.eat(up.clone())) {
+        snout.copy(inst.mouthLocal).applyMatrix4(inst.head.matrixWorld); // between its jaws, as they are now
+        const gap = to.copy(p.pos).addScaledVector(up, BIRD_MIDDLE).sub(snout), rise = gap.dot(up);
+        const across = gap.addScaledVector(up, -rise).length();
+        const contact = alive && across < BITE_REACH * k && Math.abs(rise) < BITE_HEIGHT * k;
+        const missed = contact && c.r() < MISS;
+        if (alive) c.bite = { across, rise, contact, missed }; // (for tests)
+        if (contact && !missed && THREAT.eat && THREAT.eat(up.clone())) {
           // Got it: it turns away and makes off with the bird in its jaws.
           c.mode = 'carry'; c.timer = 0; c.prey = p;
           c.away.copy(c.heading).negate().applyAxisAngle(up, (c.r() - 0.5) * 1.4);
@@ -527,7 +560,7 @@ function Croc({ croc }) {
         // The jaws slam down into the water.
         if (swimming) emitSplash(snout.copy(c.dir).addScaledVector(c.heading, (SNOUT * k) / R).setLength(R).add(PLANET.center), up, 8 * k);
       }
-      if (c.mode === 'lunge' && c.timer > inst.actions[c.lungeInWater ? 'bite' : 'landbite'].getClip().duration) { c.mode = 'rest'; c.timer = 0; }
+      if (c.mode === 'lunge' && c.timer > inst.actions[c.lungeInWater ? 'bite' : 'landbite'].getClip().duration / LUNGE_PACE) { c.mode = 'rest'; c.timer = 0; }
     } else if (c.mode === 'carry' && c.kind === 'giant') {
       // The giant doesn't run: it sinks back to its nest on the bottom with its catch.
       c.timer += dt;
@@ -592,7 +625,9 @@ function Croc({ croc }) {
       }
     }
     if (c.kind === 'wanderer' && c.mode !== 'lunge') speed *= CALM;
-    c.speed += (speed - c.speed) * (1 - Math.exp(-3 * dt));
+    if (c.kind === 'giant' && c.mode !== 'lunge') speed *= GIANT_PACE;
+    c.speed += (speed - c.speed) * (1 - Math.exp(-(c.mode === 'lunge' ? 20 : 3) * dt)); // (the lunge: at once)
+    if (c.mode !== 'lunge') c.aim = (c.aim ?? 0) * Math.exp(-3 * dt);
     if (c.speed > 0.01) {
       next.copy(c.dir).addScaledVector(c.heading, (c.speed * dt) / R).normalize();
       if (c.mode === 'wander' && swimming && depthAt(next) < SWIM_DEPTH) { c.speed = 0; c.wanderT = 0; } // (wandering, it keeps to the water)
@@ -610,7 +645,7 @@ function Croc({ croc }) {
 
     // Animation: swimming strokes in the water, walking gaits on land, matched to its speed.
     if (onBottom) play(c.speed > 0.15 ? 'walk' : 'idle', Math.max(0.4, c.speed / (WALK_PACE * k)), 0.6);
-    else if (c.mode === 'lunge' && !(c.mode === 'carry')) play(c.lungeInWater ? 'bite' : 'landbite', 1, 0.15);
+    else if (c.mode === 'lunge' && !(c.mode === 'carry')) play(c.lungeInWater ? 'bite' : 'landbite', LUNGE_PACE, 0.15);
     else if (swimming) {
       if (c.speed > 4) play('sprint', THREE.MathUtils.clamp(c.speed / 7, 0.7, 1.4), 0.25);
       else if (c.speed > 0.25) play('swim', THREE.MathUtils.clamp(c.speed / 1.2, 0.5, 1.5), 0.5);
@@ -622,7 +657,7 @@ function Croc({ croc }) {
 
     // How high it rides: in the water low (only its eyes out while it stalks), rising as it
     // bursts; on land, on the ground; in the shallows, on whichever is higher.
-    const yGoal = nesting ? -(depth + 2) : (c.mode === 'lunge' || c.mode === 'rest' ? SWIM_Y : THREE.MathUtils.lerp(LURK_Y, SWIM_Y, close)) * k;
+    const yGoal = nesting ? -(depth + 2) : (c.mode === 'lunge' ? LURK_Y : c.mode === 'rest' ? SWIM_Y : THREE.MathUtils.lerp(LURK_Y, SWIM_Y, close)) * k;
     // In the water: lower, and nose up, so only the head shows (stalking, roaming, resting, carrying);
     // levelling out for the burst.
     // How it swims, chosen afresh every so often: mostly head out; three times in ten fully under
@@ -634,15 +669,22 @@ function Croc({ croc }) {
       c.postureT = POSTURE_TIME[0] + c.r() * (POSTURE_TIME[1] - POSTURE_TIME[0]);
     }
     const afloat = swimming && !onBottom && !nesting && c.mode !== 'lunge';
-    const posture = c.posture === 'under' && depth < DIVE_DEPTH * k ? 'head' : c.posture;
-    const sunk = afloat && posture === 'head' ? 1 - close : 0;
-    const dive = afloat && posture === 'under' ? 1 - close : 0;
-    c.dive = (c.dive ?? 0) + (dive - (c.dive ?? 0)) * (1 - Math.exp(-1 * dt));
-    c.sink = (c.sink ?? 0) + (sunk - (c.sink ?? 0)) * (1 - Math.exp(-2 * dt));
-    c.y += (yGoal - (STALK_SINK * sunk + (STALK_SINK + DIVE) * c.dive) * k - c.y) * (1 - Math.exp(-(c.mode === 'carry' && nesting ? 0.6 : 2) * dt)); // (sinking home slowly)
-    const target = Math.max(ground, R + c.y);
+    const deepEnough = depth >= DIVE_DEPTH * k;
+    const posture = c.posture === 'under' && !deepEnough ? 'head' : c.posture;
+    const hunting = c.mode === 'stalk' || c.mode === 'watch';
+    // Closing on the bird: the giant comes up to the surface to strike; the others go fully under
+    // within AMBUSH of it (where it's deep enough), to burst up from below.
+    const surfacing = c.kind === 'giant' && hunting && dist < (LUNGE_RANGE + 4) * k;
+    const ambush = c.kind !== 'giant' && hunting && afloat && deepEnough && dist < AMBUSH;
+    const sunk = afloat && !ambush && posture === 'head' ? 1 - close : 0;
+    const dive = ambush ? 1 : afloat && posture === 'under' && !surfacing ? 1 - close : 0;
+    const striking = c.mode === 'lunge'; // (up from under fast, for the snap)
+    c.dive = (c.dive ?? 0) + (dive - (c.dive ?? 0)) * (1 - Math.exp(-(striking ? 6 : surfacing || ambush ? 2 : 1) * dt));
+    c.sink = (c.sink ?? 0) + (sunk - (c.sink ?? 0)) * (1 - Math.exp(-(striking ? 6 : 2) * dt));
+    c.y += (yGoal - (STALK_SINK * sunk + (STALK_SINK + DIVE) * c.dive) * k - c.y) * (1 - Math.exp(-(striking ? 6 : c.mode === 'carry' && nesting ? 0.6 : 2) * dt)); // (sinking home slowly)
+    const target = Math.max(ground, R + c.y + (c.aim ?? 0));
     c.base = c.base === undefined ? target : c.base + (target - c.base) * (1 - Math.exp(-8 * dt));
-    const rear = c.mode === 'lunge' && c.lungeInWater ? Math.sin(Math.min(1, c.timer / 0.9) * Math.PI) * 0.6 * k : 0;
+    const rear = 0; // (no rearing up as it strikes: the jaws come down on the bird at its height)
     inst.mixer.update(dt);
 
     // Its up: the slope of the ground under it on land (from the heights fore, aft and to the sides),
