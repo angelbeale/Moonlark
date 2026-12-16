@@ -96,6 +96,9 @@ const ISLAND_DRAG = 0.4; // per second, in the island's air: a fall onto it leve
 const RETURN_RADIUS = 340; // m from the planet's centre (just past the island's far side)
 const RETURN_BRAKE = 2; // per second: outward speed lost beyond it
 const RETURN_PULL = 6; // m/s²: extra pull home beyond it
+const ORBIT_FLOOR = 60; // m up: above this (eased in over 30 m), no going into orbit...
+const ORBIT_FRACTION = 0.85; // ...sideways speed is held under this share of the orbital speed there...
+const ORBIT_BLEED = 1.5; // ...the excess fading at this rate (per second)
 // Landing on the island: coming down toward the garden (from 20–90 m up), the bird dives nose-first
 // straight at it, then at FLARE_HEIGHT swings level and floats down onto it. Space takes back control.
 const LAND_DIVE_SPEED = 18; // m/s: the dive
@@ -840,6 +843,18 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         const k = Math.min(1, (rOut - RETURN_RADIUS) / 40);
         if (away > 0) s.vel.addScaledVector(rel, -away * (1 - Math.exp(-RETURN_BRAKE * k * dt)));
         s.vel.addScaledVector(rel, -RETURN_PULL * k * dt);
+      }
+      // No orbiting: high up, the planet's pull is so weak that a bird flying fast enough goes into
+      // orbit and can't glide down. Sideways speed past most of the orbital speed there bleeds
+      // away (eased in above ORBIT_FLOOR), so you always come home. (Not near the island: it
+      // carries you along its own orbit.)
+      const orbitK = THREE.MathUtils.smoothstep(rOut - PLANET.radius, ORBIT_FLOOR, ORBIT_FLOOR + 30);
+      if (orbitK > 0 && !s.inMoonFrame) {
+        rel.copy(s.pos).divideScalar(rOut);
+        const vCap = ORBIT_FRACTION * Math.sqrt(Math.max(0, -g.dot(rel) * gMult) * rOut);
+        const side = tmp.across.copy(s.vel).addScaledVector(rel, -s.vel.dot(rel));
+        const sv = side.length();
+        if (sv > vCap) s.vel.addScaledVector(side, -(1 - vCap / sv) * (1 - Math.exp(-ORBIT_BLEED * orbitK * dt)));
       }
     }
     // Landing on the island (see LAND_DIVE_SPEED): steered straight in, then a flare.
