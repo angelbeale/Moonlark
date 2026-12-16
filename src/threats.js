@@ -6,5 +6,9 @@ export const THREAT = {
   // Where the bird is held while a crocodile carries it off (set by the crocodile every frame while active):
   // the bird's middle, and its orientation.
   mouth: { active: false, pos: null, quat: null },
+  // Each crocodile's body, for the bird to bump into or stand on (set by the crocodiles every frame):
+  // its cross-sections, snout to tail, each { p: middle, prev: last frame's, hw, hh: half-width and -height }.
+  backs: [],
+  riding: null, // the crocodile the bird is standing on, if any (set by Player)
   paused: true, // the game is paused (set by Player each frame): the crocodiles hold still too
 };

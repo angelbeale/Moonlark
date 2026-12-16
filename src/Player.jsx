@@ -132,6 +132,59 @@ const SWIM_DOWN = 7; // m/s² of paddling down while diving (C)
 const BUOYANCY = 2.2; // upward push under water, in multiples of gravity (when not diving)
 
 /** Project v onto the plane perpendicular to up and normalize, with a fallback if degenerate. */
+// The crocodiles' bodies: solid. Land on one's back and you stand there, carried along as it
+// moves; walk or fly into its side and you're pushed off it. (Each body is a run of oval
+// cross-sections, snout to tail: see THREAT.backs.)
+const CROC_BACK = { name: 'crocodile', center: PLANET.center }; // (what you stand on, on a crocodile's back)
+const BIRD_GIRTH = 0.2; // m: the bird's own half-width, against a crocodile's side
+const STEP_UP = 0.5; // m: below its back no more than this, you're put on top (not pushed off the side)
+const cb = { u: new THREE.Vector3(), seg: new THREE.Vector3(), q: new THREE.Vector3(), m: new THREE.Vector3(), side: new THREE.Vector3(), mv: new THREE.Vector3() };
+function standOnCrocs(s, prevGround) {
+  THREAT.riding = null;
+  if (s.caught || s.broken) return;
+  const u = cb.u.copy(s.pos).sub(PLANET.center).normalize();
+  for (const back of THREAT.backs) {
+    if (!back || back.croc.mode === 'lunge') continue; // (its snout lets the bird into its jaws)
+    const S = back.secs;
+    if (s.pos.distanceTo(S[Math.floor(S.length / 2)].p) > 12 * back.croc.size) continue;
+    let hit = null;
+    for (let i = 0; i < S.length - 1; i++) {
+      const A = S[i], B = S[i + 1];
+      cb.seg.copy(B.p).sub(A.p).addScaledVector(u, -cb.seg.copy(B.p).sub(A.p).dot(u)); // (its run, level)
+      const L2 = cb.seg.lengthSq();
+      if (L2 < 1e-6) continue;
+      const t = THREE.MathUtils.clamp(cb.q.copy(s.pos).sub(A.p).dot(cb.seg) / L2, 0, 1);
+      cb.m.copy(A.p).lerp(B.p, t);
+      cb.q.copy(s.pos).sub(cb.m);
+      const h = cb.q.dot(u); // the bird's feet above (+) or below (−) the body's middle there
+      cb.q.addScaledVector(u, -h);
+      const sd = cb.q.length(), hw = A.hw + (B.hw - A.hw) * t + BIRD_GIRTH, hh = A.hh + (B.hh - A.hh) * t;
+      if (sd >= hw) continue;
+      const k = Math.sqrt(1 - (sd / hw) ** 2), top = hh * k;
+      if (h > top || h < -top - 1) continue;
+      const stand = h > top - STEP_UP || prevGround === CROC_BACK;
+      const depth = stand ? top - h : hw - sd;
+      if (!hit || depth < hit.depth) hit = { depth, stand, i, t, side: cb.side.copy(cb.q).divideScalar(Math.max(sd, 1e-4)).clone() };
+    }
+    if (!hit) continue;
+    if (hit.stand) {
+      // On its back: lifted onto it, and carried along with it.
+      s.pos.addScaledVector(u, hit.depth);
+      const A = S[hit.i], B = S[hit.i + 1];
+      s.pos.add(cb.mv.copy(A.p).sub(A.prev).lerp(cb.q.copy(B.p).sub(B.prev), hit.t));
+      const vn = s.vel.dot(u);
+      if (vn < 0) s.vel.addScaledVector(u, -vn);
+      s.ground = CROC_BACK;
+      THREAT.riding = back.croc;
+    } else {
+      // Against its side: pushed out.
+      s.pos.addScaledVector(hit.side, hit.depth);
+      const into = s.vel.dot(hit.side);
+      if (into < 0) s.vel.addScaledVector(hit.side, -into);
+    }
+  }
+}
+
 function tangentize(v, up) {
   v.projectOnPlane(up);
   if (v.lengthSq() < 1e-6) v.set(1, 0, 0).projectOnPlane(up);
@@ -790,7 +843,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     let jumped = false;
     if (jumpPressed && standing) {
       const h = JUMP_RUN_HEIGHT;
-      const from = s.ground || PLANET;
+      const from = s.ground === CROC_BACK ? PLANET : s.ground || PLANET;
       // (The island's pull doesn't fade over a jump's height: treat it as coming from far below.)
       const r0 = from === MOON ? 1e6 : rel.copy(s.pos).sub(from.center).length();
       vUp = Math.sqrt((2 * gMag * gMult * h * r0) / (r0 + h));
@@ -969,6 +1022,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         s.ground = b;
       }
     }
+
+    standOnCrocs(s, prevGround);
 
     // Escape velocity: flash the screen the moment you're fast enough to leave the body you jumped from.
     if (s.ground) {

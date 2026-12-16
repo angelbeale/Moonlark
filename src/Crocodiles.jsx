@@ -34,7 +34,6 @@ const R = PLANET.radius + SEA; // the water's surface, from the planet's centre
 
 /* ---------- Behaviour ---------- */
 const LOW = 4; // m above the ground or water under it: the bird is "low", within reach
-const ATTACK_CHANCE = 0.5; // each time it is in striking range and decides
 const RECONSIDER = 3; // s: after letting the bird be, it holds still and watches this long
 // The wanderer: what it can see, how long it remembers, how it roams.
 const SIGHT = 10; // m: the wanderer pays the bird no mind farther off than this
@@ -58,9 +57,11 @@ const BITE_AT = 0.55 / LUNGE_PACE; // s into the lunge: the jaws snap shut (both
 const BITE_REACH = 0.8; // m
 const BITE_HEIGHT = 0.6; // m
 const BIRD_MIDDLE = 0.35; // m above the bird's feet
-const MISS = 0.2;
-const JAW_LIFT = 0.4; // m its jaws rise as they shut (at the others' size): it aims that much low
+const MISS = 0.2; // of snaps that reach the bird, this many still miss...
+const GIANT_MISS = 0.05; // ...but the giant's
+const JAW_LIFT = 0; // m its jaws rise as they shut (at the others' size): it aims that much low (none, since it no longer rears)
 const AIM_SLIDE = 3; // m/s: how fast it can shift sideways (and up or down) as it lunges, to bring its jaws onto the bird
+const AIM_DROP = 8; // m/s: how fast it can bring its jaws up or down as it lunges (the head dips quicker than the body slides)
 const AMBUSH = 10; // m: this close to the bird in the water, the hunter and the wanderer go fully under (where it's deep enough) and strike from below
 const GIANT_PACE = 0.5; // the giant swims at this fraction of the others' speeds (but for the lunge)
 const REST = 2.5; // s after a lunge before it hunts again
@@ -502,7 +503,13 @@ function Croc({ croc }) {
     let goal = null, speed = 0, close = 0; // close: 0 stalking from afar … 1 the final burst
     if (c.mode === 'stalk' || c.mode === 'watch') {
       if (alive) goal = bird;
-      if (c.mode === 'watch') {
+      // Over its own back (on it, or about to land on it), the bird is out of reach of its jaws.
+      const off = alive ? to.copy(bird).sub(c.dir).multiplyScalar(R) : null, along = off ? off.dot(c.heading) : 0;
+      const overBack = THREAT.riding === c || (off && along > -5.5 * k && along < SNOUT * k - 0.6 && off.addScaledVector(c.heading, -along).addScaledVector(c.dir, -off.dot(c.dir)).length() < 1.3 * k);
+      if (overBack) {
+        // The bird is standing on its back, out of reach of its jaws: it holds still.
+        goal = null;
+      } else if (c.mode === 'watch') {
         // It let the bird be: it holds still and watches, then decides again.
         c.timer += dt;
         if (c.timer > RECONSIDER) { c.mode = 'stalk'; c.timer = 0; }
@@ -515,11 +522,10 @@ function Croc({ croc }) {
         // burst up from below.)
         const surfaced = c.kind !== 'giant' || !swimming || ((c.dive ?? 0) < 0.15 && c.y > (LURK_Y - STALK_SINK - 0.3) * k);
         if (dist < LUNGE_RANGE * k && surfaced && (c.kind !== 'wanderer' || c.sees)) {
-          if (c.kind === 'giant' || c.r() < ATTACK_CHANCE) { // (the giant decided when it rose)
-            c.mode = 'lunge'; c.timer = 0; c.bitten = false; c.lungeInWater = swimming;
-            // Bursting up out of the water.
-            if (swimming) emitSplash(snout.copy(c.dir).addScaledVector(c.heading, (SNOUT * k * 0.6) / R).setLength(R).add(PLANET.center), up, 14 * k);
-          } else { c.mode = 'watch'; c.timer = 0; }
+          // In range: it always strikes.
+          c.mode = 'lunge'; c.timer = 0; c.bitten = false; c.lungeInWater = swimming;
+          // Bursting up out of the water.
+          if (swimming) emitSplash(snout.copy(c.dir).addScaledVector(c.heading, (SNOUT * k * 0.6) / R).setLength(R).add(PLANET.center), up, 14 * k);
         }
       } else if (alive) {
         // A bird up high: it follows underneath, and waits.
@@ -534,14 +540,17 @@ function Croc({ croc }) {
         const jaws = snout.copy(inst.mouthLocal).applyMatrix4(inst.head.matrixWorld);
         const gap = to.copy(p.pos).addScaledVector(up, BIRD_MIDDLE).sub(jaws);
         const left = Math.max(dt, BITE_AT - c.timer), f = Math.min(1, dt / left);
-        const rise = gap.dot(up) - JAW_LIFT * k; // (allowing for the lift of its head as the jaws shut)
+        // (Allowing for the lift of its head as the jaws shut, and for the rise or dip of its body and
+        // head already on the way.)
+        const coming = (c.place ?? c.base ?? 0) - (c.base ?? 0) - (Math.sin(c.dipTo ?? 0) - Math.sin(c.dip ?? 0)) * SNOUT * k;
+        const rise = gap.dot(up) - JAW_LIFT * k - coming;
         gap.addScaledVector(up, -rise);
         const ahead = gap.dot(c.heading);
         speed = THREE.MathUtils.clamp(ahead / left, 0, 8);
         gap.addScaledVector(c.heading, -Math.max(0, ahead)); // (what's left: sideways, and back if the bird is behind its jaws)
         const slide = Math.min(gap.length() * f, AIM_SLIDE * k * dt);
         if (slide > 1e-5) c.dir.addScaledVector(gap.normalize(), slide / R).normalize();
-        c.aim = THREE.MathUtils.clamp((c.aim ?? 0) + THREE.MathUtils.clamp(rise * f, -AIM_SLIDE * k * dt, AIM_SLIDE * k * dt), -1.2 * k, 1.2 * k);
+        c.aim = THREE.MathUtils.clamp((c.aim ?? 0) + THREE.MathUtils.clamp(rise * f, -AIM_DROP * k * dt, AIM_DROP * k * dt), -2 * k, 1.2 * k);
       }
       // The jaws snap: caught if the bird is within reach of the snout.
       if (!c.bitten && c.timer >= BITE_AT) {
@@ -550,7 +559,7 @@ function Croc({ croc }) {
         const gap = to.copy(p.pos).addScaledVector(up, BIRD_MIDDLE).sub(snout), rise = gap.dot(up);
         const across = gap.addScaledVector(up, -rise).length();
         const contact = alive && across < BITE_REACH * k && Math.abs(rise) < BITE_HEIGHT * k;
-        const missed = contact && c.r() < MISS;
+        const missed = contact && c.r() < (c.kind === 'giant' ? GIANT_MISS : MISS);
         if (alive) c.bite = { across, rise, contact, missed }; // (for tests)
         if (contact && !missed && THREAT.eat && THREAT.eat(up.clone())) {
           // Got it: it turns away and makes off with the bird in its jaws.
@@ -683,6 +692,12 @@ function Croc({ croc }) {
     c.sink = (c.sink ?? 0) + (sunk - (c.sink ?? 0)) * (1 - Math.exp(-(striking ? 6 : 2) * dt));
     c.y += (yGoal - (STALK_SINK * sunk + (STALK_SINK + DIVE) * c.dive) * k - c.y) * (1 - Math.exp(-(striking ? 6 : c.mode === 'carry' && nesting ? 0.6 : 2) * dt)); // (sinking home slowly)
     const target = Math.max(ground, R + c.y + (c.aim ?? 0));
+    // On land it can't sink into the ground to bring its jaws down to a bird on it: what of its aim
+    // the ground blocks, it makes up by dipping its head, nose down, for the snap.
+    const blocked = target - (Math.max(ground, R + c.y) + Math.min(0, c.aim ?? 0));
+    const dipTo = c.mode === 'lunge' && !c.bitten ? Math.asin(THREE.MathUtils.clamp(blocked / (SNOUT * k), 0, 0.6)) : 0;
+    c.place = target; c.dipTo = dipTo;
+    c.dip = (c.dip ?? 0) + (dipTo - (c.dip ?? 0)) * (1 - Math.exp(-(dipTo > (c.dip ?? 0) ? 25 : 3) * dt));
     c.base = c.base === undefined ? target : c.base + (target - c.base) * (1 - Math.exp(-8 * dt));
     const rear = 0; // (no rearing up as it strikes: the jaws come down on the bird at its height)
     inst.mixer.update(dt);
@@ -703,6 +718,7 @@ function Croc({ croc }) {
     const g = group.current;
     g.quaternion.setFromRotationMatrix(m);
     if (c.sink > 0.001) g.quaternion.multiply(tmp.pitch.setFromAxisAngle(X_AXIS, -STALK_PITCH * c.sink));
+    if (c.dip > 0.001) g.quaternion.multiply(tmp.pitch.setFromAxisAngle(X_AXIS, c.dip)); // (head down, on land)
     g.position.copy(c.dir).multiplyScalar(c.base + rear).add(PLANET.center);
 
     g.updateMatrixWorld(true); // (its bones where they are this frame: for the catch and the foam)
@@ -722,6 +738,9 @@ function Croc({ croc }) {
     // water's level (an oval section cut by the waterline). (No trail of rings behind it: they showed
     // as a second ring of froth behind the head.)
     const inWater = depth > 0.3;
+    // Its body, for the bird to bump into or stand on (see Player).
+    const back = (THREAT.backs[c.index] ??= { croc: c, secs: inst.sections.map((sec) => ({ p: new THREE.Vector3(), prev: null, hw: sec.hw, hh: sec.hh })) });
+    back.secs.forEach((b, i) => { const sec = inst.sections[i]; b.prev = (b.prev ?? new THREE.Vector3()).copy(b.p); b.p.copy(sec.mid).applyMatrix4(sec.bone.matrixWorld); if (!b.seen) { b.prev.copy(b.p); b.seen = true; } });
     for (let i = 0; i < CROC_BODY_N; i++) {
       const sec = inst.sections[i];
       const mid = fa.copy(sec.mid).applyMatrix4(sec.bone.matrixWorld).sub(PLANET.center);
@@ -746,7 +765,7 @@ export default function Crocodiles() {
     return list;
   }, []);
   useEffect(() => {
-    if (new URLSearchParams(location.search).has('debug')) { window.crocs = crocs; window.__threatPlayer = () => THREAT.player; window.worldTime = WORLD_TIME; window.pool = POOL; window.inMarsh = inMarsh; window.rainOver = (d) => rainAt(new THREE.Vector3(d.x, d.y, d.z).normalize().multiplyScalar(R), WORLD_TIME.t); } // (for tests)
+    if (new URLSearchParams(location.search).has('debug')) { window.crocs = crocs; window.__threatPlayer = () => THREAT.player; window.threat = THREAT; window.worldTime = WORLD_TIME; window.pool = POOL; window.inMarsh = inMarsh; window.rainOver = (d) => rainAt(new THREE.Vector3(d.x, d.y, d.z).normalize().multiplyScalar(R), WORLD_TIME.t); } // (for tests)
   }, [crocs]);
   return (
     <Suspense fallback={null}>
