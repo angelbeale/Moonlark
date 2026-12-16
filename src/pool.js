@@ -1,9 +1,10 @@
 // The giant crocodile's pond (the largest body of water) and the marsh around its nest: where they
 // are, for the crocodiles (Crocodiles.jsx) and the reeds (Marsh.jsx).
 import * as THREE from 'three';
-import { PLANET, SEA } from './world.js';
+import { PLANET, SEA, PLANET_RAW_HEIGHT } from './world.js';
 
 const depthAt = (dir) => SEA - PLANET.height(dir);
+const BAND_OUT = 5; // m: how far out of its pond the giant may come after the bird
 
 /**
  * The giant's pond, the largest body of water: water cells on a 1.5 m latitude-longitude grid joined
@@ -47,8 +48,26 @@ function giantsPool() {
   }
   bodies.sort((a, b) => b.area - a.area);
   const { id: best, deep: nest } = bodies[0];
+  // How far each cell is from the pond (0 in it), out to BAND_OUT past its edge: a spread outward
+  // from its cells, a cell at a time, by the true distance between neighbouring cells' middles.
+  const out = new Float32Array(depth.length).fill(Infinity);
+  const queue = [];
+  for (let c = 0; c < depth.length; c++) if (label[c] === best) { out[c] = 0; queue.push(c); }
+  const p = new THREE.Vector3(), q = new THREE.Vector3();
+  while (queue.length) {
+    const c = queue.shift(), i = Math.floor(c / NLON), j = c % NLON;
+    dirOf(c, p);
+    for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+      const a = i + di;
+      if ((!di && !dj) || a < 0 || a >= NLAT) continue;
+      const k = a * NLON + ((j + dj + NLON) % NLON);
+      const dd = out[c] + p.angleTo(dirOf(k, q)) * PLANET.radius;
+      if (dd < out[k] && dd <= BAND_OUT + 1.5) { out[k] = dd; queue.push(k); }
+    }
+  }
   // body(dir): which body of water a spot is in (an id; -1 on land or in the shallows at the edge).
-  return { id: best, body: (dir) => label[cell(dir)], inside: (dir) => label[cell(dir)] === best, lair: dirOf(nest, new THREE.Vector3()), depth: depth[nest] };
+  // near(dir): in the pond, or out of it by no more than BAND_OUT (where the giant may hunt).
+  return { id: best, body: (dir) => label[cell(dir)], inside: (dir) => label[cell(dir)] === best, near: (dir) => out[cell(dir)] <= BAND_OUT, lair: dirOf(nest, new THREE.Vector3()), depth: depth[nest] };
 }
 export const POOL = giantsPool();
 
@@ -68,7 +87,7 @@ function marshFrame() {
   for (let x = -35; x <= 35; x += 1.5) {
     for (let y = -35; y <= 35; y += 1.5) {
       p.copy(up).addScaledVector(e, x / R).addScaledVector(n, y / R).normalize();
-      if (SEA - PLANET.height(p) < 3 || x * x + y * y > 35 * 35) continue;
+      if (SEA - PLANET_RAW_HEIGHT(p) < 3 || x * x + y * y > 35 * 35) continue; // (the pond's shape before it was deepened: the marsh stays put)
       sxx += x * x; sxy += x * y; syy += y * y;
     }
   }

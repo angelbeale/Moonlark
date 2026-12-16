@@ -1,16 +1,20 @@
 // The crocodiles. The first is a hunter that always knows where the bird is and always goes after
 // it, unless the bird is in water another crocodile has: then it makes for empty water of its own and
-// roams there until the bird comes out. The second wanders
+// roams there until the bird comes out. A second hunter, just like it, has water of its own; only
+// one of the two hunts at a time, whichever is nearer the bird (see activeHunter), while the other
+// roams its water. The second wanders
 // its water slowly and knows nothing of the bird until it sees it (within SIGHT, 10 m, inside its
 // field of view, or right beside it); then it follows it, slowly and calmly, at half the others' pace, and if it loses sight of the bird
 // it makes for where it last saw it and looks a while before wandering off again. The third, 2.64 times
 // their size, keeps to the largest body of water, waiting on the bottom at its deepest point; each
-// time the bird lands in that water it may (three times in ten) rise and hunt it, never leaving the pool;
+// time the bird lands in that water it may (three times in ten) come after it, fully under the water
+// (unseen until it bursts up to strike), anywhere in the pool and up to 5 m out of it on land;
 // while it's raining there, or when the bird is among the reeds of its marsh, or in its narrow cone
 // of vision (20°, out to 60 m), it always does. Catching the bird, it takes it calmly down to its nest.
 // The rest, the guards, start at posts on land (places.js): each hunts the bird as the hunter does, but only
-// while the bird is within GUARD_RANGE (30 m) of the guard, wherever it is; once the bird gets away, it walks back to its post.
-// A hunter starts in the middle of a cove, and from there it stalks the bird wherever it goes: swimming low with only its eyes out, wading,
+// while the bird is within GUARD_RANGE (50 m) of the guard, wherever it is; once the bird gets away, it walks back to its post.
+// Every one of them, hunting the bird in the water, goes fully under the whole way and bursts up from below to strike.
+// A hunter starts in the middle of a cove, and from there it stalks the bird wherever it goes: swimming fully under, wading,
 // walking over land. Slow and patient while far off, it gathers speed as it closes in, and in
 // striking range it makes up its mind: half the time it strikes (a lunge and a snap of the jaws:
 // the bird is eaten if it's within reach), otherwise it holds still and watches a few seconds and
@@ -33,7 +37,7 @@ import { GLOW } from './glow.js';
 
 const BASE = import.meta.env.BASE_URL;
 const MODEL_URL = `${BASE}models/crocodile.glb`;
-const COUNT = 2; // the hunter, and the wanderer
+const COUNT = 3; // homes in the water: the hunter's (unused: it starts at HUNTER_START), the wanderer's, the second hunter's
 const SCALE = 0.0225; // the model is in cm and 4.2 m long: ×2.25 makes a 9.5 m crocodile (a monster)
 const R = PLANET.radius + SEA; // the water's surface, from the planet's centre
 
@@ -69,7 +73,6 @@ const GIANT_MISS = 0.05; // ...but the giant's
 const JAW_LIFT = 0; // m its jaws rise as they shut (at the others' size): it aims that much low (none, since it no longer rears)
 const AIM_SLIDE = 3; // m/s: how fast it can shift sideways (and up or down) as it lunges, to bring its jaws onto the bird
 const AIM_DROP = 8; // m/s: how fast it can bring its jaws up or down as it lunges (the head dips quicker than the body slides)
-const AMBUSH = 10; // m: this close to the bird in the water, the hunter and the wanderer go fully under (where it's deep enough) and strike from below
 const GIANT_PACE = 0.5; // the giant swims at this fraction of the others' speeds (but for the lunge)
 const REST = 2.5; // s after a lunge before it hunts again
 const CARRY_SWIM = 5, CARRY_RUN = 5.5; // m/s: making off with its catch
@@ -209,15 +212,16 @@ const tangent = (v, up) => v.addScaledVector(up, -v.dot(up)).normalize();
 const ALL_CROCS = []; // (set by <Crocodiles />)
 
 const HOMES = crocHomes();
-export const CROC_HOMES = [HUNTER_START, ...HOMES.slice(1)];
+export const CROC_HOMES = [HUNTER_START, ...HOMES.slice(1)]; // the hunter, the wanderer, the second hunter
 if (typeof window !== 'undefined') window.crocHomes = () => CROC_HOMES.map((d) => d.clone().multiplyScalar(R)); // (for tests)
 
 /**
- * Where c may go. One crocodile to a body of water: the giant only within its pool (deep enough to
- * swim), the others never into it, nor into water another crocodile is in. (Land is open to them.)
+ * Where c may go. One crocodile to a body of water: the giant only within its pool (anywhere in it,
+ * shallows too) or up to 5 m out of it on land; the others never into it, nor into water another
+ * crocodile is in. (Land is open to them.)
  */
 function mayGo(c, dir) {
-  if (c.kind === 'giant') return POOL.inside(dir) && depthAt(dir) > 1;
+  if (c.kind === 'giant') return POOL.near(dir);
   const b = POOL.body(dir);
   if (b < 0 || b === POOL.body(c.dir)) return b !== POOL.id;
   return b !== POOL.id && !taken(b, c);
@@ -296,7 +300,26 @@ function pickWander(c, swimming) {
   c.wander.copy(c.home);
 }
 
-function makeCroc(home, i) {
+/*
+ * Two hunters, but only one hunts at a time: whichever is nearer the bird. The other keeps to its
+ * own water. The hunt passes to the other only when it's SWITCH_MARGIN nearer (so they don't trade
+ * back and forth when the bird is about halfway), and never in the middle of a strike or a catch.
+ */
+const SWITCH_MARGIN = 10; // m
+const HUNT = { active: null };
+function activeHunter(bird) {
+  const hunters = ALL_CROCS.filter((o) => o.kind === 'hunter');
+  if (!bird) return HUNT.active ?? hunters[0];
+  const distOf = (o) => bird.angleTo(o.dir) * R;
+  let near = hunters[0];
+  for (const o of hunters) if (distOf(o) < distOf(near)) near = o;
+  const cur = HUNT.active;
+  const busy = cur && (cur.mode === 'lunge' || cur.mode === 'carry');
+  if (!cur || (!busy && near !== cur && distOf(near) + SWITCH_MARGIN < distOf(cur))) HUNT.active = near;
+  return HUNT.active;
+}
+
+function makeCroc(home, i, kind) {
   const r = rng(700 + i);
   const fwd = new THREE.Vector3(r() - 0.5, r() - 0.5, r() - 0.5);
   // The hunter starts facing the bird's start, so it sets straight off toward it.
@@ -304,8 +327,10 @@ function makeCroc(home, i) {
   return {
     home, r,
     dir: home.clone(), heading: tangent(fwd, home),
-    kind: ['hunter', 'wanderer', 'giant'][i] ?? 'guard', index: i, size: i === 2 ? GIANT : 1,
-    mode: ['stalk', 'wander', 'lair'][i] ?? 'lair', // stalk | watch | lunge | carry | rest | wander | lair (the giant's nest; the guard's post)
+    kind, index: i, size: kind === 'giant' ? GIANT : 1,
+    // stalk | watch | lunge | carry | rest | wander | lair (the giant's nest; the guard's post). The
+    // second hunter starts out roaming its own water (the first is nearer the bird's start).
+    mode: { hunter: i === 0 ? 'stalk' : 'wander', wanderer: 'wander', giant: 'lair', guard: 'lair' }[kind],
     pursuing: false, birdWasIn: false,
     sees: false, memory: 0, lastSeen: home.clone(), wander: home.clone(), wanderT: 0, pause: 0, target: home.clone(),
     timer: 0, bitten: false, y: LURK_Y, speed: 0, prey: null, away: new THREE.Vector3(),
@@ -477,7 +502,10 @@ function Croc({ croc }) {
       // the wanderer's): then off to empty water of its own, until the bird comes out.
       const bb = alive && low ? POOL.body(bird) : -1;
       const barred = bb >= 0 && (bb === POOL.id || taken(bb, c));
-      knows = alive && !barred;
+      // Only the hunter nearer the bird hunts it; the other goes back to roaming its own water.
+      const mine = activeHunter(alive ? bird : null) === c;
+      if (!mine && (c.mode === 'stalk' || c.mode === 'watch')) { c.mode = 'wander'; c.wanderT = 0; c.pause = 0; }
+      knows = alive && !barred && mine;
       if (barred && (c.mode === 'stalk' || c.mode === 'watch')) {
         if (emptyWater(c)) c.mode = 'move';
         else { c.mode = 'wander'; c.wanderT = 0; c.pause = 0; }
@@ -516,7 +544,8 @@ function Croc({ croc }) {
       if (raining || inReeds || inView) c.pursuing = true;
       else if (birdIn && !c.birdWasIn) c.pursuing = c.r() < PURSUE_CHANCE;
       c.birdWasIn = birdIn;
-      if (c.pursuing && !(alive && (POOL.inside(bird) || inReeds || inView))) c.pursuing = false;
+      // It keeps after the bird anywhere in its pool, or up to 5 m out of it.
+      if (c.pursuing && !(alive && (POOL.near(bird) || inReeds || inView))) c.pursuing = false;
       knows = alive && c.pursuing;
       if (!knows && (c.mode === 'stalk' || c.mode === 'watch')) c.mode = 'lair';
       if (knows && c.mode === 'lair') { c.mode = 'stalk'; c.timer = 0; }
@@ -546,10 +575,8 @@ function Croc({ croc }) {
         close = c.kind === 'wanderer' ? 0 : 1 - THREE.MathUtils.smoothstep(dist, LUNGE_RANGE * k + 1, STALK_FAR * k); // (the wanderer stays low and unhurried)
         const slow = swimming ? STALK_SWIM : STALK_WALK, fast = swimming ? SPRINT_SWIM : SPRINT_RUN;
         speed = c.kind === 'wanderer' ? slow : slow + (fast - slow) * close * close; // (the wanderer just follows, calmly)
-        // The giant strikes only from the surface, never straight up from deep under. (The others
-        // burst up from below.)
-        const surfaced = c.kind !== 'giant' || !swimming || ((c.dive ?? 0) < 0.15 && c.y > (LURK_Y - STALK_SINK - 0.3) * k);
-        if (dist < LUNGE_RANGE * k && surfaced && (c.kind !== 'wanderer' || c.sees)) {
+        // (Every one of them comes on fully under the water and bursts up from below to strike, unseen till then.)
+        if (dist < LUNGE_RANGE * k && (c.kind !== 'wanderer' || c.sees)) {
           // In range: it always strikes.
           c.mode = 'lunge'; c.timer = 0; c.bitten = false; c.lungeInWater = swimming;
           // Bursting up out of the water.
@@ -710,14 +737,13 @@ function Croc({ croc }) {
     const deepEnough = depth >= DIVE_DEPTH * k;
     const posture = c.posture === 'under' && !deepEnough ? 'head' : c.posture;
     const hunting = c.mode === 'stalk' || c.mode === 'watch';
-    // Closing on the bird: the giant comes up to the surface to strike; the others go fully under
-    // within AMBUSH of it (where it's deep enough), to burst up from below.
-    const surfacing = c.kind === 'giant' && hunting && dist < (LUNGE_RANGE + 4) * k;
-    const ambush = c.kind !== 'giant' && hunting && afloat && deepEnough && dist < AMBUSH;
+    // Hunting the bird, every one of them (hunters, wanderer, giant, guards) goes fully under the whole
+    // way while it swims, so the bird never sees it coming until it strikes from below.
+    const ambush = hunting && afloat;
     const sunk = afloat && !ambush && posture === 'head' ? 1 - close : 0;
-    const dive = ambush ? 1 : afloat && posture === 'under' && !surfacing ? 1 - close : 0;
+    const dive = ambush ? 1 : afloat && posture === 'under' ? 1 - close : 0;
     const striking = c.mode === 'lunge'; // (up from under fast, for the snap)
-    c.dive = (c.dive ?? 0) + (dive - (c.dive ?? 0)) * (1 - Math.exp(-(striking ? 6 : surfacing || ambush ? 2 : 1) * dt));
+    c.dive = (c.dive ?? 0) + (dive - (c.dive ?? 0)) * (1 - Math.exp(-(striking ? 6 : ambush ? 2 : 1) * dt));
     c.sink = (c.sink ?? 0) + (sunk - (c.sink ?? 0)) * (1 - Math.exp(-(striking ? 6 : 2) * dt));
     c.y += (yGoal - (STALK_SINK * sunk + (STALK_SINK + DIVE) * c.dive) * k - c.y) * (1 - Math.exp(-(striking ? 6 : c.mode === 'carry' && nesting ? 0.6 : 2) * dt)); // (sinking home slowly)
     // Striking in the water it doesn't heave its body up out of it to reach a bird above its jaws:
@@ -796,7 +822,12 @@ function Croc({ croc }) {
 
 export default function Crocodiles() {
   const crocs = useMemo(() => {
-    const list = [...CROC_HOMES, POOL.lair, ...GUARD_POSTS].map(makeCroc);
+    // The hunter, the wanderer, the giant, the guards, and the second hunter (last, so the others
+    // keep their own random numbers: rng(700 + index)).
+    const homes = [CROC_HOMES[0], CROC_HOMES[1], POOL.lair, ...GUARD_POSTS, CROC_HOMES[2]];
+    const kinds = ['hunter', 'wanderer', 'giant', ...GUARD_POSTS.map(() => 'guard'), 'hunter'];
+    const list = homes.map((h, i) => (h ? makeCroc(h, i, kinds[i]) : null)).filter(Boolean);
+    HUNT.active = null;
     ALL_CROCS.splice(0, ALL_CROCS.length, ...list);
     return list;
   }, []);

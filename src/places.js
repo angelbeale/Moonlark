@@ -16,7 +16,7 @@ export const GUARD_POSTS = [
   new THREE.Vector3(-0.92263, 0.30284, 0.23885).normalize(),
   new THREE.Vector3(0.9622, 0.12459, 0.24216).normalize(),
 ];
-export const GUARD_RANGE = 30; // m, across the ground from the guard, wherever it is
+export const GUARD_RANGE = 50; // m, across the ground from the guard, wherever it is
 
 // A firefly swarm placed by the user (Glow.jsx), in the garden near the bird's start: like the
 // planet's others, but out whenever it's raining there, by day too, as well as at night.
