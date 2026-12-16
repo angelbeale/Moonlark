@@ -3,7 +3,7 @@
 // roams there until the bird comes out. The second wanders
 // its water slowly and knows nothing of the bird until it sees it (within SIGHT, 10 m, inside its
 // field of view, or right beside it); then it follows it, slowly and calmly, at half the others' pace, and if it loses sight of the bird
-// it makes for where it last saw it and looks a while before wandering off again. The third, 2.4 times
+// it makes for where it last saw it and looks a while before wandering off again. The third, 2.64 times
 // their size, keeps to the second largest body of water, waiting on the bottom at its deepest point; each
 // time the bird lands in that water it may (three times in four) rise and hunt it, never leaving the pool;
 // while it's raining there, or when the bird is among the reeds of its marsh, it always does. Catching the bird, it takes it calmly down to its nest.
@@ -226,7 +226,7 @@ function clearAhead(c, way) {
   for (let m = 2; m <= 8; m += 2) if (!mayGo(c, p.copy(c.dir).addScaledVector(way, (m * c.size) / R).normalize())) return false;
   return true;
 }
-const GIANT = 2.4; // the pool's crocodile: this many times the others' size
+const GIANT = 2.64; // the pool's crocodile: this many times the others' size
 const HOMEWARD = 0.9; // m/s: the giant's unhurried swim home to its nest with a catch
 const PURSUE_CHANCE = 0.75; // each time the bird lands in its pool (in the rain, or among the marsh reeds: always)
 const STORMY = 0.3; // rain this heavy over the pond (0 … 1) and it hunts anything in it

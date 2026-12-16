@@ -52,8 +52,8 @@ function giantsPool() {
 }
 export const POOL = giantsPool();
 
-export const MARSH_LENGTH = 60; // m, along the pond's deep water
-export const MARSH_WIDTH = 40; // m, across it
+export const MARSH_LENGTH = 30; // m, along the pond's deep water
+export const MARSH_WIDTH = 20; // m, across it
 
 /** The marsh's frame at the lair: `along` follows the trough (the deep water's longest spread). */
 function marshFrame() {

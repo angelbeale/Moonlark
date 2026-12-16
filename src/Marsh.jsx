@@ -1,4 +1,4 @@
-// The giant crocodile's marsh: a stand of tall reeds 60 m long and 40 m wide over its nest
+// The giant crocodile's marsh: a stand of tall reeds 30 m long and 20 m wide over its nest
 // (Crocodiles.jsx), its long side along the pool's deep water. The reeds stand 1.5–2.5 m out
 // of the water and climb onto the low banks: thickest at the nest, thinning out toward the ragged
 // edges, with open channels between clumps.
