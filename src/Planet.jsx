@@ -274,13 +274,17 @@ function Water() {
 
 // The atmosphere's glow seen from space. Worked out from each view ray (how close it passes to
 // the planet's center), not from the shell's surface normals: it fades to nothing at the shell's
-// outline, so the shell's edge-on triangles there can't shimmer as the camera moves.
+// outline, so the shell's edge-on triangles there can't shimmer as the camera moves. Drawn on the
+// shell's far side and depth-tested, so the land, hills and trees stand in front of it and the glow
+// follows the planet's real, uneven outline (on the near side it drew a perfect circle over the hills).
+const TEST_FLAGS = new URLSearchParams(location.search); // ?noatmo, ?noedge: hide a glow (for tests)
 function Atmosphere() {
   const material = useMemo(
     () =>
       new THREE.ShaderMaterial({
         transparent: true,
         depthWrite: false,
+        side: THREE.BackSide,
         blending: THREE.AdditiveBlending,
         uniforms: {
           uPlanetR: { value: PLANET.radius },
@@ -412,8 +416,8 @@ export default function World() {
     <group>
       <Terrain body={PLANET} detail={110} colorFn={planetColor} />
       <Water />
-      <Atmosphere />
-      <HorizonGlow />
+      {!TEST_FLAGS.has('noatmo') && <Atmosphere />}
+      {!TEST_FLAGS.has('noedge') && <HorizonGlow />}
       <Flora body={PLANET} />
       <Grass />
       <GroundFuzz />
