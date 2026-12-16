@@ -1,5 +1,6 @@
-// The crocodiles. The first is a hunter that always knows where the bird is while it's within
-// HUNT_RANGE (farther off, it roams the water like the second until the bird comes back). The second wanders
+// The crocodiles. The first is a hunter that always knows where the bird is and always goes after
+// it, unless the bird is in water another crocodile has: then it makes for empty water of its own and
+// roams there until the bird comes out. The second wanders
 // its water slowly and knows nothing of the bird until it sees it (within SIGHT, 10 m, inside its
 // field of view, or right beside it); then it follows it, slowly and calmly, at half the others' pace, and if it loses sight of the bird
 // it makes for where it last saw it and looks a while before wandering off again. The third, 2.4 times
@@ -37,7 +38,6 @@ const ATTACK_CHANCE = 0.5; // each time it is in striking range and decides
 const RECONSIDER = 3; // s: after letting the bird be, it holds still and watches this long
 // The wanderer: what it can see, how long it remembers, how it roams.
 const SIGHT = 10; // m: the wanderer pays the bird no mind farther off than this
-const HUNT_RANGE = 200; // m across the planet: the hunter stalks a bird this close (it lets go at HUNT_RANGE + 10)
 const FOV = THREE.MathUtils.degToRad(120); // its field of view, all told
 const FEEL = 4; // m: a bird this close it notices whichever way it faces
 const MEMORY = 5; // s: after losing sight of the bird it hunts where it last saw it this long
@@ -201,6 +201,21 @@ function mayGo(c, dir) {
   if (b < 0 || b === POOL.body(c.dir)) return b !== POOL.id;
   return b !== POOL.id && !taken(b, c);
 }
+/** The nearest empty water for c (not the giant's, nobody else's): its middle, as c.target. */
+function emptyWater(c) {
+  const near = SHORE_SPOTS.map((p) => ({ p, a: p.angleTo(c.dir) })).sort((x, y) => x.a - y.a);
+  const tried = new Set();
+  for (const { p } of near) {
+    const b = POOL.body(p);
+    if (b < 0 || b === POOL.id || tried.has(b)) continue;
+    tried.add(b);
+    if (taken(b, c)) continue;
+    const middle = toMiddle(p);
+    c.target.copy(POOL.body(middle) === b ? middle : p);
+    return true;
+  }
+  return false;
+}
 /** Whether another crocodile is in body of water b (or has it as its home). */
 function taken(b, c) {
   return ALL_CROCS.some((o) => o !== c && (POOL.body(o.dir) === b || POOL.body(o.home) === b));
@@ -269,7 +284,7 @@ function makeCroc(home, i) {
     kind: ['hunter', 'wanderer', 'giant'][i], index: i, size: i === 2 ? GIANT : 1,
     mode: ['stalk', 'wander', 'lair'][i], // stalk | watch | lunge | carry | rest | wander | lair
     pursuing: false, birdWasIn: false,
-    sees: false, memory: 0, lastSeen: home.clone(), wander: home.clone(), wanderT: 0, pause: 0,
+    sees: false, memory: 0, lastSeen: home.clone(), wander: home.clone(), wanderT: 0, pause: 0, target: home.clone(),
     timer: 0, bitten: false, y: LURK_Y, speed: 0, prey: null, away: new THREE.Vector3(),
     tilt: home.clone(), // its up: the ground's slope on land, straight up in the water
     land: false,
@@ -434,10 +449,16 @@ function Croc({ croc }) {
     // and remembers where it last saw it for a while.
     let knows = alive;
     if (c.kind === 'hunter') {
-      const hunting = c.mode === 'stalk' || c.mode === 'watch';
-      knows = alive && dist < HUNT_RANGE + (hunting ? 10 : 0);
-      if (!knows && hunting) { c.mode = 'wander'; c.wanderT = 0; c.pause = 0; }
-      if (knows && c.mode === 'wander') { c.mode = 'stalk'; c.timer = 0; }
+      // Always after the bird, unless it's down in water another crocodile has (the giant's pool, or
+      // the wanderer's): then off to empty water of its own, until the bird comes out.
+      const bb = alive && low ? POOL.body(bird) : -1;
+      const barred = bb >= 0 && (bb === POOL.id || taken(bb, c));
+      knows = alive && !barred;
+      if (barred && (c.mode === 'stalk' || c.mode === 'watch')) {
+        if (emptyWater(c)) c.mode = 'move';
+        else { c.mode = 'wander'; c.wanderT = 0; c.pause = 0; }
+      }
+      if (knows && (c.mode === 'wander' || c.mode === 'move')) { c.mode = 'stalk'; c.timer = 0; }
     } else if (c.kind === 'wanderer') {
       c.sees = false;
       if (alive) {
@@ -538,6 +559,19 @@ function Croc({ croc }) {
         to.copy(c.wander).addScaledVector(up, -c.wander.dot(up));
         if (to.lengthSq() > 1e-10 && to.normalize().dot(c.heading) < 0.7) speed *= 0.2;
       }
+    } else if (c.mode === 'move') {
+      // Making for empty water (over land if need be); there, it settles in and roams.
+      to.copy(c.target).sub(c.dir);
+      tangent(to, up);
+      if (!clearAhead(c, to)) {
+        for (let a = 1; a <= 8; a++) {
+          const way = tmp.fb.copy(to).applyAxisAngle(up, (a % 2 ? 1 : -1) * Math.ceil(a / 2) * 0.4);
+          if (clearAhead(c, way)) { to.copy(way); break; }
+        }
+      }
+      goal = next.copy(c.dir).addScaledVector(to, 0.2);
+      speed = swimming ? WANDER_SWIM : STALK_WALK;
+      if (c.target.angleTo(c.dir) * R < 3) { c.home.copy(c.target); c.mode = 'wander'; c.wanderT = 0; c.pause = 0; }
     } else if (c.mode === 'lair') {
       // Back to its nest in the middle of its pool, and down to the bottom, to wait.
       goal = c.home;
