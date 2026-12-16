@@ -1,7 +1,7 @@
 // The crocodile: one lurks in the shallow sea near a shore, all but its eyes and the ridge of its
 // back under water, drifting slowly about its spot. When the bird comes near and low (swimming,
-// wading, or skimming the water), it makes up its mind once for that encounter: half the
-// time it lets the bird be; otherwise it sprints at it and lunges, and if the jaws close with the
+// wading, or skimming the water), it makes up its mind: half the time it lets the bird be
+// (for a few seconds: a bird that hangs about gets considered again); otherwise it sprints at it and lunges, and if the jaws close with the
 // bird in reach, the bird is eaten. A bird that flies off fast enough gets away.
 // The model is a rigged crocodile (converted GLB: five clips, played in place; see the commit notes).
 import { Suspense, useEffect, useMemo, useRef } from 'react';
@@ -24,14 +24,15 @@ const HOME_RANGE = 7; // m: how far it drifts from its spot
 const DRIFT_SPEED = 0.6; // m/s
 const NOTICE = 14; // m: the bird comes this close (and low) and the crocodile decides
 const LOW = 4; // m above the water: "low"
-const FORGET = 22; // m: once the bird is this far off, the next visit is a new encounter
+const FORGET = 22; // m: it gives up a chase once the bird is this far off
+const RECONSIDER = 3; // s: after letting the bird be, it thinks again this soon if the bird is still about
 const ATTACK_CHANCE = 0.5;
 const SPRINT = 9; // m/s
 const CHASE_TIME = 6; // s: then it gives up
 const LUNGE_RANGE = 4; // m: close enough to lunge
 const BITE_AT = 0.63; // s into the lunge: the jaws snap shut
 const BITE_REACH = 2.2; // m from the snout: the bird is caught
-const REST = 8; // s after a lunge before it can be roused again
+const REST = 4; // s after a lunge before it can be roused again
 const LURK_Y = -0.75; // m: the model's origin below the surface while lurking (eyes just out)
 const SWIM_Y = -0.65; // ...while swimming
 const SNOUT = 3.0; // m ahead of the origin: the snout (scaled)
@@ -82,7 +83,7 @@ function makeCroc(home, i) {
     dir: home.clone(), heading: tangent(fwd, home),
     mode: 'lurk', // lurk | chase | lunge | rest
     wander: home.clone(), wanderT: 0,
-    decided: false, // made up its mind for this encounter
+    calm: 0, // s left before it considers the bird again
     timer: 0, bitten: false, rise: 0, y: LURK_Y, speed: 0,
   };
 }
@@ -155,10 +156,10 @@ function Croc({ croc }) {
     }
 
     // Making up its mind, once per encounter.
-    if (dist > FORGET) c.decided = false;
-    if (c.mode === 'lurk' && alive && low && dist < NOTICE && !c.decided) {
-      c.decided = true;
+    c.calm -= dt;
+    if (c.mode === 'lurk' && alive && low && dist < NOTICE && c.calm <= 0) {
       if (c.r() < ATTACK_CHANCE) { c.mode = 'chase'; c.timer = 0; }
+      else c.calm = RECONSIDER;
     }
 
     // Where it heads, and how fast.
