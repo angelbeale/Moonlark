@@ -100,6 +100,11 @@ export function emitCrash(at, normal, vel) {
   for (let i = 0; i < 60; i++) spawnDust(at, normal, impact);
 }
 
+/** Caught in the jaws: a single feather knocked loose, drifting down. */
+export function emitFeather(at, normal, vel) {
+  spawnFeather(at, normal, vel, 1.5, 2);
+}
+
 /** A fresh start: every feather, puff of dust and splash vanishes at once, leaving no trace of the crash. */
 export function clearDebris() {
   for (const f of feathers) f.alive = false;

@@ -2,5 +2,8 @@
 // frame, with a way to be eaten; the crocodiles (Crocodiles.jsx) read it.
 export const THREAT = {
   player: null, // the player's state (pos, vel, under, broken, limp, onIsland), set by Player each frame
-  eat: null, // (normal) => void: the bird is caught (it vanishes in feathers and respawns), set by Player
+  eat: null, // () => bool: the bird is caught (true if it was): it goes limp in the jaws and respawns later, set by Player
+  // Where the bird is held while a crocodile carries it off (set by the crocodile every frame while active):
+  // the bird's middle, and its orientation.
+  mouth: { active: false, pos: null, quat: null },
 };

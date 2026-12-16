@@ -98,7 +98,7 @@ float crocWakeDepth( vec3 q, float fade ) {
   for ( int i = 0; i < ${CROC_WAKE_N}; i++ ) {
     vec4 k = uWakeCroc[i];
     if ( k.w <= 0.0 ) continue;
-    float out_ = length( q - k.xyz ) - 0.55 * k.w;
+    float out_ = length( q - k.xyz ) - 0.8 * k.w;
     best = min( best, max( out_, 0.0 ) * 0.6 + ( 1.0 - k.w ) * fade );
   }
   return best;

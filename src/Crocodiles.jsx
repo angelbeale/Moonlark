@@ -14,11 +14,12 @@ import { PLANET, SEA, rng } from './world.js';
 import { THREAT } from './threats.js';
 import { emitSplash } from './Feathers.jsx';
 import { updateCrocWake } from './wake.js';
+import { GLOW } from './glow.js';
 
 const BASE = import.meta.env.BASE_URL;
 const MODEL_URL = `${BASE}models/crocodile.glb`;
 const COUNT = 1; // just the one
-const SCALE = 0.015; // the model is in cm and 4.2 m long: ×1.5 makes a 6.3 m crocodile
+const SCALE = 0.0225; // the model is in cm and 4.2 m long: ×2.25 makes a 9.5 m crocodile (a monster)
 const R = PLANET.radius + SEA; // the water's surface, from the planet's centre
 
 /* ---------- Behaviour ---------- */
@@ -27,21 +28,22 @@ const ATTACK_CHANCE = 0.5; // each time it is in striking range and decides
 const RECONSIDER = 3; // s: after letting the bird be, it holds still and watches this long
 const STALK_SWIM = 1.4; // m/s: creeping up on the bird in the water, eyes just out...
 const STALK_WALK = 1.1; // ...and on land (the walk's own pace)
-const STALK_FAR = 12; // m: from this close to a low bird it gathers speed...
+const STALK_FAR = 15; // m: from this close to a low bird it gathers speed...
 const SPRINT_SWIM = 9; // m/s: ...to a burst over the last few metres
 const SPRINT_RUN = 6; // ...or a run on land
-const WAIT_UNDER = 3; // m: under a high bird it stops this close and waits
-const LUNGE_RANGE = 4; // m: close enough to lunge
+const WAIT_UNDER = 4.5; // m: under a high bird it stops this close and waits
+const LUNGE_RANGE = 6; // m: close enough to lunge
 const BITE_AT = 0.55; // s into the lunge: the jaws snap shut (both bites)
-const BITE_REACH = 2.2; // m from the snout: the bird is caught
+const BITE_REACH = 3; // m from the snout: the bird is caught
 const REST = 2.5; // s after a lunge before it hunts again
-const SWIM_DEPTH = 0.9; // m of water: deeper than this it swims, shallower it walks on the bottom
-const LURK_Y = -0.75; // m: the model's origin below the surface while stalking (eyes just out)
-const SWIM_Y = -0.65; // ...while swimming hard
-const SNOUT = 3.0; // m ahead of the origin: the snout (scaled)
-const BODY_FOAM = [2.3, 1.1, -0.2, -1.6]; // m along it: foam round the head, back and base of the tail
+const CARRY_SWIM = 5, CARRY_RUN = 5.5; // m/s: making off with its catch
+const SWIM_DEPTH = 1.35; // m of water: deeper than this it swims, shallower it walks on the bottom
+const LURK_Y = -1.12; // m: the model's origin below the surface while stalking (eyes just out)
+const SWIM_Y = -0.98; // ...while swimming hard
+const SNOUT = 4.5; // m ahead of the origin: the snout (scaled)
+const BODY_FOAM = [3.4, 1.6, -0.3, -2.4]; // m along it: foam round the head, back and base of the tail
 // The land gaits, in m/s at their own pace (the clip's stride, scaled): played faster or slower to match.
-const WALK_PACE = 1.125, TROT_PACE = 3.1, RUN_PACE = 5.6;
+const WALK_PACE = 1.69, TROT_PACE = 4.6, RUN_PACE = 8.4;
 
 const depthAt = (dir) => SEA - PLANET.height(dir);
 
@@ -127,14 +129,45 @@ function makeCroc(home, i) {
   return {
     home, r,
     dir: home.clone(), heading: tangent(fwd, home),
-    mode: 'stalk', // stalk | watch | lunge | rest
-    timer: 0, bitten: false, y: LURK_Y, speed: 0,
+    mode: 'stalk', // stalk | watch | lunge | carry | rest
+    timer: 0, bitten: false, y: LURK_Y, speed: 0, prey: null, away: new THREE.Vector3(),
     tilt: home.clone(), // its up: the ground's slope on land, straight up in the water
     land: false,
   };
 }
 
 /* ---------- Drawing ---------- */
+// Its belly glows the bird's own mint green: the scales underneath, picked out by the skin's
+// pattern. Faint by day, brighter at night, as the bird's feathers are.
+const BELLY_GLOW = new THREE.Color('#5dffd0');
+const bellyStrength = { value: 0 };
+
+/** Per vertex of the body: 1 on the underside (facing down in the rest pose) … 0 on the back and sides. */
+function bellyWeights(geometry) {
+  const nrm = geometry.attributes.normal;
+  const w = new Float32Array(nrm.count);
+  for (let i = 0; i < nrm.count; i++) w[i] = THREE.MathUtils.smoothstep(-nrm.getY(i), 0.3, 0.75);
+  return w;
+}
+
+function glowingBelly(material) {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uBellyGlow = bellyStrength;
+    shader.uniforms.uBellyColor = { value: BELLY_GLOW };
+    shader.vertexShader = 'attribute float aBelly;\nvarying float vBelly;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vBelly = aBelly;');
+    shader.fragmentShader = 'uniform float uBellyGlow;\nuniform vec3 uBellyColor;\nvarying float vBelly;\n' + shader.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      `#include <emissivemap_fragment>
+      {
+        // Each scale glows, its grooves stay dark: the skin's own light and dark, sharpened.
+        float lum = dot( diffuseColor.rgb, vec3( 0.3, 0.59, 0.11 ) );
+        float scale = smoothstep( 0.06, 0.16, lum );
+        totalEmissiveRadiance += uBellyColor * uBellyGlow * vBelly * scale;
+      }`,
+    );
+  };
+}
+
 function useCrocModel() {
   const { scene, animations } = useGLTF(MODEL_URL);
   const [albedo, normal, rough, eye] = useTexture([
@@ -145,11 +178,13 @@ function useCrocModel() {
     albedo.colorSpace = THREE.SRGBColorSpace;
     eye.colorSpace = THREE.SRGBColorSpace;
     const skin = new THREE.MeshStandardMaterial({ map: albedo, normalMap: normal, roughnessMap: rough, roughness: 1, metalness: 0 });
+    glowingBelly(skin);
     // The eyes glow yellow, bright enough to bloom: two lamps on the water, day or night.
     const eyes = new THREE.MeshStandardMaterial({ map: eye, roughness: 0.15, emissive: new THREE.Color('#ffc21a'), emissiveMap: eye, emissiveIntensity: 3 });
     scene.traverse((o) => {
       if (!o.isMesh) return;
       o.material = /Eyes/.test(o.name) ? eyes : skin;
+      if (/Body/.test(o.name) && !o.geometry.attributes.aBelly) o.geometry.setAttribute('aBelly', new THREE.BufferAttribute(bellyWeights(o.geometry), 1));
       o.frustumCulled = false; // the skinned pose reaches outside the rest pose's bounds
     });
     return { scene, animations };
@@ -169,8 +204,16 @@ function Croc({ croc }) {
       actions[clip.name] = a;
     }
     croc.obj = root; // (for tests)
+    // Where the catch is held: between the jaws, fixed to the head (worked out in the rest pose, in
+    // the model's own cm), the bird crosswise, hanging on its side.
+    root.updateMatrixWorld(true);
+    const head = root.getObjectByName('Head');
+    const mouthLocal = head.worldToLocal(new THREE.Vector3(0, 40, 160));
+    const held = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 1, 0), new THREE.Vector3(1, 0, 0)))
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), 1.3));
+    const holdLocal = head.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(held);
     actions.lurk.play();
-    return { root, mixer, actions, current: 'lurk' };
+    return { root, mixer, actions, current: 'lurk', head, mouthLocal, holdLocal };
   }, [scene, animations, croc]);
   useEffect(() => () => inst.mixer.stopAllAction(), [inst]);
 
@@ -187,6 +230,7 @@ function Croc({ croc }) {
 
   useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 0.1);
+    bellyStrength.value = 0.35 + 1.1 * GLOW.night;
     const c = croc;
     const { up, to, right, m, next, snout, bird } = tmp;
     up.copy(c.dir);
@@ -236,12 +280,23 @@ function Croc({ croc }) {
       // The jaws snap: caught if the bird is within reach of the snout.
       if (!c.bitten && c.timer >= BITE_AT) {
         c.bitten = true;
-        snout.copy(c.dir).multiplyScalar(c.base + 0.8).addScaledVector(c.heading, SNOUT).add(PLANET.center);
-        if (alive && snout.distanceTo(p.pos) < BITE_REACH && THREAT.eat) THREAT.eat(up.clone());
+        snout.copy(c.dir).multiplyScalar(c.base + 1.2).addScaledVector(c.heading, SNOUT).add(PLANET.center);
+        if (alive && snout.distanceTo(p.pos) < BITE_REACH && THREAT.eat && THREAT.eat(up.clone())) {
+          // Got it: it turns away and makes off with the bird in its jaws.
+          c.mode = 'carry'; c.timer = 0; c.prey = p;
+          c.away.copy(c.heading).negate().applyAxisAngle(up, (c.r() - 0.5) * 1.4);
+        }
         // The jaws slam down into the water.
         if (swimming) emitSplash(snout.copy(c.dir).addScaledVector(c.heading, SNOUT / R).setLength(R).add(PLANET.center), up, 8);
       }
-      if (c.timer > inst.actions[c.lungeInWater ? 'bite' : 'landbite'].getClip().duration) { c.mode = 'rest'; c.timer = 0; }
+      if (c.mode === 'lunge' && c.timer > inst.actions[c.lungeInWater ? 'bite' : 'landbite'].getClip().duration) { c.mode = 'rest'; c.timer = 0; }
+    } else if (c.mode === 'carry') {
+      // Running off with its catch, until the bird is back (a new bird: the player respawned).
+      c.timer += dt;
+      tangent(c.away, up);
+      goal = next.copy(c.dir).addScaledVector(c.away, 0.2);
+      speed = swimming ? CARRY_SWIM : CARRY_RUN;
+      if (THREAT.player !== c.prey) { c.mode = 'rest'; c.timer = 0; c.prey = null; }
     } else if (c.mode === 'rest') {
       c.timer += dt;
       if (c.timer > REST) { c.mode = 'stalk'; c.timer = 0; }
@@ -252,7 +307,7 @@ function Croc({ croc }) {
       to.copy(goal).addScaledVector(up, -goal.dot(up));
       if (to.lengthSq() > 1e-10) {
         to.normalize();
-        const turn = c.mode === 'lunge' ? 4 : 0.8 + 3 * close;
+        const turn = c.mode === 'lunge' || c.mode === 'carry' ? 4 : 0.8 + 3 * close;
         c.heading.lerp(to, 1 - Math.exp(-turn * dt));
         tangent(c.heading, up);
       }
@@ -264,7 +319,7 @@ function Croc({ croc }) {
     }
 
     // Animation: swimming strokes in the water, walking gaits on land, matched to its speed.
-    if (c.mode === 'lunge') play(c.lungeInWater ? 'bite' : 'landbite', 1, 0.15);
+    if (c.mode === 'lunge' && !(c.mode === 'carry')) play(c.lungeInWater ? 'bite' : 'landbite', 1, 0.15);
     else if (swimming) {
       if (c.speed > 4) play('sprint', THREE.MathUtils.clamp(c.speed / 7, 0.7, 1.4), 0.25);
       else if (c.speed > 0.25) play('swim', THREE.MathUtils.clamp(c.speed / 1.2, 0.5, 1.5), 0.5);
@@ -281,7 +336,7 @@ function Croc({ croc }) {
     const ground = PLANET.radius + PLANET.height(c.dir);
     const target = Math.max(ground, R + c.y);
     c.base = c.base === undefined ? target : c.base + (target - c.base) * (1 - Math.exp(-8 * dt));
-    const rear = c.mode === 'lunge' && c.lungeInWater ? Math.sin(Math.min(1, c.timer / 0.9) * Math.PI) * 0.4 : 0;
+    const rear = c.mode === 'lunge' && c.lungeInWater ? Math.sin(Math.min(1, c.timer / 0.9) * Math.PI) * 0.6 : 0;
     inst.mixer.update(dt);
 
     // Its up: the slope of the ground under it on land (from the heights fore, aft and to the sides),
@@ -300,6 +355,17 @@ function Croc({ croc }) {
     const g = group.current;
     g.quaternion.setFromRotationMatrix(m);
     g.position.copy(c.dir).multiplyScalar(c.base + rear).add(PLANET.center);
+
+    // The catch, held in its jaws (the player places the bird there).
+    if (c.mode === 'carry') {
+      g.updateMatrixWorld(true);
+      const mouth = THREAT.mouth;
+      mouth.pos ??= new THREE.Vector3();
+      mouth.quat ??= new THREE.Quaternion();
+      mouth.pos.copy(inst.mouthLocal).applyMatrix4(inst.head.matrixWorld);
+      inst.head.getWorldQuaternion(mouth.quat).multiply(inst.holdLocal);
+      mouth.active = true;
+    } else if (THREAT.mouth.active && !croc.prey) THREAT.mouth.active = false;
 
     // Foam round its body where it lies in the water, and behind it as it swims (none on land).
     const inWater = depth > 0.3;

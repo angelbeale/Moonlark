@@ -5,7 +5,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { Character, useCharacterRefs, animateCharacter } from './Bird.jsx';
 import { COLLIDERS, FLORA } from './flora.js';
 import * as THREE from 'three';
-import Feathers, { emitImpact, emitCrash, emitSplash, clearDebris } from './Feathers.jsx';
+import Feathers, { emitImpact, emitCrash, emitSplash, emitFeather, clearDebris } from './Feathers.jsx';
 import { updateWake } from './wake.js';
 import Craters, { addCrater, clearCraters } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
@@ -220,6 +220,14 @@ function crash(s, root, normal, vel) {
   s.limp = 0;
   emitCrash(crashAt.copy(s.pos).addScaledVector(normal, BODY_HEIGHT), normal, vel);
   root.visible = false;
+}
+
+/** Caught by the crocodile: no burst of feathers, just one knocked loose; the bird goes limp in its jaws. */
+function caught(s, normal) {
+  s.broken = 1e-6;
+  s.caught = true;
+  s.limp = 0;
+  emitFeather(crashAt.copy(s.pos).addScaledVector(normal, BODY_HEIGHT), normal, s.vel);
 }
 
 export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
@@ -472,7 +480,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     THREAT.player = s;
     THREAT.eat ??= (normal) => {
       const b = st.current;
-      if (!b.broken) crash(b, refs.root.current, normal, b.vel);
+      if (b.broken) return false;
+      caught(b, normal);
+      return true;
     };
     // Limp or crashed: the controls do nothing.
     const k = s.limp > 0 || s.broken > 0 ? NO_KEYS : keys.current;
@@ -1035,6 +1045,13 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     tmp.m.makeBasis(right.crossVectors(up, s.face).normalize(), up, s.face);
     root.quaternion.setFromRotationMatrix(tmp.m);
     root.position.copy(s.pos);
+    if (s.caught && THREAT.mouth.active) {
+      // In the crocodile's jaws: held by the middle, limp, carried wherever it goes.
+      root.quaternion.copy(THREAT.mouth.quat);
+      root.position.copy(THREAT.mouth.pos).sub(tmp.target.set(0, 1, 0).applyQuaternion(root.quaternion));
+      s.pos.copy(root.position); // (the camera follows)
+      s.vel.set(0, 0, 0);
+    }
     if (s.limp) {
       // Tumble slowly while unconscious.
       root.quaternion.multiply(tmp.q.setFromAxisAngle(tmp.tumbleAxis, s.limp * 0.9));
@@ -1089,7 +1106,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         landing: grounded ? null : s.landing, // landing on the island: 'dive' nose down, 'flare' level
         approach, // coming in to land: 0 at the top of the window, 1 at the ground (null if not)
         inSpace: !grounded && !!s.inSpace,
-        limp: s.limp,
+        limp: s.caught ? 1 : s.limp,
         rising: s.vel.dot(up) > 1,
       },
       dt,
