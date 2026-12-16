@@ -19,7 +19,7 @@ import {
   PLANET, MOON, SEA, ATMOSPHERE_THICKNESS,
 } from './world.js';
 import { shoreType } from './world.js';
-import { WAKE_GLSL, wakePlanet, CROC_WAKE_GLSL, wakeCroc } from './wake.js';
+import { WAKE_GLSL, wakePlanet, CROC_WAKE_GLSL, crocBody, crocTrailPts } from './wake.js';
 import { islandGeometry } from './island.js';
 import { ISLAND_TO_MOON } from './world.js';
 
@@ -177,7 +177,7 @@ function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = fa
  */
 function makeWaterMaterial() {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.06, metalness: 0, transparent: true, side: THREE.DoubleSide, depthWrite: false });
-  mat.userData.uniforms = { uTime: { value: 0 }, uSky: { value: new THREE.Color('#9cc3e0') }, uWake: { value: wakePlanet }, uWakeCroc: { value: wakeCroc } };
+  mat.userData.uniforms = { uTime: { value: 0 }, uSky: { value: new THREE.Color('#9cc3e0') }, uWake: { value: wakePlanet }, uCrocBody: { value: crocBody }, uCrocTrail: { value: crocTrailPts } };
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, mat.userData.uniforms);
     shader.fragmentShader = /* glsl */ `uniform float uTime;

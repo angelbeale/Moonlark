@@ -13,7 +13,7 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 import { PLANET, SEA, rng } from './world.js';
 import { THREAT } from './threats.js';
 import { emitSplash } from './Feathers.jsx';
-import { updateCrocWake } from './wake.js';
+import { updateCrocTrail, crocBody, CROC_BODY_N } from './wake.js';
 import { GLOW } from './glow.js';
 
 const BASE = import.meta.env.BASE_URL;
@@ -41,7 +41,45 @@ const SWIM_DEPTH = 1.35; // m of water: deeper than this it swims, shallower it 
 const LURK_Y = -1.12; // m: the model's origin below the surface while stalking (eyes just out)
 const SWIM_Y = -0.98; // ...while swimming hard
 const SNOUT = 4.5; // m ahead of the origin: the snout (scaled)
-const BODY_FOAM = [3.4, 1.6, -0.3, -2.4]; // m along it: foam round the head, back and base of the tail
+// Its outline at the waterline (for the foam): cross-sections down its length, snout to tail tip,
+// each on a bone (and, for the snout, a set distance along the head: cm in the rest pose).
+const SECTIONS = [['Head_1', 192], ['Head_1', 160], ['Head_1'], ['Neck_1'], ['Spine3_1'], ['Spine2_1'], ['Spine1_1'], ['Spine_1'],
+  ...Array.from({ length: 10 }, (_, i) => [`Tail${String(i + 1).padStart(2, '0')}_1`]), ['Tail10_1', -224]];
+const TRUNK = /Spine|Tail|Neck|Head|Pelvis|Jaw|CG/; // the body's own bones (not the legs')
+
+/**
+ * Each cross-section's middle (fixed to its bone) and its half-width and half-height, from the
+ * body's vertices near it in the rest pose (legs left out: vertices that follow mostly a leg bone).
+ */
+function crossSections(root) {
+  root.updateMatrixWorld(true);
+  let body = null;
+  root.traverse((o) => { if (o.isSkinnedMesh && /Body/.test(o.name)) body = o; });
+  const pos = body.geometry.attributes.position, si = body.geometry.attributes.skinIndex, sw = body.geometry.attributes.skinWeight;
+  const bones = body.skeleton.bones;
+  const trunk = new Uint8Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    let best = 0, bw = -1;
+    for (let k = 0; k < 4; k++) if (sw.getComponent(i, k) > bw) { bw = sw.getComponent(i, k); best = si.getComponent(i, k); }
+    trunk[i] = TRUNK.test(bones[best].name) ? 1 : 0;
+  }
+  const v = new THREE.Vector3();
+  return SECTIONS.map(([name, z]) => {
+    const bone = root.getObjectByName(name);
+    const at = bone.getWorldPosition(new THREE.Vector3());
+    const zz = z ?? at.z;
+    let hw = 0, top = -Infinity, bot = Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      if (!trunk[i]) continue;
+      v.fromBufferAttribute(pos, i);
+      if (Math.abs(v.z - zz) > 9) continue;
+      hw = Math.max(hw, Math.abs(v.x)); top = Math.max(top, v.y); bot = Math.min(bot, v.y);
+    }
+    if (!(top > bot)) { hw = 2; top = at.y + 2; bot = at.y - 2; } // (the very tip: a sliver)
+    const mid = bone.worldToLocal(new THREE.Vector3(0, (top + bot) / 2, zz));
+    return { bone, mid, hw: hw * SCALE, hh: ((top - bot) / 2) * SCALE };
+  });
+}
 // The land gaits, in m/s at their own pace (the clip's stride, scaled): played faster or slower to match.
 const WALK_PACE = 1.69, TROT_PACE = 4.6, RUN_PACE = 8.4;
 
@@ -244,11 +282,11 @@ function Croc({ croc }) {
       .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), 1.3));
     const holdLocal = head.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(held);
     actions.lurk.play();
-    return { root, mixer, actions, current: 'lurk', head, mouthLocal, holdLocal };
+    return { root, mixer, actions, current: 'lurk', head, mouthLocal, holdLocal, sections: crossSections(root) };
   }, [scene, animations, croc]);
   useEffect(() => () => inst.mixer.stopAllAction(), [inst]);
 
-  const tmp = useMemo(() => ({ up: new THREE.Vector3(), to: new THREE.Vector3(), right: new THREE.Vector3(), m: new THREE.Matrix4(), next: new THREE.Vector3(), snout: new THREE.Vector3(), bird: new THREE.Vector3(), body: BODY_FOAM.map(() => new THREE.Vector3()), none: [], fa: new THREE.Vector3(), fb: new THREE.Vector3(), n: new THREE.Vector3(), fwd: new THREE.Vector3() }), []);
+  const tmp = useMemo(() => ({ up: new THREE.Vector3(), to: new THREE.Vector3(), right: new THREE.Vector3(), m: new THREE.Matrix4(), next: new THREE.Vector3(), snout: new THREE.Vector3(), bird: new THREE.Vector3(), fa: new THREE.Vector3(), fb: new THREE.Vector3(), n: new THREE.Vector3(), fwd: new THREE.Vector3() }), []);
 
   const play = (name, rate = 1, fade = 0.3) => {
     const a = inst.actions[name];
@@ -388,9 +426,10 @@ function Croc({ croc }) {
     g.quaternion.setFromRotationMatrix(m);
     g.position.copy(c.dir).multiplyScalar(c.base + rear).add(PLANET.center);
 
+    g.updateMatrixWorld(true); // (its bones where they are this frame: for the catch and the foam)
+
     // The catch, held in its jaws (the player places the bird there).
     if (c.mode === 'carry') {
-      g.updateMatrixWorld(true);
       const mouth = THREAT.mouth;
       mouth.pos ??= new THREE.Vector3();
       mouth.quat ??= new THREE.Quaternion();
@@ -399,10 +438,18 @@ function Croc({ croc }) {
       mouth.active = true;
     } else if (THREAT.mouth.active && !croc.prey) THREAT.mouth.active = false;
 
-    // Foam round its body where it lies in the water, and behind it as it swims (none on land).
+    // Foam where its body breaks the surface: at each cross-section, how wide the body is at the
+    // water's level (an oval section cut by the waterline); then a trail behind it as it swims.
     const inWater = depth > 0.3;
-    if (inWater) tmp.body.forEach((b, i) => b.copy(c.dir).multiplyScalar(R).addScaledVector(c.heading, BODY_FOAM[i]).setLength(R).add(PLANET.center));
-    updateCrocWake(dt, inWater ? tmp.body : tmp.none, next.copy(c.dir).multiplyScalar(R).add(PLANET.center), inWater && c.speed > 0.3);
+    for (let i = 0; i < CROC_BODY_N; i++) {
+      const sec = inst.sections[i];
+      const mid = fa.copy(sec.mid).applyMatrix4(sec.bone.matrixWorld).sub(PLANET.center);
+      const h = mid.length() - R; // its middle, above (+) or below (−) the water
+      const k = 1 - (h / sec.hh) ** 2;
+      mid.setLength(R).add(PLANET.center);
+      crocBody[i].set(mid.x, mid.y, mid.z, inWater && k > 0 ? sec.hw * Math.sqrt(k) : -1);
+    }
+    updateCrocTrail(dt, next.copy(c.dir).multiplyScalar(R).add(PLANET.center), inWater && c.speed > 0.3);
   });
 
   return (
