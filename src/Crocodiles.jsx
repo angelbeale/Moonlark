@@ -6,7 +6,8 @@
 // it makes for where it last saw it and looks a while before wandering off again. The third, 2.64 times
 // their size, keeps to the largest body of water, waiting on the bottom at its deepest point; each
 // time the bird lands in that water it may (three times in ten) rise and hunt it, never leaving the pool;
-// while it's raining there, or when the bird is among the reeds of its marsh, it always does. Catching the bird, it takes it calmly down to its nest.
+// while it's raining there, or when the bird is among the reeds of its marsh, or in its narrow cone
+// of vision (20°, out to 60 m), it always does. Catching the bird, it takes it calmly down to its nest.
 // The rest, the guards, start at posts on land (places.js): each hunts the bird as the hunter does, but only
 // while the bird is within GUARD_RANGE (30 m) of the guard, wherever it is; once the bird gets away, it walks back to its post.
 // A hunter starts in the middle of a cove, and from there it stalks the bird wherever it goes: swimming low with only its eyes out, wading,
@@ -43,6 +44,8 @@ const RECONSIDER = 3; // s: after letting the bird be, it holds still and watche
 const SIGHT = 10; // m: the wanderer pays the bird no mind farther off than this
 const FOV = THREE.MathUtils.degToRad(120); // its field of view, all told
 const FEEL = 4; // m: a bird this close it notices whichever way it faces
+const GIANT_FOV = THREE.MathUtils.degToRad(20); // the giant's cone of vision, all told (10° either side of its heading)...
+const GIANT_SIGHT = 60; // m: ...out to this far: a bird in it, it always hunts
 const MEMORY = 5; // s: after losing sight of the bird it hunts where it last saw it this long
 const WANDER_SWIM = 1.5; // m/s
 const CALM = 0.5; // the wanderer moves at this fraction of the others' speeds (but for the snap), and never rushes
@@ -501,10 +504,19 @@ function Croc({ croc }) {
       const raining = birdIn && rainAt(to.copy(bird).multiplyScalar(R), WORLD_TIME.t) > STORMY;
       // Among the reeds of its marsh (low, on the water or the bank): always.
       const inReeds = alive && low && inMarsh(bird);
-      if (raining || inReeds) c.pursuing = true;
+      // In its narrow cone of vision (wherever the bird is, in the water, on the bank or in the air): always.
+      let inView = false;
+      if (alive) {
+        const eye = to.copy(c.dir).multiplyScalar((c.base ?? R) + 0.6 * k).add(PLANET.center);
+        const look = eye.sub(p.pos).negate(); // eye → bird
+        const d3 = look.length();
+        inView = d3 < GIANT_SIGHT && look.dot(c.heading) > d3 * Math.cos(GIANT_FOV / 2);
+      }
+      c.seesBird = inView;
+      if (raining || inReeds || inView) c.pursuing = true;
       else if (birdIn && !c.birdWasIn) c.pursuing = c.r() < PURSUE_CHANCE;
       c.birdWasIn = birdIn;
-      if (c.pursuing && !(alive && (POOL.inside(bird) || inReeds))) c.pursuing = false;
+      if (c.pursuing && !(alive && (POOL.inside(bird) || inReeds || inView))) c.pursuing = false;
       knows = alive && c.pursuing;
       if (!knows && (c.mode === 'stalk' || c.mode === 'watch')) c.mode = 'lair';
       if (knows && c.mode === 'lair') { c.mode = 'stalk'; c.timer = 0; }
