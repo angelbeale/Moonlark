@@ -1,4 +1,4 @@
-// The crocodile: one lurks in the shallow sea near a shore, all but its eyes and the ridge of its
+// The crocodile: one lurks in the middle of a cove off the shore, all but its eyes and the ridge of its
 // back under water, drifting slowly about its spot. When the bird comes near and low (swimming,
 // wading, or skimming the water), it makes up its mind: half the time it lets the bird be
 // (for a few seconds: a bird that hangs about gets considered again); otherwise it sprints at it and lunges, and if the jaws close with the
@@ -30,14 +30,16 @@ const ATTACK_CHANCE = 0.5;
 const SPRINT = 9; // m/s
 const CHASE_TIME = 6; // s: then it gives up
 const LUNGE_RANGE = 4; // m: close enough to lunge
-const BITE_AT = 0.63; // s into the lunge: the jaws snap shut
+const BITE_AT = 0.55; // s into the lunge: the jaws snap shut
 const BITE_REACH = 2.2; // m from the snout: the bird is caught
 const REST = 4; // s after a lunge before it can be roused again
 const LURK_Y = -0.75; // m: the model's origin below the surface while lurking (eyes just out)
 const SWIM_Y = -0.65; // ...while swimming
 const SNOUT = 3.0; // m ahead of the origin: the snout (scaled)
 
-/** Spots in shallow water next to land, well apart. */
+const depthAt = (dir) => SEA - PLANET.height(dir);
+
+/** Spots in the middle of a stretch of water near land, well apart. */
 function crocHomes() {
   const r = rng(9191);
   const cands = [];
@@ -48,7 +50,7 @@ function crocHomes() {
     const y = 1 - ((i + 0.5) / N) * 2, ring = Math.sqrt(1 - y * y), th = golden * i;
     d.set(Math.cos(th) * ring, y, Math.sin(th) * ring);
     const depth = SEA - PLANET.height(d);
-    if (depth < 1.2 || depth > 3.5) continue;
+    if (depth < 1.2 || depth > 3.5) continue; // (a shore spot to start from: see toMiddle)
     // Land within about 8 m.
     t1.set(0, 1, 0).cross(d);
     if (t1.lengthSq() < 1e-6) t1.set(1, 0, 0).cross(d);
@@ -67,12 +69,50 @@ function crocHomes() {
     const c = cands.splice(Math.floor(r() * cands.length), 1)[0];
     if (homes.every((h) => h.angleTo(c) > 0.55)) homes.push(c);
   }
-  return homes;
+  return homes.map(toMiddle);
+}
+
+/**
+ * From a spot by the shore to the middle of its stretch of water: on a 1 m grid around it, each
+ * water cell's distance to the nearest land; then uphill on that, to the point farthest from every
+ * shore (the middle of the cove or lake, not of the open sea beyond).
+ */
+function toMiddle(spot) {
+  const n = 30, size = 2 * n + 1, at = (i, j) => (j + n) * size + (i + n);
+  const t1 = new THREE.Vector3(0, 1, 0).cross(spot);
+  if (t1.lengthSq() < 1e-6) t1.set(1, 0, 0).cross(spot);
+  t1.normalize();
+  const t2 = new THREE.Vector3().crossVectors(spot, t1);
+  const dirOf = (i, j) => spot.clone().multiplyScalar(PLANET.radius).addScaledVector(t1, i).addScaledVector(t2, j).normalize();
+  // Distance to land (water shallower than 0.3 m counts as shore), spreading out from the land.
+  const dist = new Float32Array(size * size).fill(1e9), queue = [];
+  for (let j = -n; j <= n; j++) for (let i = -n; i <= n; i++) {
+    if (depthAt(dirOf(i, j)) <= 0.3) { dist[at(i, j)] = 0; queue.push(i, j); }
+  }
+  for (let h = 0; h < queue.length; h += 2) {
+    const i = queue[h], j = queue[h + 1], d0 = dist[at(i, j)];
+    for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+      const a = i + di, b = j + dj;
+      if ((!di && !dj) || Math.abs(a) > n || Math.abs(b) > n) continue;
+      const d = d0 + (di && dj ? Math.SQRT2 : 1);
+      if (dist[at(a, b)] > d) { dist[at(a, b)] = d; queue.push(a, b); }
+    }
+  }
+  let i = 0, j = 0;
+  for (let step = 0; step < 4 * n; step++) {
+    let bi = i, bj = j;
+    for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+      const a = i + di, b = j + dj;
+      if (Math.abs(a) < n && Math.abs(b) < n && dist[at(a, b)] > dist[at(bi, bj)]) { bi = a; bj = b; }
+    }
+    if (bi === i && bj === j) break;
+    i = bi; j = bj;
+  }
+  return dirOf(i, j);
 }
 export const CROC_HOMES = crocHomes();
 if (typeof window !== 'undefined') window.crocHomes = () => CROC_HOMES.map((d) => d.clone().multiplyScalar(R)); // (for tests)
 
-const depthAt = (dir) => SEA - PLANET.height(dir);
 const tangent = (v, up) => v.addScaledVector(up, -v.dot(up)).normalize();
 
 function makeCroc(home, i) {
@@ -188,7 +228,7 @@ function Croc({ croc }) {
       // The jaws snap: caught if the bird is within reach of the snout.
       if (!c.bitten && c.timer >= BITE_AT) {
         c.bitten = true;
-        snout.copy(c.dir).multiplyScalar(R + c.y + 0.9).addScaledVector(c.heading, SNOUT).add(PLANET.center);
+        snout.copy(c.dir).multiplyScalar(R + c.y + 0.8).addScaledVector(c.heading, SNOUT).add(PLANET.center);
         if (alive && snout.distanceTo(p.pos) < BITE_REACH && THREAT.eat) THREAT.eat(up.clone());
       }
       if (c.timer > inst.actions.bite.getClip().duration) { c.mode = 'rest'; c.timer = 0; }
