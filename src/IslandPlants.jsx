@@ -6,7 +6,7 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { rock } from './Props.jsx';
+import { rock, ISLAND_ROCK } from './Props.jsx';
 import { rng, ISLAND_SCALE } from './island.js';
 import { islandPlants, buildTrees, buildCardCloud, PLANT_SIZE, SHRUB } from './islandPlants.js';
 import { leafTexture } from './islandTree.js';
@@ -152,7 +152,7 @@ function Flowers({ flowers }) {
 // Boulders: the planet's own boulder (Props.jsx), grey stone with dark crevices and moss on top.
 const ROCK_MATERIAL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
 function Rocks({ rocks }) {
-  const geometry = useMemo(() => rock(rng(5), { angular: false, moss: false, base: new THREE.Color('#8a857c'), detailLevel: 3 }), []);
+  const geometry = ISLAND_ROCK(); // (shared with rocks.js, which lets the bird stand on it)
   return rocks.map((r, i) => (
     <mesh key={i} geometry={geometry} material={ROCK_MATERIAL} position={r.p} scale={r.scale} rotation={[0, r.rot ?? 1.3, 0.1]} />
   ));

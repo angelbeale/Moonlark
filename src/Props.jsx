@@ -448,7 +448,7 @@ const tmpTwist = new THREE.Quaternion();
 const tmpAxis = V();
 const tmpPos = V();
 /** The world matrix of one placed plant or rock (relative to its body's centre). */
-function instanceMatrix(it, m) {
+export function instanceMatrix(it, m) {
   tmpQ.setFromUnitVectors(Y, it.dir);
   tmpAxis.set(Math.cos(it.leanAxis), 0, Math.sin(it.leanAxis));
   tmpLean.setFromAxisAngle(tmpAxis, it.lean);
@@ -541,16 +541,38 @@ function SpeciesVariant({ geometry, material, items }) {
   return <instancedMesh ref={ref} args={[geometry, material, items.length]} frustumCulled={false} />;
 }
 
+/** The moons' boulder (IslandPlants.jsx draws it; the bird stands on it: rocks.js). Built once. */
+let islandRock = null;
+export const ISLAND_ROCK = () => (islandRock ??= rock(rng(5), { angular: false, moss: false, base: col('#8a857c'), detailLevel: 3 }));
+
+/**
+ * The parts of one species' variant, as Flora draws them: built once and shared (the bird stands
+ * on the rocks' real shape: see rocks.js). Each variant has its own seed, counted out over every
+ * species' variants in order.
+ */
+const PARTS = new Map();
+export function speciesParts(species, v) {
+  const key = species + '-' + v;
+  if (!PARTS.has(key)) {
+    let seed = 1000;
+    for (const [sp, info] of Object.entries(SPECIES)) {
+      for (let k = 0; k < info.variants; k++) {
+        seed += 17;
+        if (sp === species && k === v) PARTS.set(key, BUILDERS[species](rng(seed), v));
+      }
+    }
+  }
+  return PARTS.get(key);
+}
+
 export default function Flora({ body }) {
   const groups = useMemo(() => {
     const out = [];
-    let seed = 1000;
     for (const [species, info] of Object.entries(SPECIES)) {
       for (let v = 0; v < info.variants; v++) {
         const items = FLORA.filter((it) => it.body === body && it.species === species && it.variant === v);
-        seed += 17;
         if (!items.length) continue;
-        const parts = BUILDERS[species](rng(seed), v);
+        const parts = speciesParts(species, v);
         const geometry = mergeGeometries(parts);
         geometry.computeBoundingSphere();
         (parts.leaves ?? []).forEach((l, i) => out.push({ key: `${species}-${v}-leaves${i}`, geometry: l.geometry, items, material: leafMaterial(l.texture) }));
