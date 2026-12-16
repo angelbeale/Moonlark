@@ -3,7 +3,8 @@
 // field of view, or right beside it); then it hunts the same way, and if it loses sight of the bird
 // it makes for where it last saw it and looks a while before wandering off again. The third, twice
 // their size, keeps to the largest body of water, waiting on the bottom at its deepest point; each
-// time the bird lands in that water it may (half the time) rise and hunt it, never leaving the pool.
+// time the bird lands in that water it may (half the time) rise and hunt it, never leaving the pool;
+// while it's raining there, it always does.
 // A hunter starts in the middle of a cove, and from there it stalks the bird wherever it goes: swimming low with only its eyes out, wading,
 // walking over land. Slow and patient while far off, it gathers speed as it closes in, and in
 // striking range it makes up its mind: half the time it strikes (a lunge and a snap of the jaws:
@@ -15,7 +16,8 @@ import { useFrame } from '@react-three/fiber';
 import { useGLTF, useTexture } from '@react-three/drei';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { PLANET, SEA, rng } from './world.js';
+import { PLANET, SEA, rng, WORLD_TIME } from './world.js';
+import { rainAt } from './weather.js';
 import { THREAT } from './threats.js';
 import { emitSplash } from './Feathers.jsx';
 import { updateCrocTrail, crocBody, CROC_BODY_N } from './wake.js';
@@ -220,7 +222,8 @@ function largestPool() {
 }
 const POOL = largestPool();
 const GIANT = 2; // the pool's crocodile: this many times the others' size
-const PURSUE_CHANCE = 0.5; // each time the bird lands in its pool
+const PURSUE_CHANCE = 0.5; // each time the bird lands in its pool (in the rain: always)
+const STORMY = 0.3; // rain this heavy over the pond (0 … 1) and it hunts anything in it
 const NEW_WATER = 0.6; // rad (60 m): a fresh start is at least this far from where it was...
 const CLEAR_OF_BIRD = 0.4; // ...and this far from the bird
 
@@ -428,7 +431,10 @@ function Croc({ croc }) {
       // The giant: each time the bird lands in its pool (at the water or under it), it may rise to hunt
       // it; it gives up as soon as the bird is no longer over the pool.
       const birdIn = alive && POOL.inside(bird) && p.pos.distanceTo(PLANET.center) - R < 0.6;
-      if (birdIn && !c.birdWasIn) c.pursuing = c.r() < PURSUE_CHANCE;
+      // In the rain it hunts whatever is in its pond, every time.
+      const raining = birdIn && rainAt(to.copy(bird).multiplyScalar(R), WORLD_TIME.t) > STORMY;
+      if (raining) c.pursuing = true;
+      else if (birdIn && !c.birdWasIn) c.pursuing = c.r() < PURSUE_CHANCE;
       c.birdWasIn = birdIn;
       if (c.pursuing && !(alive && POOL.inside(bird))) c.pursuing = false;
       knows = alive && c.pursuing;
@@ -605,7 +611,7 @@ export default function Crocodiles() {
     return list;
   }, []);
   useEffect(() => {
-    if (new URLSearchParams(location.search).has('debug')) { window.crocs = crocs; window.__threatPlayer = () => THREAT.player; } // (for tests)
+    if (new URLSearchParams(location.search).has('debug')) { window.crocs = crocs; window.__threatPlayer = () => THREAT.player; window.worldTime = WORLD_TIME; window.rainOver = (d) => rainAt(new THREE.Vector3(d.x, d.y, d.z).normalize().multiplyScalar(R), WORLD_TIME.t); } // (for tests)
   }, [crocs]);
   return (
     <Suspense fallback={null}>
