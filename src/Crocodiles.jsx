@@ -306,9 +306,6 @@ function pickWander(c, swimming) {
  * back and forth when the bird is about halfway), and never in the middle of a strike or a catch.
  */
 const SWITCH_MARGIN = 10; // m
-// TEMPORARY (user, 2026-12-17): the first hunter held where it spawns (HUNTER_START), facing the way
-// it sets off, so its starting spot can be seen. It never moves or strikes. Set false to free it.
-const HUNTER_FROZEN = false;
 const HUNT = { active: null };
 function activeHunter(bird) {
   const hunters = ALL_CROCS.filter((o) => o.kind === 'hunter');
@@ -470,8 +467,6 @@ function Croc({ croc }) {
     const dt = Math.min(rawDt, 0.1);
     bellyStrength.value = 0.35 + 1.1 * GLOW.night;
     const c = croc;
-    const frozen = HUNTER_FROZEN && c.kind === 'hunter' && c.index === 0;
-    if (frozen) { c.frozenAt ??= c.dir.clone(); c.frozenHeading ??= c.heading.clone(); }
     const k = c.size; // (the giant: everything about it twice as big)
     const { up, to, right, m, next, snout, bird } = tmp;
     up.copy(c.dir);
@@ -510,8 +505,7 @@ function Croc({ croc }) {
       // Only the hunter nearer the bird hunts it; the other goes back to roaming its own water.
       const mine = activeHunter(alive ? bird : null) === c;
       if (!mine && (c.mode === 'stalk' || c.mode === 'watch')) { c.mode = 'wander'; c.wanderT = 0; c.pause = 0; }
-      knows = alive && !barred && mine && !frozen;
-      if (frozen) c.mode = 'wander';
+      knows = alive && !barred && mine;
       if (barred && (c.mode === 'stalk' || c.mode === 'watch')) {
         if (emptyWater(c)) c.mode = 'move';
         else { c.mode = 'wander'; c.wanderT = 0; c.pause = 0; }
@@ -696,7 +690,6 @@ function Croc({ croc }) {
     }
     if (c.kind === 'wanderer' && c.mode !== 'lunge') speed *= CALM;
     if (c.kind === 'giant' && c.mode !== 'lunge') speed *= GIANT_PACE;
-    if (frozen) { speed = 0; c.speed = 0; c.dir.copy(c.frozenAt); c.heading.copy(c.frozenHeading); }
     c.speed += (speed - c.speed) * (1 - Math.exp(-(c.mode === 'lunge' ? 20 : 3) * dt)); // (the lunge: at once)
     if (c.mode !== 'lunge') c.aim = (c.aim ?? 0) * Math.exp(-3 * dt);
     if (c.speed > 0.01) {

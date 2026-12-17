@@ -10,7 +10,7 @@ import { updateWake } from './wake.js';
 import Craters, { addCrater, clearCraters } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import {
-  VIEW, islandToWorld, worldToIsland, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON2, MOON3, nearestMoon, placeMoons, WORLD_TIME, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, EARTH_GRAVITY, JET_THRUST, gravityAt, groundRadius, startDirection,
+  VIEW, islandToWorld, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON2, MOON3, nearestMoon, placeMoons, WORLD_TIME, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, EARTH_GRAVITY, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
@@ -258,38 +258,6 @@ function moonSpawnState(moon = MOON) {
   return s;
 }
 
-/*
- * P (temporary, for placing things): note where the bird is. On the planet, its direction from the
- * planet's centre (as places.js gives spots); on a moon, which moon and the plan point there in the
- * island's study units (as island.js and islandPlants.js lay things out). The last few picks stay
- * listed on screen, numbered, and all of them are copied to the clipboard (and logged).
- */
-const PICKS = [];
-let pickBox = null;
-function pickSpot(s) {
-  const p = s.pos;
-  let moon = null;
-  for (const m of [MOON, MOON2, MOON3]) if (p.distanceTo(m.center) < m.reach + 30) moon = m;
-  let line;
-  if (moon) {
-    const q = worldToIsland(p, new THREE.Vector3(), moon);
-    line = `${moon.name}: x ${(q.x / ISLAND_SCALE).toFixed(2)}, z ${(q.z / ISLAND_SCALE).toFixed(2)}`;
-  } else {
-    const d = p.clone().normalize();
-    line = `planet: new THREE.Vector3(${d.x.toFixed(5)}, ${d.y.toFixed(5)}, ${d.z.toFixed(5)})`;
-  }
-  PICKS.push(`P${PICKS.length + 1}  ${line}`);
-  const text = PICKS.slice(-8).join('\n');
-  console.log('[P]', PICKS[PICKS.length - 1]);
-  navigator.clipboard?.writeText(PICKS.join('\n')).catch(() => {});
-  if (!pickBox) {
-    pickBox = document.createElement('pre');
-    Object.assign(pickBox.style, { position: 'fixed', top: '10px', right: '10px', margin: 0, padding: '8px 10px', background: 'rgba(0,0,0,0.55)', color: '#e8f0e0', font: '12px monospace', borderRadius: '6px', pointerEvents: 'none', zIndex: 10, whiteSpace: 'pre' });
-    document.body.appendChild(pickBox);
-  }
-  pickBox.textContent = text + '\n(copied: tell Claude the P numbers)';
-}
-
 /** Altitude above the nearest body's surface, and which body that is. */
 const nearGF = newGroundFrame();
 function nearestSurface(p) {
@@ -430,7 +398,6 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         clearCraters();
         return;
       }
-      if (e.code === 'KeyP' && !e.repeat) { pickSpot(st.current); return; } // (temporary: see pickSpot)
       keys.current[e.code] = true;
       if (e.code === 'Space') e.preventDefault();
     };

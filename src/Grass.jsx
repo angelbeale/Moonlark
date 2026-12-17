@@ -8,9 +8,17 @@ import { PLANET, SEA, CRATERS, rng, randomUnit } from './world.js';
 import { slopeAt, forestNoise } from './flora.js';
 import { zones } from './canopy.js';
 
-const TUFTS = 120000;
-const CELLS = 9; // patches: the planet is cut into a CELLS³ grid of direction cells (~11 m across)
-const DRAW_DISTANCE = 55; // m: only patches this close to the camera are drawn
+// Twice as dense as it was (120,000), for about the same cost: as on the moons (IslandPlants.jsx),
+// the grass thins with distance from the camera, every tuft within GRASS_FULL metres, falling to
+// GRASS_MIN of them by GRASS_THIN, and none by GRASS_GONE. No tuft pops: each has a rank (its place
+// in its patch's list, which is in random order) and, in the shader, grows from nothing to full
+// size as the density where it stands rises past its rank. A patch draws only its tufts ranked
+// below the density at its nearest point (the rest would be shrunk to nothing anyway).
+const TUFTS = 240000;
+const CELLS = 14; // patches: the planet is cut into a CELLS³ grid of direction cells (~7 m across)
+const GRASS_FULL = 12, GRASS_THIN = 42, GRASS_GONE = 52, GRASS_MIN = 0.1; // m from the camera
+const GRASS_FADE = 0.12;
+const grassDensity = (d) => (GRASS_MIN + (1 - GRASS_MIN) * (1 - THREE.MathUtils.smoothstep(d, GRASS_FULL, GRASS_THIN))) * (1 - THREE.MathUtils.smoothstep(d, GRASS_THIN, GRASS_GONE));
 // Island-style tufts (from the floating-island scene): dark at the base, pale straw at the tips.
 const BASE = new THREE.Color('#6e5530');
 const TIP = new THREE.Color('#f2dfa6');
@@ -72,6 +80,10 @@ export function grassChance(d, h, slope) {
 function placeTufts() {
   const r = rng(8080);
   const out = [];
+  // Half of them found the full way (a random spot, kept by the grass's chance there), the other
+  // half cheaply: each of those gets a neighbour a short step away (on dry land), which is much
+  // quicker to load than searching the planet twice as long.
+  const t1 = new THREE.Vector3(), t2 = new THREE.Vector3();
   for (let i = 0; i < 1500000 && out.length < TUFTS; i++) {
     const d = randomUnit(r);
     const h = PLANET.height(d);
@@ -82,13 +94,26 @@ function placeTufts() {
     if (r() > chance) continue;
     const z = zones(d);
     out.push({ d, h, scale: 0.6 + r() * 0.8, twist: r() * Math.PI * 2, dry: THREE.MathUtils.smoothstep(h, 4, 8) + (r() - 0.5) * 0.3, pick: r(), green: z.green });
+    // Its neighbour: 0.35–1.1 m away in a random direction.
+    t1.set(0, 1, 0).cross(d);
+    if (t1.lengthSq() < 1e-6) t1.set(1, 0, 0);
+    t1.normalize();
+    t2.crossVectors(d, t1);
+    const a = r() * Math.PI * 2, step = (0.35 + r() * 0.75) / PLANET.radius;
+    const d2 = d.clone().addScaledVector(t1, Math.cos(a) * step).addScaledVector(t2, Math.sin(a) * step).normalize();
+    const h2 = PLANET.height(d2);
+    if (h2 < SEA + 0.25 || h2 > 8.3) continue;
+    out.push({ d: d2, h: h2, scale: 0.6 + r() * 0.8, twist: r() * Math.PI * 2, dry: THREE.MathUtils.smoothstep(h2, 4, 8) + (r() - 0.5) * 0.3, pick: r(), green: z.green });
   }
   return out;
 }
 
-export function makeMaterial() {
+/** The grass's material (the marsh's reeds use it too). fade: thin it with distance (see GRASS_FULL;
+ * the instances then need an aRank attribute). */
+export function makeMaterial({ fade = false } = {}) {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 1 });
   mat.userData.time = { value: 0 };
+  if (fade) mat.customProgramCacheKey = () => 'planet-grass-fade';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = mat.userData.time;
     // Both sides of a blade use the same upward normal (three flips it for back faces by default).
@@ -108,8 +133,15 @@ export function makeMaterial() {
         float bend = transformed.y * transformed.y * 1.6;
         transformed.x += gust * bend * 0.35;
         transformed.z += gust * bend * 0.2;
-      }`,
+      }` + (fade ? `
+      {
+        float d = distance( ( modelMatrix * instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xyz, cameraPosition );
+        float dens = ( ${GRASS_MIN.toFixed(3)} + ${(1 - GRASS_MIN).toFixed(3)} * ( 1.0 - smoothstep( ${GRASS_FULL.toFixed(1)}, ${GRASS_THIN.toFixed(1)}, d ) ) )
+                   * ( 1.0 - smoothstep( ${GRASS_THIN.toFixed(1)}, ${GRASS_GONE.toFixed(1)}, d ) );
+        transformed *= smoothstep( aRank, aRank + ${GRASS_FADE.toFixed(3)}, dens * ${(1 + GRASS_FADE).toFixed(3)} );
+      }` : ''),
     );
+    if (fade) shader.vertexShader = 'attribute float aRank;\n' + shader.vertexShader;
   };
   return mat;
 }
@@ -136,9 +168,15 @@ export function updateGrassForCraters() {
   for (const p of GRASS_PATCHES) hideGrassIn(p);
 }
 
-/** One patch of grass: its own instanced mesh, so it can be skipped when far from the camera. */
-function GrassPatch({ geometry, material, tufts, patchRef }) {
+/** One patch of grass: its own instanced mesh, so it can be thinned and skipped by distance. */
+function GrassPatch({ geometry: base, material, tufts, patchRef }) {
   const ref = useRef();
+  // Each tuft's rank: its place in the (random) list.
+  const geometry = useMemo(() => {
+    const g = base.clone();
+    g.setAttribute('aRank', new THREE.InstancedBufferAttribute(Float32Array.from(tufts, (_, i) => i / tufts.length), 1));
+    return g;
+  }, [base, tufts]);
   useLayoutEffect(() => {
     const mesh = ref.current;
     const m = new THREE.Matrix4();
@@ -174,7 +212,7 @@ const NO_GRASS = new URLSearchParams(location.search).has('nograss'); // for mea
 export default function Grass() {
   if (NO_GRASS) return null;
   const geometry = useMemo(tuftGeometry, []);
-  const material = useMemo(makeMaterial, []);
+  const material = useMemo(() => makeMaterial({ fade: true }), []);
   // Group the tufts into patches by direction.
   const patches = useMemo(() => {
     const map = new Map();
@@ -183,10 +221,16 @@ export default function Grass() {
       if (!map.has(key)) map.set(key, []);
       map.get(key).push(t);
     }
+    const shuffle = rng(17);
     return [...map.values()].map((tufts) => {
-      const centre = new THREE.Vector3();
+      // (In random order, so that drawing the first n of them thins the patch evenly.)
+      for (let i = tufts.length - 1; i > 0; i--) { const j = Math.floor(shuffle() * (i + 1)); [tufts[i], tufts[j]] = [tufts[j], tufts[i]]; }
+      const centre = new THREE.Vector3(), v = new THREE.Vector3();
       for (const t of tufts) centre.addScaledVector(t.d, PLANET.radius + t.h);
-      return { tufts, centre: centre.divideScalar(tufts.length) };
+      centre.divideScalar(tufts.length);
+      let radius = 0;
+      for (const t of tufts) radius = Math.max(radius, v.copy(t.d).multiplyScalar(PLANET.radius + t.h).distanceTo(centre) + 1);
+      return { tufts, centre, radius };
     });
   }, []);
   const meshes = useRef([]);
@@ -194,10 +238,13 @@ export default function Grass() {
 
   useFrame(({ clock, camera }) => {
     material.userData.time.value = clock.elapsedTime;
-    const max = DRAW_DISTANCE * DRAW_DISTANCE;
     patches.forEach((p, i) => {
       const mesh = meshes.current[i];
-      if (mesh) mesh.visible = camera.position.distanceToSquared(p.centre) < max;
+      if (!mesh) return;
+      const d = Math.max(0, camera.position.distanceTo(p.centre) - p.radius); // (its nearest point)
+      const k = Math.min(1, grassDensity(d) * (1 + GRASS_FADE));
+      mesh.count = Math.min(p.tufts.length, Math.ceil(p.tufts.length * k));
+      mesh.visible = mesh.count > 0;
     });
   });
 
