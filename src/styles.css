@@ -48,7 +48,7 @@ body {
   font-family: 'Segoe Script', 'Brush Script MT', 'Lucida Handwriting', 'Apple Chancery', cursive;
   text-shadow: 0 2px 14px rgba(0, 0, 0, 0.6);
 }
-.overlay .start.rock { font-family: 'Rock 3D', 'Segoe Script', cursive; font-size: 72px; word-spacing: -0.35em; }
+.overlay .start.script { font-family: 'Babylonica', 'Segoe Script', cursive; font-size: 88px; transform: translateY(12vh); }
 
 .charge {
   position: absolute; left: 50%; bottom: 46px; transform: translateX(-50%);

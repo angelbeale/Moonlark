@@ -176,7 +176,7 @@ export default function App() {
       </div>
       {paused && (
         <div className="overlay">
-          <p className={TOUCH.device ? 'start' : 'start rock'}>{TOUCH.device ? 'Tap to play' : 'click to play'}</p>
+          <p className={TOUCH.device ? 'start' : 'start script'}>{TOUCH.device ? 'Tap to play' : 'click to play'}</p>
         </div>
       )}
       {TOUCH.device ? <FlightGuide started={started} paused={paused} /> : <Hints started={started} />}
