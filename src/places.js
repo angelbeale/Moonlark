@@ -4,9 +4,10 @@ import * as THREE from 'three';
 import { PLANET } from './world.js';
 import { T, ISLAND_SCALE } from './island.js';
 
-// The hunter starts here, chosen by the user: on land just outside the garden, about 43 m from the bird's
+// The hunter starts here, chosen by the user (moved 2026-12-17 with the P key; it was
+// (0.82295, 0.48992, 0.28763)): about 36 m from the bird's
 // start, facing it (see Crocodiles.jsx); it sets off after the bird on foot.
-export const HUNTER_START = new THREE.Vector3(0.82295, 0.48992, 0.28763).normalize();
+export const HUNTER_START = new THREE.Vector3(0.84822, 0.48433, 0.21435).normalize();
 // The guards, crocodiles posted by the user on land well away from water: each keeps to its post and
 // hunts the bird whenever the bird is within GUARD_RANGE
 // of the guard itself (a circle that moves with it), for as long as the bird stays that close; when

@@ -11,6 +11,7 @@ import { LEAF_LIFT } from './glow.js';
 import { growTree, varyPreset, TREE_PRESETS, leafTexture } from './ezTree.js';
 import { facetedRock, stoneMaterial } from './stone.js';
 import { leafCloud } from './cards.js';
+import { addLeafSway } from './leafSway.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const Y = V(0, 1, 0);
@@ -416,8 +417,9 @@ const BUILDERS = {
   stonePine: (r) => ezTree('stonePine', r),
 };
 
-function softLeaves(mat) {
+function softLeaves(mat, sway = false) {
   mat.onBeforeCompile = (shader) => {
+    if (sway) addLeafSway(shader); // (leaf cards only: the trees' and bushes' leaves move in the wind)
     shader.uniforms.uLeafLift = LEAF_LIFT;
     shader.vertexShader = 'attribute float foliage;\nvarying float vFoliage;\n' + shader.vertexShader.replace(
       '#include <begin_vertex>',
@@ -428,12 +430,13 @@ function softLeaves(mat) {
       '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance += diffuseColor.rgb * vFoliage * uLeafLift;',
     );
   };
+  if (sway) mat.customProgramCacheKey = () => 'planet-leaves-sway';
   return mat;
 }
-/** Leaf cards: a painted spray of leaves, cut out by an alpha test, lit from both sides. */
+/** Leaf cards: a painted spray of leaves, cut out by an alpha test, lit from both sides, swaying. */
 const leafMaterials = {};
 const leafMaterial = (kind) =>
-  (leafMaterials[kind] ??= softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, map: leafTexture(kind), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.8 })));
+  (leafMaterials[kind] ??= softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, map: leafTexture(kind), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.8 }), true));
 
 const STONE = stoneMaterial(4);
 const MATERIALS = {
@@ -544,6 +547,24 @@ function SpeciesVariant({ geometry, material, items }) {
 /** The moons' boulder (IslandPlants.jsx draws it; the bird stands on it: rocks.js). Built once. */
 let islandRock = null;
 export const ISLAND_ROCK = () => (islandRock ??= rock(rng(5), { angular: false, moss: false, base: col('#8a857c'), detailLevel: 3 }));
+
+/** The moons' rocks by shape (islandPlants.js `shape`): 0 the boulder, 1–3 the first moon's
+ * clearing stones (rounded, fractured, rounded; a little moss on two). Built once each. */
+const islandRocks = [];
+const STONE_LOOKS = [
+  { angular: false, moss: true, base: '#8d877d' },
+  { angular: true, moss: false, base: '#9a9184' },
+  { angular: false, moss: true, base: '#7f7a72' },
+];
+export function islandRockShape(shape = 0) {
+  if (!shape) return ISLAND_ROCK();
+  const s = STONE_LOOKS[(shape - 1) % STONE_LOOKS.length];
+  return (islandRocks[shape] ??= rock(rng(70 + shape), { angular: s.angular, moss: s.moss, base: col(s.base), detailLevel: 2 }));
+}
+
+/** Pebbles (drawn only): small, plain, low-detail stones in four shapes. */
+const pebbleShapes = [];
+export const PEBBLE_SHAPE = (i) => (pebbleShapes[i] ??= rock(rng(90 + i), { angular: i % 2 === 1, moss: false, base: col(['#a39a8c', '#8b857b', '#b2a998', '#7d776d'][i]), detailLevel: 1 }));
 
 /**
  * The parts of one species' variant, as Flora draws them: built once and shared (the bird stands

@@ -6,7 +6,7 @@ import Flora from './Props.jsx';
 import Glow from './Glow.jsx';
 import Grass from './Grass.jsx';
 import Marsh from './Marsh.jsx';
-import GroundFuzz from './GroundFuzz.jsx';
+import GroundFuzz, { IslandFuzz } from './GroundFuzz.jsx';
 import IslandPlants from './IslandPlants.jsx';
 import PlanetGarden from './PlanetGarden.jsx';
 import Beam from './Beam.jsx';
@@ -397,7 +397,12 @@ function IslandGround({ moon }) {
     g.computeBoundingSphere();
     return g;
   }, [moon]);
-  return <mesh geometry={geometry} material={MOON_MATERIAL} />;
+  return (
+    <>
+      <mesh geometry={geometry} material={MOON_MATERIAL} />
+      <IslandFuzz geometry={geometry} />
+    </>
+  );
 }
 
 /** A moon (a floating island) and everything on it, carried along its orbit every frame. */

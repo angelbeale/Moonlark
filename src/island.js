@@ -36,30 +36,34 @@ const smooth = (a, b, x) => {
 };
 
 /* ---------- The islands' specs (study units) ---------- */
-// The first moon: the study's island, unchanged from BLDG's terrain.js. A long hillside, a planting
-// mound, a path running down into one long pond with a boulder in it.
+// The first moon: the study's island, from BLDG's terrain.js. A long hillside, a planting mound and
+// one long pond with a boulder in it. Where the study's path ran down into the pond there is a
+// clearing instead (user, 2026-12-17): the grass thins out into it, and it is green, furred like the
+// planet's ground and strewn with rocks and pebbles.
 const STUDY_SPEC = {
   seed: 7,
   length: 11, width: 6, shear: 0.35,
-  path: true,
+  clearing: true,
   hill: (x) => 5.2 * smooth(-3, 13, x),
   mound: (x, z) => 0.7 * Math.exp(-((x + 0.5) ** 2 + (z - 0.6) ** 2) / 12),
   greenMound: (x, z) => Math.exp(-((x + 0.5) ** 2 / 30 + (z - 0.6) ** 2 / 8)),
   greenEnd: [9, 5.5], // the planting gives out toward the high (dry) end, between these x
   savannaX: 6, // the airy tree stands on the dry slope past this x
-  // The pond, near the middle where the path ends (the path runs down into it): long and narrow,
-  // lying along the path where it runs in (about the same area as a round pond of radius r).
+  // The pond, near the middle where the clearing ends (it runs down into it): long and narrow,
+  // lying along the clearing where it runs in (about the same area as a round pond of radius r).
   ponds: [{ x: 1.8, z: null, r: 1.7, depth: 1.15, long: 1.45, wide: 0.7, angle: null, rock: true }],
 };
-// The second moon: rounder (not much longer than wide), a gentler hillside, no path, and two
-// small ponds, one each side of the planting.
+// The second moon: rounder (not much longer than wide), a gentler hillside, no path, its planting
+// off to one side, and two small ponds.
 const ROUND_SPEC = {
   seed: 23,
   length: 8.5, width: 7.2, shear: 0.15,
-  path: false,
+  clearing: false,
   hill: (x) => 3.6 * smooth(-6, 10, x),
-  mound: (x, z) => 0.8 * Math.exp(-((x + 1) ** 2 + (z - 0.4) ** 2) / 14),
-  greenMound: (x, z) => Math.exp(-((x + 1) ** 2 / 20 + (z - 0.4) ** 2 / 13)),
+  // The planting (and the mound under it) sits off to one side, toward the low end and one edge,
+  // not in the middle (user, 2026-12-17): it was (-1, 0.4).
+  mound: (x, z) => 0.8 * Math.exp(-((x + 4.6) ** 2 + (z - 3) ** 2) / 14),
+  greenMound: (x, z) => Math.exp(-((x + 4.6) ** 2 / 20 + (z - 3) ** 2 / 13)),
   greenEnd: [7.4, 4.6],
   savannaX: 4.4,
   ponds: [
@@ -71,10 +75,12 @@ const ROUND_SPEC = {
 // The third moon: a fifth of the second's size (length and width), a little round hummock with a
 // planted middle, no pond and no path. Its slab is thinner, and it carries a fraction of the
 // planting (plants: their counts scale by its area against the study's island; see islandPlants.js).
+// Where its boulder stood, a small round clearing like the first moon's (user, 2026-12-17); no boulder.
 const TINY_SPEC = {
   seed: 41,
   length: 1.7, width: 1.44, shear: 0.03,
-  path: false,
+  clearing: { x: -0.38, z: -0.18, r0: 0.28, r1: 0.72 },
+  boulder: false,
   hill: (x) => 0.35 * smooth(-1.6, 2.2, x),
   mound: (x, z) => 0.25 * Math.exp(-(x * x + z * z) / 0.8),
   greenMound: (x, z) => Math.exp(-(x * x / 1.1 + z * z / 0.8)),
@@ -103,11 +109,22 @@ function makeTerrain(spec) {
     return [LENGTH * r * Math.cos(t) + SHEAR * z, z];
   };
   const pathZ = (x) => 1.7 * Math.sin(x * 0.28 + 0.6) - 0.4;
-  const path = spec.path ? (x, z) => smooth(0.95, 0.55, Math.abs(z - pathZ(x))) * smooth(3, 0.5, x) : () => 0;
+  // The clearing: a band along the old path's line (pathZ), wider than the path was, its edge
+  // wavering and fading out over about a study unit. clearingD: how far out from its middle a plan
+  // point is (its edge made ragged by noise); clearingFade: it gives out up the slope past the pond.
+  // A round clearing instead (spec.clearing = { x, z, r0, r1 }: the small moon's): bare within r0 of
+  // its centre, fading out by r1, its edge wavering a little. Its clearingD is measured on the same
+  // scale as the path's (0.55 at r0, 1.55 at r1), so the planting thins and shrinks into it alike.
+  const spot = spec.clearing && spec.clearing !== true ? spec.clearing : null;
+  const clearingD = spot
+    ? (x, z) => 0.55 + (Math.hypot(x - spot.x, z - spot.z) + 0.25 * (spot.r1 - spot.r0) * fbm(x * 2.5 + 3, z * 2.5 - 7, 3) - spot.r0) / (spot.r1 - spot.r0)
+    : (x, z) => Math.abs(z - pathZ(x)) + 0.35 * fbm(x * 0.45 + 3, z * 0.45 - 7, 3);
+  const clearingFade = spot ? () => 1 : (x) => smooth(3, 0.6, x);
+  const clearing = spec.clearing ? (x, z) => smooth(1.55, 0.55, clearingD(x, z)) * clearingFade(x) : () => 0;
   const [G1, G0] = spec.greenEnd;
   const green = (x, z) => {
     const g = smooth(0.25, 0.5, spec.greenMound(x, z) + 0.35 * fbm(x * 0.18 + 5, z * 0.18));
-    return g * smooth(G1, G0, x) * (1 - path(x, z));
+    return g * smooth(G1, G0, x) * (1 - clearing(x, z));
   };
   // The ground as the study made it (the ponds are cut into it below).
   const ground = (x, z) => {
@@ -115,7 +132,7 @@ function makeTerrain(spec) {
       + spec.mound(x, z)
       + 0.55 * fbm(x * 0.11, z * 0.11)
       + 0.06 * fbm(x * 0.9, z * 0.9, 2);
-    return h - 0.1 * path(x, z);
+    return h;
   };
   // The ponds: deep and steep-sided, with a ragged shore. Each one's water is a plane tilted part
   // of the way with the ground round it (POND_TILT of the hillside's slope), set in a bank that
@@ -125,7 +142,7 @@ function makeTerrain(spec) {
   const POND_TILT = 0.5, RIM_FLAT = 1.3, RIM_OUT = 1.95;
   const ponds = spec.ponds.map((ps, i) => {
     const X = ps.x, Z = ps.z ?? pathZ(X), R = ps.r;
-    // (On the study's island the pond lies along the path's heading there: pathZ's slope.)
+    // (On the study's island the pond lies along the clearing's heading there: pathZ's slope.)
     const angle = ps.angle ?? Math.atan(1.7 * 0.28 * Math.cos(X * 0.28 + 0.6));
     const PA_C = Math.cos(angle), PA_S = Math.sin(angle);
     const o = 20 * i; // (each pond its own ragged shore)
@@ -204,7 +221,7 @@ function makeTerrain(spec) {
     return [Math.atan2(zz, xx), Math.hypot(xx, zz)];
   };
   return {
-    n2, n3, fbm, smooth, radius, plan, unplan, path, pathZ, hasPath: spec.path, green, ground, height,
+    n2, n3, fbm, smooth, radius, plan, unplan, clearing, clearingD, clearingFade, clearingSpot: spot, pathZ, hasClearing: !!spec.clearing, boulder: spec.boulder ?? true, green, ground, height,
     ponds, pond: ponds[0] ?? null, pondD, pondNear, normal, thickness, bottom, top, randomTop, savannaX: spec.savannaX,
     plants: spec.plants ?? { share: 1, grove: 4, twigs: 6 }, thick: THICK,
   };
@@ -225,7 +242,7 @@ const ISLAND_REACH_EST = 80;
 // Ground colours, painted like the study's island.
 const C = (hex) => new THREE.Color(hex);
 const STRAW = C('#c9a663'), STRAW_LIGHT = C('#e0c98f'), DIRT = C('#d8c6a0');
-const MEADOW = C('#76803f'), PATH = C('#e6d9bb'), RIM = C('#8a6a45');
+const MEADOW = C('#76803f'), CLEARING = C('#6a8a3a'), RIM = C('#8a6a45');
 const WET = C('#4a4a2c'), MUD = C('#2e2a22');
 const TOPSOIL = C('#4e3a2a'), SOIL = C('#866547'), CLAY = C('#a88560'), DEEP = C('#5a4431');
 
@@ -353,6 +370,7 @@ function makeIsland(spec) {
   function islandGeometry() {
     const pos = new Float32Array(NT * NP * 3);
     const col = new Float32Array(NT * NP * 3);
+    const fuzz = new Float32Array(NT * NP); // how much fur each point grows (0–1): the clearing's
     const c = new THREE.Color();
     for (let i = 0; i < NT; i++) {
       const t = (i / NT) * Math.PI * 2;
@@ -369,8 +387,11 @@ function makeIsland(spec) {
           c.copy(STRAW).lerp(STRAW_LIGHT, 0.5 + 0.5 * n);
           c.lerp(DIRT, smooth(0.25, 0.55, T.fbm(x * 0.2 + 9, z * 0.2, 3)) * 0.7);
           c.lerp(MEADOW, T.green(x, z) * 0.85);
-          c.lerp(PATH, T.path(x, z));
+          const cl = T.clearing(x, z);
+          c.lerp(CLEARING, cl * 0.9);
           c.lerp(RIM, smooth(0.965, 1, v) * 0.6);
+          // The clearing's short fur (GroundFuzz.jsx): not on the wet shore, nor out at the rim.
+          fuzz[j] = cl * smooth(1.25, 1.5, pd) * (1 - smooth(0.95, 0.99, v));
           // A pond: a dark, wet shore, then mud down its sides.
           if (pd < 1.25) c.lerp(WET, smooth(1.25, 1.0, pd) * 0.7).lerp(MUD, smooth(1.0, 0.85, pd));
         } else if (SEC_KIND[k] === 1) {
@@ -398,6 +419,7 @@ function makeIsland(spec) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    g.setAttribute('fuzz', new THREE.BufferAttribute(fuzz, 1));
     g.setIndex(index);
     g.computeVertexNormals();
     return g;

@@ -10,7 +10,7 @@ import { updateWake } from './wake.js';
 import Craters, { addCrater, clearCraters } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import {
-  VIEW, islandToWorld, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON2, MOON3, nearestMoon, placeMoons, WORLD_TIME, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, EARTH_GRAVITY, JET_THRUST, gravityAt, groundRadius, startDirection,
+  VIEW, islandToWorld, worldToIsland, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON2, MOON3, nearestMoon, placeMoons, WORLD_TIME, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, EARTH_GRAVITY, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, ATMOSPHERE_HEIGHT,
 } from './world.js';
@@ -20,8 +20,7 @@ import { PRESETS } from './islandTree.js';
 import { isRock, rocksNear, rockHit } from './rocks.js';
 
 // A moon's tree trunks, as upright cylinders in island metres { base, radius, height }. (Its
-// boulders are stood on and bumped into by their real shape: rocks.js. Its steps are flat: you
-// walk over them.)
+// boulders and stones are stood on and bumped into by their real shape: rocks.js.)
 const moonColliders = new Map();
 function getMoonColliders(moon = MOON) {
   if (moonColliders.has(moon)) return moonColliders.get(moon);
@@ -227,19 +226,25 @@ function spawnState() {
 }
 
 /** For reviewing a moon (keys 1, 2 and 3): a fresh start just short of its
- * (first) pond and facing it: on the first moon, on the path where it runs in; on the second,
- * on the side toward the island's middle. */
+ * pond and facing it: on the first moon, in the clearing where it runs in; on the second, round
+ * whichever pond has the most open ground by it (fewest shrubs, so the camera isn't in them). */
 function moonSpawnState(moon = MOON) {
   const s = spawnState();
-  const I = moon.island, T = I.T, P = T.pond ?? { x: 1, z: 0, waterY: I.topPoint(1, 0).y, shore: () => 0 };
-  // Round the pond, a little out from its bank: where the path is (or nearest the middle). With no
-  // pond (the small moon), in the middle, facing along it.
+  const I = moon.island, T = I.T;
+  // Round a pond, a little out from its bank: in the clearing, or where the fewest shrubs stand
+  // within FOLIAGE_R (study units). With no pond (the small moon), in the middle, facing along it.
+  const FOLIAGE_R = 2;
+  const { foliage } = islandPlants(I);
+  let P = T.pond ?? { x: 1, z: 0, waterY: I.topPoint(1, 0).y, shore: () => 0 };
   let best = -Infinity, bx = T.pond ? P.x : -0.6, bz = T.pond ? P.z : 0;
-  for (let i = 0; T.pond && i < 72; i++) {
-    const a = (i / 72) * Math.PI * 2, c = Math.cos(a), sn = Math.sin(a);
-    const d = 1.6 * P.shore(c, sn), x = P.x + c * d, z = P.z + sn * d;
-    const on = T.hasPath ? T.path(x, z) : -Math.hypot(x, z);
-    if (on > best) { best = on; bx = x; bz = z; }
+  for (const pond of T.hasClearing && T.pond ? [T.pond] : T.ponds) {
+    for (let i = 0; i < 72; i++) {
+      const a = (i / 72) * Math.PI * 2, c = Math.cos(a), sn = Math.sin(a);
+      const d = 1.6 * pond.shore(c, sn), x = pond.x + c * d, z = pond.z + sn * d;
+      const on = T.hasClearing ? T.clearing(x, z)
+        : -foliage.reduce((n, f) => n + (Math.hypot(f.p.x - x, f.p.z - z) < FOLIAGE_R), 0) - 0.1 * Math.hypot(x, z);
+      if (on > best) { best = on; bx = x; bz = z; P = pond; }
+    }
   }
   const p = islandToWorld(I.topPoint(bx, bz), new THREE.Vector3(), true, moon);
   const gf = groundFrame(moon, p, newGroundFrame());
@@ -251,6 +256,38 @@ function moonSpawnState(moon = MOON) {
   s.ground = moon;
   s.onIsland = true;
   return s;
+}
+
+/*
+ * P (temporary, for placing things): note where the bird is. On the planet, its direction from the
+ * planet's centre (as places.js gives spots); on a moon, which moon and the plan point there in the
+ * island's study units (as island.js and islandPlants.js lay things out). The last few picks stay
+ * listed on screen, numbered, and all of them are copied to the clipboard (and logged).
+ */
+const PICKS = [];
+let pickBox = null;
+function pickSpot(s) {
+  const p = s.pos;
+  let moon = null;
+  for (const m of [MOON, MOON2, MOON3]) if (p.distanceTo(m.center) < m.reach + 30) moon = m;
+  let line;
+  if (moon) {
+    const q = worldToIsland(p, new THREE.Vector3(), moon);
+    line = `${moon.name}: x ${(q.x / ISLAND_SCALE).toFixed(2)}, z ${(q.z / ISLAND_SCALE).toFixed(2)}`;
+  } else {
+    const d = p.clone().normalize();
+    line = `planet: new THREE.Vector3(${d.x.toFixed(5)}, ${d.y.toFixed(5)}, ${d.z.toFixed(5)})`;
+  }
+  PICKS.push(`P${PICKS.length + 1}  ${line}`);
+  const text = PICKS.slice(-8).join('\n');
+  console.log('[P]', PICKS[PICKS.length - 1]);
+  navigator.clipboard?.writeText(PICKS.join('\n')).catch(() => {});
+  if (!pickBox) {
+    pickBox = document.createElement('pre');
+    Object.assign(pickBox.style, { position: 'fixed', top: '10px', right: '10px', margin: 0, padding: '8px 10px', background: 'rgba(0,0,0,0.55)', color: '#e8f0e0', font: '12px monospace', borderRadius: '6px', pointerEvents: 'none', zIndex: 10, whiteSpace: 'pre' });
+    document.body.appendChild(pickBox);
+  }
+  pickBox.textContent = text + '\n(copied: tell Claude the P numbers)';
 }
 
 /** Altitude above the nearest body's surface, and which body that is. */
@@ -386,6 +423,14 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         clearCraters();
         return;
       }
+      // H (home): start again at the bird's start on the planet, as a respawn does.
+      if (e.code === 'KeyH' && !paused.current && !e.repeat) {
+        st.current = spawnState();
+        clearDebris();
+        clearCraters();
+        return;
+      }
+      if (e.code === 'KeyP' && !e.repeat) { pickSpot(st.current); return; } // (temporary: see pickSpot)
       keys.current[e.code] = true;
       if (e.code === 'Space') e.preventDefault();
     };

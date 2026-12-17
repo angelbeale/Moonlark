@@ -6,7 +6,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { FLORA } from './flora.js';
 import { T, ISLAND_SCALE, POND_WATER_Y } from './island.js';
-import { SUN_DIR, PLANET, MOON, SEA, ISLAND_X, ISLAND_Y, ISLAND_Z, groundFrame, newGroundFrame, rng, randomUnit, shoreType } from './world.js';
+import { SUN_DIR, PLANET, MOON, MOON2, SEA, ISLAND_X, ISLAND_Y, ISLAND_Z, groundFrame, newGroundFrame, rng, randomUnit, shoreType } from './world.js';
 import { zones, forestNoise } from './canopy.js';
 
 const TREES = new Set(['tall', 'broadleaf', 'spreader', 'birch', 'pine', 'giant']);
@@ -96,8 +96,9 @@ function shoreView(kind) {
 
 // ?bench=islandtop: the island moon's planted top (it faces the planet) from above it;
 // islandwalk: standing on it; pond: on the bank looking over the pond. (Add &t=68 for a time
-// it's in full sun.)
-const ISLAND_VIEW = BENCH === 'islandtop' || BENCH === 'islandwalk' || BENCH === 'pond';
+// it's in full sun.) clearing: standing in the first moon's clearing, looking along it to the pond;
+// moon2top: the second moon's planted top from above.
+const ISLAND_VIEW = ['islandtop', 'islandwalk', 'pond', 'clearing', 'moon2top'].includes(BENCH);
 function islandView() {
   const top = ISLAND_Y.clone().applyQuaternion(MOON.quat);
   const along = ISLAND_X.clone().applyQuaternion(MOON.quat);
@@ -106,6 +107,18 @@ function islandView() {
     const centre = MOON.center.clone().addScaledVector(along, T.pond.x * ISLAND_SCALE).addScaledVector(side, T.pond.z * ISLAND_SCALE).addScaledVector(top, POND_WATER_Y);
     const pos = centre.clone().addScaledVector(along, -4).addScaledVector(side, -10).addScaledVector(top, 55);
     return { pos, look: centre.clone().addScaledVector(top, -1.5), up: top };
+  }
+  if (BENCH === 'clearing') {
+    const side = ISLAND_Z.clone().applyQuaternion(MOON.quat);
+    const at = (x, h) => MOON.center.clone().addScaledVector(along, x * ISLAND_SCALE).addScaledVector(side, T.pathZ(x) * ISLAND_SCALE).addScaledVector(top, h);
+    const gf = groundFrame(MOON, at(-5.5, 40), newGroundFrame());
+    const pos = gf.origin.clone().addScaledVector(gf.dir, gf.ground + 2.2);
+    const gl = groundFrame(MOON, at(0.5, 40), newGroundFrame());
+    return { pos, look: gl.origin.clone().addScaledVector(gl.dir, gl.ground - 1), up: top };
+  }
+  if (BENCH === 'moon2top') {
+    const top2 = MOON2.Y.clone().applyQuaternion(MOON2.quat);
+    return { pos: MOON2.center.clone().addScaledVector(top2, 70).addScaledVector(along, -30), look: MOON2.center.clone(), up: top2 };
   }
   if (BENCH === 'islandtop') {
     const pos = MOON.center.clone().addScaledVector(top, 75).addScaledVector(along, -95);

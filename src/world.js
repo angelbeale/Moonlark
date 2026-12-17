@@ -24,7 +24,10 @@ export const MOON_DIR = new THREE.Vector3(0.35, 0.8, 0.45).normalize();
 // The sun circles the planet once every SUN_PERIOD seconds, on an orbit tilted like Earth's axis.
 export const SUN_PERIOD = 120; // seconds per revolution (one full day/night cycle)
 export const SUN_TILT = 0.4; // radians (~23°)
-const SUN_START = Math.atan2(120, 90); // starting longitude: the spawn area begins in daylight
+// Starting longitude: the game begins at night in the spawn area (user, 2026-12-17), a little after
+// sunset there (the sun about 17 degrees down), so the night lasts about 45 s before dawn. (It was
+// Math.atan2(120, 90): a sunny morning.)
+const SUN_START = 3.9;
 export const SUN_DIR = new THREE.Vector3(); // direction toward the sun, updated every frame
 
 /** Sun direction at time t (seconds since the game started). Writes into SUN_DIR by default. */

@@ -6,14 +6,14 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { rock, ISLAND_ROCK } from './Props.jsx';
+import { rock, islandRockShape, PEBBLE_SHAPE } from './Props.jsx';
 import { rng, ISLAND_SCALE } from './island.js';
 import { islandPlants, buildTrees, buildCardCloud, PLANT_SIZE, SHRUB } from './islandPlants.js';
 import { leafTexture } from './islandTree.js';
 import { MOON } from './world.js';
+import { wind, addLeafSway } from './leafSway.js';
 import { WAKE_GLSL, wakeFor } from './wake.js';
 
-const wind = { value: 0 };
 
 // Study units (island frame) to a moon's frame.
 const studyToMoon = (moon) => new THREE.Matrix4()
@@ -58,29 +58,103 @@ function tuftGeometry() {
   return g;
 }
 
-function Grass({ tufts }) {
-  const ref = useRef();
+// The grass thins with distance from the camera: every tuft within GRASS_FULL metres, falling to
+// GRASS_MIN of them by GRASS_THIN (a tuft out there is a few pixels; the straw-coloured ground
+// carries the look). On top of that, none at all until you come near the moon: from the planet
+// (where a moon's ~27,000 tufts, about 2 million triangles, would be smaller than pixels) nothing,
+// filling in from GRASS_FAR to GRASS_NEAR metres out past the island's reach.
+// No tuft pops: each has a rank (0–1, at random) and, in the shader, grows from nothing to full
+// size as the density where it stands rises past its rank (over GRASS_FADE of rank), so the grass
+// thins and fills by tufts shrinking and growing. Underneath, it is drawn in patches about PATCH
+// metres square, each drawing only its tufts ranked below the density at its nearest point (the
+// rest would be shrunk to nothing anyway); patches off screen are skipped.
+const GRASS_FAR = 60, GRASS_NEAR = 15; // m beyond the island's reach
+const PATCH = 18; // m across
+const GRASS_FULL = 16, GRASS_THIN = 65, GRASS_MIN = 0.1; // m from the camera; share drawn far off
+const GRASS_FADE = 0.12;
+const grassDensity = (d) => GRASS_MIN + (1 - GRASS_MIN) * (1 - THREE.MathUtils.smoothstep(d, GRASS_FULL, GRASS_THIN));
+
+function Grass({ tufts, moon }) {
   const geometry = useMemo(tuftGeometry, []);
+  const uNear = useMemo(() => ({ value: 0 }), []);
   const material = useMemo(() => {
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, side: THREE.DoubleSide });
-    // Sway: blade tips move with a slow, travelling gust; bases stay put.
+    // Sway: blade tips move with a slow, travelling gust; bases stay put. Then the distance fade.
     m.onBeforeCompile = (shader) => {
       shader.uniforms.uWind = wind;
+      shader.uniforms.uNear = uNear;
       shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nuniform float uWind;')
+        .replace('#include <common>', '#include <common>\nuniform float uWind;\nuniform float uNear;\nattribute float aRank;')
         .replace('#include <begin_vertex>', `#include <begin_vertex>
           vec3 ip = vec3(instanceMatrix[3]);
           float gust = sin(uWind * 1.3 + ip.x * 0.35 + ip.z * 0.2) * 0.6 + sin(uWind * 2.9 + ip.x * 1.7) * 0.25;
           transformed.x += gust * position.y * position.y * 0.18;
-          transformed.z += gust * position.y * position.y * 0.07;`);
+          transformed.z += gust * position.y * position.y * 0.07;
+          {
+            float d = distance( ( modelMatrix * instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xyz, cameraPosition );
+            float dens = uNear * ( ${GRASS_MIN.toFixed(3)} + ${(1 - GRASS_MIN).toFixed(3)} * ( 1.0 - smoothstep( ${GRASS_FULL.toFixed(1)}, ${GRASS_THIN.toFixed(1)}, d ) ) );
+            transformed *= smoothstep( aRank, aRank + ${GRASS_FADE.toFixed(3)}, dens * ${(1 + GRASS_FADE).toFixed(3)} );
+          }`);
     };
+    m.customProgramCacheKey = () => 'moon-grass';
     return m;
-  }, []);
+  }, [uNear]);
 
+  // The patches (study units, like the tufts): each its tufts in a shuffled order, ranked in that
+  // order (so drawing the first n of them is drawing those ranked lowest); its centre and radius.
+  const patches = useMemo(() => {
+    const cell = PATCH / ISLAND_SCALE, cells = new Map();
+    for (const t of tufts) {
+      const key = `${Math.floor(t.p.x / cell)},${Math.floor(t.p.z / cell)}`;
+      if (!cells.has(key)) cells.set(key, []);
+      cells.get(key).push(t);
+    }
+    const rand = rng(17);
+    return [...cells.values()].map((list) => {
+      for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; }
+      const centre = new THREE.Vector3();
+      for (const t of list) centre.add(t.p);
+      centre.divideScalar(list.length);
+      let r = 0;
+      for (const t of list) r = Math.max(r, t.p.distanceTo(centre) + t.scale);
+      const g = geometry.clone();
+      g.setAttribute('aRank', new THREE.InstancedBufferAttribute(Float32Array.from(list, (_, i) => i / list.length), 1));
+      return { list, centre, radius: r * ISLAND_SCALE, geometry: g };
+    });
+  }, [tufts, geometry]);
+
+  const refs = useRef([]);
+  const c = useMemo(() => new THREE.Vector3(), []);
+  useFrame(({ camera }) => {
+    const out = camera.position.distanceTo(moon.center) - moon.reach;
+    const near = THREE.MathUtils.clamp((GRASS_FAR - out) / (GRASS_FAR - GRASS_NEAR), 0, 1);
+    uNear.value = near * near;
+    for (let i = 0; i < patches.length; i++) {
+      const mesh = refs.current[i];
+      if (!mesh) continue;
+      const P = patches[i];
+      let k = 0;
+      if (uNear.value > 0) {
+        const d = Math.max(0, camera.position.distanceTo(c.copy(P.centre).applyMatrix4(mesh.matrixWorld)) - P.radius);
+        k = Math.min(1, uNear.value * grassDensity(d) * (1 + GRASS_FADE)); // (the most any of its tufts can be showing)
+      }
+      mesh.count = Math.min(P.list.length, Math.ceil(P.list.length * k));
+      mesh.visible = mesh.count > 0;
+    }
+  });
+
+  const setRefs = useMemo(() => patches.map((_, i) => (m) => (refs.current[i] = m)), [patches]);
+  return patches.map((P, i) => (
+    <GrassPatch key={i} list={P.list} geometry={P.geometry} material={material} meshRef={setRefs[i]} />
+  ));
+}
+
+function GrassPatch({ list, geometry, material, meshRef }) {
+  const ref = useRef();
   useLayoutEffect(() => {
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3();
     const spin = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
-    tufts.forEach((t, i) => {
+    list.forEach((t, i) => {
       // Stand on the slope, half following it (grass grows mostly upright).
       q.setFromUnitVectors(up, up.clone().lerp(t.lean, 0.5).normalize());
       q.multiply(spin.setFromAxisAngle(up, t.rot));
@@ -90,10 +164,10 @@ function Grass({ tufts }) {
     });
     ref.current.instanceMatrix.needsUpdate = true;
     ref.current.instanceColor.needsUpdate = true;
-    ref.current.computeBoundingSphere();
-  }, [tufts]);
-
-  return <instancedMesh ref={ref} args={[geometry, material, tufts.length]} raycast={() => null} />;
+    ref.current.computeBoundingSphere(); // (for skipping it when it's off screen)
+    meshRef(ref.current);
+  }, [list, meshRef]);
+  return <instancedMesh ref={ref} args={[geometry, material, list.length]} raycast={() => null} />;
 }
 
 // Leaf cards: a painted spray cut out by an alpha test, lit from both sides, swaying a little.
@@ -102,13 +176,7 @@ export function leafMaterial(kind) {
   if (leafMaterials[kind]) return leafMaterials[kind];
   const m = new THREE.MeshStandardMaterial({ map: leafTexture(kind), vertexColors: true, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.85 });
   m.onBeforeCompile = (shader) => {
-    shader.uniforms.uWind = wind;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform float uWind;')
-      .replace('#include <begin_vertex>', `#include <begin_vertex>
-        float sway = sin(uWind * 1.7 + position.x * 0.9 + position.z * 0.7) + 0.5 * sin(uWind * 3.1 + position.y * 2.3);
-        transformed.x += sway * 0.025;
-        transformed.z += sway * 0.015;`);
+    addLeafSway(shader);
     // Light passing through leaves: a soft lift so shaded crowns stay green, not black.
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <emissivemap_fragment>',
@@ -151,20 +219,32 @@ function Flowers({ flowers }) {
 
 // Boulders: the planet's own boulder (Props.jsx), grey stone with dark crevices and moss on top.
 const ROCK_MATERIAL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
+// The first moon's clearing has stones too, of a few shapes (islandRockShape).
 function Rocks({ rocks }) {
-  const geometry = ISLAND_ROCK(); // (shared with rocks.js, which lets the bird stand on it)
+  // (Geometries shared with rocks.js, which lets the bird stand on them.)
   return rocks.map((r, i) => (
-    <mesh key={i} geometry={geometry} material={ROCK_MATERIAL} position={r.p} scale={r.scale} rotation={[0, r.rot ?? 1.3, 0.1]} />
+    <mesh key={i} geometry={islandRockShape(r.shape)} material={ROCK_MATERIAL} position={r.p} scale={r.scale} rotation={[0, r.rot ?? 1.3, 0.1]} />
   ));
 }
 
-// The path's steps: flat stones of the planet's kind (Props.jsx's "desertShard", the paler grey that
-// reads against the pale path; no moss, which would cover a flat top).
-function Steps({ steps }) {
-  const shapes = useMemo(() => [0, 1, 2, 3].map((i) => rock(rng(40 + i), { angular: true, moss: false, base: new THREE.Color('#a29482'), detailLevel: 2 })), []);
-  return steps.map((s, i) => (
-    <mesh key={i} geometry={shapes[s.shape]} material={ROCK_MATERIAL} position={s.p} scale={s.scale} rotation={[0, s.yaw, 0]} />
-  ));
+// The clearing's pebbles: one instanced mesh per shape, each pebble a little flattened.
+function Pebbles({ pebbles }) {
+  const groups = useMemo(() => [0, 1, 2, 3].map((s) => pebbles.filter((p) => p.shape === s)).filter((g) => g.length), [pebbles]);
+  return groups.map((list) => <PebbleSet key={list[0].shape} list={list} />);
+}
+function PebbleSet({ list }) {
+  const ref = useRef();
+  useLayoutEffect(() => {
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), s = new THREE.Vector3();
+    list.forEach((p, i) => {
+      q.setFromEuler(e.set(0, p.yaw, 0));
+      m.compose(p.p, q, s.set(p.scale, p.scale * 0.6, p.scale * 0.85));
+      ref.current.setMatrixAt(i, m);
+    });
+    ref.current.instanceMatrix.needsUpdate = true;
+    ref.current.computeBoundingSphere();
+  }, [list]);
+  return <instancedMesh ref={ref} args={[PEBBLE_SHAPE(list[0].shape), ROCK_MATERIAL, list.length]} raycast={() => null} />;
 }
 
 // The pond's water: a sheet at the water line (tilted with the slope it lies in), drawn like the
@@ -436,12 +516,12 @@ export default function IslandPlants({ moon = MOON }) {
   useTick();
   return (
     <group matrix={matrix} matrixAutoUpdate={false}>
-      <Grass tufts={plants.tufts} />
+      <Grass tufts={plants.tufts} moon={moon} />
       <Trees trees={plants.trees} />
       <Foliage foliage={plants.foliage} />
       <Flowers flowers={plants.flowers} />
       <Rocks rocks={plants.rocks} />
-      <Steps steps={plants.steps} />
+      <Pebbles pebbles={plants.pebbles} />
       {T.ponds.map((P) => (
         <group key={P.index}>
           <Pond moon={moon} P={P} />

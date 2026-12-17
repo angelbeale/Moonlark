@@ -6,7 +6,7 @@
 //
 // The changes: the plants are smaller (PLANT_SIZE) and more of them, nothing grows in the pond
 // (see island.js), and the shrubs keep back from its shore. The second moon is planted by the
-// same rules (without the path and its steps).
+// same rules (without the first moon's clearing and its stones).
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { growTree, varyPreset, PRESETS } from './islandTree.js';
@@ -40,8 +40,8 @@ export const SHRUB = 1.25 * 1.3;
  *   foliage: leafy volumes           { p, r, color }  (filled with leaf cards)
  *   flowers: blossom clusters        { p, size, color }
  *   tufts:   grass tufts             { p, scale, rot, lean, color }
- *   rocks:   boulders                { p, scale }
- *   steps:   flat stones on the path  { p, scale (Vector3), yaw, shape }
+ *   rocks:   boulders and stones     { p, scale, rot, shape }  (shape: islandRock's; the bird stands on them)
+ *   pebbles: small stones            { p, scale, yaw, shape }  (drawn only)
  */
 const PLANTS = new Map();
 /** The plants of an island (the first moon's unless another is given). */
@@ -57,7 +57,7 @@ function growVegetation(T, seed) {
   // moon gets a fraction); its grove and twig bushes are counted out separately.
   const { share, grove: GROVE, twigs: TWIGS } = T.plants;
   const rand = rng(seed * 31 + 5);
-  const trees = [], foliage = [], flowers = [], tufts = [], rocks = [], steps = [];
+  const trees = [], foliage = [], flowers = [], tufts = [], rocks = [], pebbles = [];
   // Grass may stand in the pond's shallows, as long as at least half of it sticks out of the water.
   const inShallows = (p, height) => dry(p.x, p.z, 0.03) || T.pondNear(p.x, p.z).waterAt(p.x, p.z) - p.y < height * 0.5;
   const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -65,12 +65,17 @@ function growVegetation(T, seed) {
   const plant = (kind, x, z, scale) =>
     trees.push({ kind, p: ground(x, z), scale: scale * K, rot: rand() * Math.PI * 2, seed: Math.floor(rand() * 1e9) });
 
-  // The path keeps a clear walkway down its middle: shrubs may lean in over its edges, but nothing
-  // reaches within WALK of its centre line (all the way to where it runs into the pond).
-  const WALK = 0.5;
+  // The clearing stays open: shrubs may lean in over its faded edge, but nothing reaches within
+  // WALK of its middle (all the way to where it runs into the pond).
+  const WALK = 0.9;
   // (A leafy volume's cards stick out past its radius r by up to about half a card: LEAF_REACH.)
   const LEAF_REACH = 0.25 * SHRUB;
-  const onWalk = (x, z, r) => T.hasPath && T.smooth(3.4, 0.5, x) > 0.1 && Math.abs(z - T.pathZ(x)) - (r > 0 ? r + LEAF_REACH : 0) < WALK;
+  const onWalk = (x, z, r) => T.hasClearing && T.clearingFade(x) > 0.1 && T.clearingD(x, z) - (r > 0 ? r + LEAF_REACH : 0) < WALK;
+  // Toward the clearing everything grows smaller, starting a little before its edge, so the
+  // planting dwindles into it instead of stopping at a line: 0 well away from it, 1 at its middle.
+  const nearClearing = (x, z) => (T.hasClearing ? T.smooth(2.6, 0.6, T.clearingD(x, z)) * T.clearingFade(x) : 0);
+  const tuftShrink = (x, z) => 1 - 0.8 * nearClearing(x, z); // grass: down to a fifth of its size
+  const leafShrink = (x, z) => 1 - 0.45 * nearClearing(x, z); // shrubs: a little over half
 
   // A shrub: a mound of leafy volumes; some carry yellow flowers.
   function shrub(x, z, s, palette) {
@@ -78,7 +83,7 @@ function growVegetation(T, seed) {
     for (let i = 0; i < n; i++) {
       const a = rand() * Math.PI * 2, d = Math.sqrt(rand()) * s;
       const px = x + Math.cos(a) * d, pz = z + Math.sin(a) * d;
-      const r = s * (0.3 + rand() * 0.3);
+      const r = s * (0.3 + rand() * 0.3) * leafShrink(px, pz);
       if (!dry(px, pz, r) || onWalk(px, pz, r)) continue; // not out over the water, nor across the path
       foliage.push({ p: v3(px, T.height(px, pz) + r * 0.55, pz), r, color: pick(rand, palette) });
     }
@@ -96,20 +101,20 @@ function growVegetation(T, seed) {
   const spots = [];
   for (let tries = 0; spots.length < GROVE && tries < 2000; tries++) {
     const p = T.randomTop(rand, 0.25);
-    if (T.green(p.x, p.z) > 0.8 && dry(p.x, p.z, 2.6 * K * TREE) && T.path(p.x, p.z) < 0.3 && spots.every((q) => q.distanceTo(p) > 1.4 * K * TREE && q.distanceTo(p) < 4.5 * K * TREE)) spots.push(p);
+    if (T.green(p.x, p.z) > 0.8 && dry(p.x, p.z, 2.6 * K * TREE) && T.clearing(p.x, p.z) < 0.3 && spots.every((q) => q.distanceTo(p) > 1.4 * K * TREE && q.distanceTo(p) < 4.5 * K * TREE)) spots.push(p);
   }
   spots.forEach((p, i) => plant('grove', p.x, p.z, (0.85 + rand() * 0.3 + (i === 0 ? 0.2 : 0)) * TREE * (T.plants.tree ?? 1)));
 
   // One airy tree on the dry slope.
   for (let tries = 0; tries < 400; tries++) {
     const p = T.randomTop(rand, 0.2);
-    if (p.x > T.savannaX && T.green(p.x, p.z) < 0.05 && T.path(p.x, p.z) < 0.05) { plant('savanna', p.x, p.z, TREE); break; }
+    if (p.x > T.savannaX && T.green(p.x, p.z) < 0.05 && T.clearing(p.x, p.z) < 0.05) { plant('savanna', p.x, p.z, TREE); break; }
   }
 
   // Twiggy bushes on the dry grass.
   for (let n = 0, tries = 0; n < TWIGS && tries < 600; tries++) {
     const p = T.randomTop(rand, 0.08);
-    if (T.green(p.x, p.z) < 0.1 && T.path(p.x, p.z) < 0.05 && dry(p.x, p.z, 0.5)) { plant('twig', p.x, p.z, 0.9 + rand() * 0.5); n++; }
+    if (T.green(p.x, p.z) < 0.1 && T.clearing(p.x, p.z) < 0.05 && dry(p.x, p.z, 0.5)) { plant('twig', p.x, p.z, 0.9 + rand() * 0.5); n++; }
   }
 
   // Shrubs fill the planting zone; a few strays out on the grass. A grassy margin round the pond.
@@ -117,17 +122,17 @@ function growVegetation(T, seed) {
   for (let n = 0, tries = 0; n < SHRUBS && tries < 8000 * MORE; tries++) {
     const p = T.randomTop(rand, 0.03);
     const g = T.green(p.x, p.z);
-    if (rand() < g * g || (rand() < 0.015 && T.path(p.x, p.z) < 0.05)) {
+    if (rand() < g * g || (rand() < 0.015 && T.clearing(p.x, p.z) < 0.05)) {
       if (!dry(p.x, p.z, 0.9)) continue;
       shrub(p.x, p.z, (0.35 + rand() * 0.45) * K * SHRUB, rand() < 0.2 ? SILVER : SHRUB_GREENS);
       n++;
     }
   }
 
-  // A boulder in among the shrubs.
-  for (let tries = 0; tries < 300; tries++) {
+  // A boulder in among the shrubs (not on the small moon: a clearing stands in its place).
+  for (let tries = 0; T.boulder && tries < 300; tries++) {
     const p = T.randomTop(rand, 0.3);
-    if (T.green(p.x, p.z) > 0.6 && T.path(p.x, p.z) < 0.02 && dry(p.x, p.z, 0.6) && spots.every((q) => q.distanceTo(p) > 1.5 * K)) {
+    if (T.green(p.x, p.z) > 0.6 && T.clearing(p.x, p.z) < 0.02 && dry(p.x, p.z, 0.6) && spots.every((q) => q.distanceTo(p) > 1.5 * K)) {
       rocks.push({ p: v3(p.x, p.y + 0.25 * K, p.z), scale: 0.75 * K });
       break;
     }
@@ -135,40 +140,45 @@ function growVegetation(T, seed) {
   // And one standing in the pond, off its middle, on the shoal there (T.pond.rock: the study's pond only).
   for (const P of T.ponds) if (P.rock) rocks.push({ p: v3(P.rock.x, P.waterAt(P.rock.x, P.rock.z) + 0.02, P.rock.z), scale: 0.34, rot: 2.6 });
 
-  // Rustic steps: flat stones laid level down the steepest stretch of the path to the pond, one
-  // rise apart, two or three side by side across the path.
-  if (T.hasPath) {
-    const along = (x) => [x, T.pathZ(x)];
-    const hAt = (x) => T.height(...along(x));
-    let end = -9; // where the path meets the pond's level bank
-    for (let x = -9; x < T.pond.x; x += 0.05) if (T.pondD(...along(x)) > 1.35) end = x;
-    const SPAN = 1.6;
-    let best = -Infinity, from = end - SPAN;
-    for (let x = -8; x + SPAN <= end; x += 0.05) {
-      const rise = Math.abs(hAt(x + SPAN) - hAt(x));
-      if (rise > best) { best = rise; from = x; }
-    }
-    const RISE = 0.075;
-    const n = Math.max(4, Math.min(10, Math.round(best / RISE)));
-    const h0 = hAt(from), h1 = hAt(from + SPAN);
-    let x = from;
-    for (let i = 0; i <= n; i++) {
-      const goal = h0 + ((h1 - h0) * i) / n;
-      while (x < from + SPAN && Math.abs(hAt(x) - h0) < Math.abs(goal - h0)) x += 0.01; // equal rises, not equal runs
-      const [cx, cz] = along(x);
-      const yaw = Math.atan2(T.pathZ(x + 0.05) - T.pathZ(x - 0.05), 0.1);
-      const across = [-Math.sin(yaw), Math.cos(yaw)]; // plan direction across the path (x, z)
-      const count = 2 + (rand() < 0.35 ? 1 : 0);
-      for (let k = 0; k < count; k++) {
-        const off = (k - (count - 1) / 2) * 0.34 + (rand() - 0.5) * 0.05;
-        const sx = cx + across[0] * off + (rand() - 0.5) * 0.03, sz = cz + across[1] * off + (rand() - 0.5) * 0.03;
-        steps.push({
-          p: v3(sx, T.height(sx, sz) - 0.005, sz),
-          scale: v3(0.13 + rand() * 0.04, 0.045 + rand() * 0.012, 0.17 + rand() * 0.05),
-          yaw: -yaw + (rand() - 0.5) * 0.35,
-          shape: Math.floor(rand() * 4),
-        });
+  // The clearing's stones: a scatter of rocks, half sunk in the ground, most of them small and a few
+  // big enough to stand on (all of them are: rocks.js), and a litter of pebbles, thickest in its
+  // middle. (Seeded apart from the planting above, so they don't move it.)
+  if (T.hasClearing) {
+    const srand = rng(seed * 57 + 11);
+    // A random plan point in the clearing, inside the rim and clear of the pond's water, where it
+    // is at least `min` clearing; null if none was found.
+    // (A round clearing, the small moon's: fewer stones and pebbles, for its size, and smaller stones.)
+    const S = T.clearingSpot;
+    const share = S ? (Math.PI * S.r1 * S.r1) / 18 : 1;
+    const inClearing = (min) => {
+      for (let tries = 0; tries < 200; tries++) {
+        let x, z;
+        if (S) { const a = srand() * Math.PI * 2, d = Math.sqrt(srand()) * S.r1; x = S.x + Math.cos(a) * d; z = S.z + Math.sin(a) * d; }
+        else { x = -12 + srand() * 15; z = T.pathZ(x) + (srand() - 0.5) * 3.4; }
+        const [t, r] = T.unplan(x, z);
+        if (r > 0.94 * T.radius(t) || !dry(x, z, 0.15)) continue;
+        const c = T.clearing(x, z);
+        if (c >= min && srand() < c) return [x, z];
       }
+      return null;
+    };
+    const STONES = Math.max(2, Math.round(22 * share));
+    for (let n = 0, tries = 0; n < STONES && tries < 400; tries++) {
+      const at = inClearing(0.45);
+      if (!at) break;
+      const [x, z] = at;
+      const scale = (0.05 + 0.17 * srand() ** 2.5) * (S ? 0.5 : 1); // study units: about 0.3–1.2 m across the middle (half that on the small moon)
+      if (rocks.some((b) => Math.hypot(x - b.p.x, z - b.p.z) < (b.scale + scale) * 1.6)) continue;
+      rocks.push({ p: v3(x, T.height(x, z) - scale * (0.3 + 0.25 * srand()), z), scale, rot: srand() * Math.PI * 2, shape: 1 + Math.floor(srand() * 3) });
+      n++;
+    }
+    const PEBBLES = Math.round(900 * share);
+    for (let n = 0; n < PEBBLES; n++) {
+      const at = inClearing(0.2);
+      if (!at) break;
+      const [x, z] = at;
+      const scale = 0.01 + 0.03 * srand() ** 2; // about 5–20 cm
+      pebbles.push({ p: v3(x, T.height(x, z) - scale * 0.35, z), scale, yaw: srand() * Math.PI * 2, shape: Math.floor(srand() * 4) });
     }
   }
   // The boulder stands in the open, as the planet's do: no shrubs growing over it.
@@ -179,18 +189,16 @@ function growVegetation(T, seed) {
     list.push(...kept);
   }
 
-  // Grass tufts everywhere but the path and the pond; dry straw on the open ground, greener in the
-  // planting, and a grassy margin round the pond.
+  // Grass tufts everywhere but the pond, thinning out into the clearing (none in its middle); dry
+  // straw on the open ground, greener in the planting, and a grassy margin round the pond.
   const TUFTS = Math.round(9000 * MORE * share);
   for (let tries = 0; tufts.length < TUFTS && tries < 40000 * MORE; tries++) {
     const p = T.randomTop(rand, 0.005);
-    if (rand() < T.path(p.x, p.z) * 1.3) continue;
-    if (T.path(p.x, p.z) > 0.05 && !dry(p.x, p.z, 1.0)) continue; // where the path meets the pond, none at all
+    if (rand() < T.clearing(p.x, p.z) * 1.15) continue;
     if (!clear(p, -0.2)) continue; // grass right up to the boulder
-    if (steps.some((s) => Math.hypot(p.x - s.p.x, p.z - s.p.z) < s.scale.z * 1.1)) continue; // not through the steps
     const g = T.green(p.x, p.z);
     if (g > 0.5 && rand() < 0.6 && dry(p.x, p.z, 1.0)) continue; // shrubs take over the planting zone
-    const scale = ((g > 0.5 ? 0.25 : 0.45) + rand() * (g > 0.5 ? 0.25 : 0.4) + 0.15 * T.smooth(4, 11, p.x)) * K;
+    const scale = ((g > 0.5 ? 0.25 : 0.45) + rand() * (g > 0.5 ? 0.25 : 0.4) + 0.15 * T.smooth(4, 11, p.x)) * K * tuftShrink(p.x, p.z);
     if (!inShallows(p, scale)) continue;
     tufts.push({
       p,
@@ -216,14 +224,14 @@ function growVegetation(T, seed) {
     const x = pond.x + sx * lo * f, z = pond.z + sz * lo * f;
     const p = v3(x, T.height(x, z), z);
     if (!clear(p, -0.2)) continue;
-    if (T.path(x, z) > 0.05 || steps.some((s) => Math.hypot(x - s.p.x, z - s.p.z) < s.scale.z * 1.3)) continue; // not on the path
-    const scale = (0.3 + rand() * 0.3) * K;
+    if (rand() < T.clearing(x, z) * 1.15) continue; // thinning out into the clearing here too
+    const scale = (0.3 + rand() * 0.3) * K * tuftShrink(x, z);
     if (!inShallows(p, scale)) continue;
     tufts.push({ p, scale, rot: rand() * Math.PI * 2, lean: T.normal(x, z), color: pick(rand, GRASS_GREEN) });
     n++;
   }
 
-  return { trees, foliage, flowers, tufts, rocks, steps };
+  return { trees, foliage, flowers, tufts, rocks, pebbles };
 }
 
 /* ---------- Builders (BLDG plants.js) ---------- */

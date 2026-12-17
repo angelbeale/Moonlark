@@ -44,8 +44,8 @@ function fuzzWeights(geo) {
   return w;
 }
 
-function makeMaterial() {
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+function makeMaterial(extra = {}) {
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, ...extra });
   const uniforms = { uTime: { value: 0 } };
   mat.userData.uniforms = uniforms;
   mat.onBeforeCompile = (shader) => {
@@ -105,56 +105,84 @@ float fzHash( vec3 p ) { return fract( sin( dot( p, vec3( 127.1, 311.7, 74.7 ) )
   return mat;
 }
 
-export default function GroundFuzz() {
-  const material = useMemo(makeMaterial, []);
-  const patches = useMemo(() => {
-    const geo = PLANET_TERRAIN.geometry;
-    if (NO_FUZZ || !geo || !geo.index) return [];
-    const fuzz = new THREE.BufferAttribute(fuzzWeights(geo), 1);
-    const pos = geo.attributes.position, idx = geo.index.array;
-    // Triangles with any fuzz, grouped into patches by direction.
-    const groups = new Map();
-    const a = new THREE.Vector3();
-    for (let t = 0; t < idx.length; t += 3) {
-      const i0 = idx[t], i1 = idx[t + 1], i2 = idx[t + 2];
-      if (Math.max(fuzz.array[i0], fuzz.array[i1], fuzz.array[i2]) < 0.03) continue;
-      a.fromBufferAttribute(pos, i0).normalize();
-      const key = `${Math.round(a.x * CELLS)},${Math.round(a.y * CELLS)},${Math.round(a.z * CELLS)}`;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(i0, i1, i2);
-    }
-    const out = [];
-    const v = new THREE.Vector3();
-    for (const tri of groups.values()) {
-      const g = new THREE.InstancedBufferGeometry();
-      g.setAttribute('position', pos);
-      g.setAttribute('normal', geo.attributes.normal);
-      g.setAttribute('color', geo.attributes.color);
-      g.setAttribute('fuzz', fuzz);
-      g.setIndex(tri);
-      g.instanceCount = LAYERS;
-      // Bounds of this patch alone (the shared attribute covers the whole planet).
-      const centre = new THREE.Vector3();
-      for (const i of tri) centre.add(v.fromBufferAttribute(pos, i));
-      centre.divideScalar(tri.length);
-      let radius = 0;
-      for (const i of tri) radius = Math.max(radius, v.fromBufferAttribute(pos, i).distanceTo(centre));
-      g.boundingSphere = new THREE.Sphere(centre, radius + HEIGHT + 0.5);
-      out.push(g);
-    }
-    return out;
-  }, []);
+/**
+ * Group a mesh's furred triangles into patches (by keyOf(a vertex's position) → a key) and give
+ * each its own instanced copy of the mesh's data, LAYERS deep. fuzz: per-vertex weights (0–1).
+ */
+function makePatches(geo, fuzz, keyOf) {
+  const pos = geo.attributes.position, idx = geo.index.array;
+  const groups = new Map();
+  const a = new THREE.Vector3();
+  for (let t = 0; t < idx.length; t += 3) {
+    const i0 = idx[t], i1 = idx[t + 1], i2 = idx[t + 2];
+    if (Math.max(fuzz.array[i0], fuzz.array[i1], fuzz.array[i2]) < 0.03) continue;
+    const key = keyOf(a.fromBufferAttribute(pos, i0));
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(i0, i1, i2);
+  }
+  const out = [];
+  const v = new THREE.Vector3();
+  for (const tri of groups.values()) {
+    const g = new THREE.InstancedBufferGeometry();
+    g.setAttribute('position', pos);
+    g.setAttribute('normal', geo.attributes.normal);
+    g.setAttribute('color', geo.attributes.color);
+    g.setAttribute('fuzz', fuzz);
+    g.setIndex(tri);
+    g.instanceCount = LAYERS;
+    // Bounds of this patch alone (the shared attribute covers the whole mesh).
+    const centre = new THREE.Vector3();
+    for (const i of tri) centre.add(v.fromBufferAttribute(pos, i));
+    centre.divideScalar(tri.length);
+    let radius = 0;
+    for (const i of tri) radius = Math.max(radius, v.fromBufferAttribute(pos, i).distanceTo(centre));
+    g.boundingSphere = new THREE.Sphere(centre, radius + HEIGHT + 0.5);
+    out.push(g);
+  }
+  return out;
+}
 
+/** Draw patches (makePatches) of fur, only those near the camera. */
+function FuzzPatches({ patches, material }) {
   const refs = useRef([]);
+  const c = useMemo(() => new THREE.Vector3(), []);
   useFrame(({ camera }, dt) => {
     material.userData.uniforms.uTime.value += dt;
     for (let i = 0; i < patches.length; i++) {
       const mesh = refs.current[i];
       if (!mesh) continue;
       const s = patches[i].boundingSphere;
-      mesh.visible = camera.position.distanceTo(s.center) - s.radius < FADE_END;
+      // (The patch's centre in the world: a moon's fur moves with its moon.)
+      c.copy(s.center).applyMatrix4(mesh.matrixWorld);
+      mesh.visible = camera.position.distanceTo(c) - s.radius < FADE_END;
     }
   });
-
   return patches.map((g, i) => <mesh key={i} ref={(m) => (refs.current[i] = m)} geometry={g} material={material} raycast={() => null} />);
+}
+
+/** The planet's fur. */
+export default function GroundFuzz() {
+  const material = useMemo(() => makeMaterial(), []);
+  const patches = useMemo(() => {
+    const geo = PLANET_TERRAIN.geometry;
+    if (NO_FUZZ || !geo || !geo.index) return [];
+    const fuzz = new THREE.BufferAttribute(fuzzWeights(geo), 1);
+    // Patches by direction from the planet's centre.
+    const d = new THREE.Vector3();
+    return makePatches(geo, fuzz, (p) => { d.copy(p).normalize(); return `${Math.round(d.x * CELLS)},${Math.round(d.y * CELLS)},${Math.round(d.z * CELLS)}`; });
+  }, []);
+  return <FuzzPatches patches={patches} material={material} />;
+}
+
+/** A moon's fur: where its ground mesh (island.js islandGeometry) carries a `fuzz` weight (the
+ * first moon's clearing). Drawn in the moon's frame, so it moves with it. Unfogged, like its ground. */
+export function IslandFuzz({ geometry }) {
+  const material = useMemo(() => makeMaterial({ fog: false }), []);
+  const patches = useMemo(() => {
+    const fuzz = geometry.attributes.fuzz;
+    if (NO_FUZZ || !fuzz || !geometry.index || !fuzz.array.some((w) => w > 0.03)) return [];
+    // Patches about 11 m square.
+    return makePatches(geometry, fuzz, (p) => `${Math.round(p.x / 11)},${Math.round(p.y / 11)},${Math.round(p.z / 11)}`);
+  }, [geometry]);
+  return <FuzzPatches patches={patches} material={material} />;
 }

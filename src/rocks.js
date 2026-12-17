@@ -4,7 +4,7 @@
 // across at its height finds the rock's side (to bump into). See Player.jsx standOnRocks.
 import * as THREE from 'three';
 import { COLLIDERS } from './flora.js';
-import { speciesParts, instanceMatrix, ISLAND_ROCK } from './Props.jsx';
+import { speciesParts, instanceMatrix, islandRockShape } from './Props.jsx';
 import { islandPlants } from './islandPlants.js';
 import { ISLAND_SCALE } from './island.js';
 import { MOONS, PLANET } from './world.js';
@@ -31,7 +31,7 @@ function rocks() {
     if (!parts?.[0]) continue;
     add(parts[0], instanceMatrix(it, new THREE.Matrix4()).clone(), it.body);
   }
-  // The moons' boulders, as IslandPlants.jsx places them (study units, under the moon's frame).
+  // The moons' boulders and stones, as IslandPlants.jsx places them (study units, under the moon's frame).
   for (const moon of MOONS) {
     const toMoon = new THREE.Matrix4()
       .copy(moon.toMoon)
@@ -39,7 +39,7 @@ function rocks() {
       .multiply(new THREE.Matrix4().makeScale(ISLAND_SCALE, ISLAND_SCALE, ISLAND_SCALE));
     for (const r of islandPlants(moon.island).rocks) {
       const m = new THREE.Matrix4().compose(r.p, new THREE.Quaternion().setFromEuler(new THREE.Euler(0, r.rot ?? 1.3, 0.1)), new THREE.Vector3().setScalar(r.scale));
-      add(ISLAND_ROCK(), toMoon.clone().multiply(m), moon);
+      add(islandRockShape(r.shape), toMoon.clone().multiply(m), moon);
     }
   }
   return ROCKS;
