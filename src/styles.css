@@ -27,11 +27,14 @@ body {
   display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none;
 }
 .hint {
-  background: rgba(8, 14, 28, 0.72); border: 1px solid rgba(140, 180, 255, 0.25); border-radius: 10px;
-  padding: 7px 16px; font-size: 14px; color: #dfe9ff; text-shadow: 0 1px 2px #000;
+  /* White outline, no fill; all one white hand-written font. */
+  background: none; border: 1.5px solid #fff; border-radius: 10px;
+  padding: 5px 16px; color: #fff; font-size: 17px;
+  font-family: 'Segoe Script', 'Brush Script MT', 'Lucida Handwriting', 'Apple Chancery', cursive;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
   transition: opacity 0.6s, transform 0.6s;
 }
-.hint b { color: #9fc4ff; margin-right: 8px; }
+.hint b { font-weight: inherit; color: inherit; margin-right: 8px; }
 .hint.gone { opacity: 0; transform: translateY(6px); }
 
 .overlay {
@@ -45,6 +48,7 @@ body {
   font-family: 'Segoe Script', 'Brush Script MT', 'Lucida Handwriting', 'Apple Chancery', cursive;
   text-shadow: 0 2px 14px rgba(0, 0, 0, 0.6);
 }
+.overlay .start.puddles { font-family: 'Rubik Puddles', 'Segoe Script', cursive; font-size: 72px; }
 
 .charge {
   position: absolute; left: 50%; bottom: 46px; transform: translateX(-50%);

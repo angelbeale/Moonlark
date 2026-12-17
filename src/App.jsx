@@ -10,6 +10,7 @@ import { TOUCH } from './touch.js';
 import Bench, { BENCH } from './Bench.jsx';
 
 const HINT_TIME = 10000; // ms the controls stay up at the start, unless used sooner
+const HINT_LINGER = 500; // ms a control stays up after it's first used
 const HINTS = TOUCH.device
   ? [
       { id: 'hold', keys: [], label: 'Hold', text: 'a finger down to move and glide' },
@@ -23,14 +24,20 @@ const HINTS = TOUCH.device
       { id: 'space', keys: ['Space'], label: 'Spacebar', text: 'jump and fly' },
     ];
 
-/** The controls, shown when play begins: each one goes once it's used, all of them after 10 s. */
+/** The controls, shown when play begins: each one goes half a second after it's first used, all of them after 10 s. */
 function Hints({ started }) {
   const [used, setUsed] = useState({});
   const [expired, setExpired] = useState(false);
   useEffect(() => {
     if (!started) return undefined;
     const timer = setTimeout(() => setExpired(true), HINT_TIME);
-    const use = (id) => setUsed((u) => (u[id] ? u : { ...u, [id]: true }));
+    const pending = new Set();
+    const timers = [];
+    const use = (id) => {
+      if (pending.has(id)) return;
+      pending.add(id);
+      timers.push(setTimeout(() => setUsed((u) => ({ ...u, [id]: true })), HINT_LINGER));
+    };
     const down = (e) => {
       const h = HINTS.find((x) => x.keys.includes(e.code));
       if (h) use(h.id);
@@ -44,6 +51,7 @@ function Hints({ started }) {
     window.addEventListener('game-input', touched);
     return () => {
       clearTimeout(timer);
+      timers.forEach(clearTimeout);
       window.removeEventListener('keydown', down);
       window.removeEventListener('mousemove', moved);
       window.removeEventListener('game-input', touched);
@@ -168,7 +176,7 @@ export default function App() {
       </div>
       {paused && (
         <div className="overlay">
-          <p className="start">{TOUCH.device ? 'Tap to play' : 'Click to play'}</p>
+          <p className={TOUCH.device ? 'start' : 'start puddles'}>{TOUCH.device ? 'Tap to play' : 'Click to play'}</p>
         </div>
       )}
       {TOUCH.device ? <FlightGuide started={started} paused={paused} /> : <Hints started={started} />}
