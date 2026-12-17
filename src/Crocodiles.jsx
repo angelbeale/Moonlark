@@ -29,7 +29,7 @@ import { PLANET, SEA, rng, WORLD_TIME, startDirection } from './world.js';
 import { FLORA } from './flora.js';
 import { rainAt } from './weather.js';
 import { THREAT } from './threats.js';
-import { POOL, inMarsh } from './pool.js';
+import { POOL, POOL2, giantWater, inMarsh } from './pool.js';
 import { HUNTER_START, GUARD_POSTS, GUARD_RANGE } from './places.js'; // (chosen by the user)
 import { emitSplash } from './Feathers.jsx';
 import { crocBody, CROC_BODY_N } from './wake.js';
@@ -164,7 +164,7 @@ function crocHomes() {
     const c = cands.splice(Math.floor(r() * cands.length), 1)[0];
     if (homes.every((h) => h.angleTo(c) > 0.55 && POOL.body(toMiddle(h)) !== POOL.body(toMiddle(c)))) homes.push(c);
   }
-  return homes.map(toMiddle).filter((h) => !POOL.inside(h));
+  return homes.map(toMiddle).filter((h) => !POOL.inside(h)); // (the first is never used: the hunter starts at HUNTER_START)
 }
 
 /**
@@ -221,10 +221,10 @@ if (typeof window !== 'undefined') window.crocHomes = () => CROC_HOMES.map((d) =
  * crocodile is in. (Land is open to them.)
  */
 function mayGo(c, dir) {
-  if (c.kind === 'giant') return POOL.near(dir);
+  if (c.kind === 'giant') return c.pool.near(dir);
   const b = POOL.body(dir);
-  if (b < 0 || b === POOL.body(c.dir)) return b !== POOL.id;
-  return b !== POOL.id && !taken(b, c);
+  if (b < 0 || b === POOL.body(c.dir)) return !giantWater(b);
+  return !giantWater(b) && !taken(b, c);
 }
 /** The nearest empty water for c (not the giant's, nobody else's): its middle, as c.target. */
 function emptyWater(c) {
@@ -232,7 +232,7 @@ function emptyWater(c) {
   const tried = new Set();
   for (const { p } of near) {
     const b = POOL.body(p);
-    if (b < 0 || b === POOL.id || tried.has(b)) continue;
+    if (b < 0 || giantWater(b) || tried.has(b)) continue;
     tried.add(b);
     if (taken(b, c)) continue;
     const middle = toMiddle(p);
@@ -265,7 +265,7 @@ function relocate(c, birdDir) {
     if (spot.angleTo(c.dir) < NEW_WATER || (birdDir && spot.angleTo(birdDir) < CLEAR_OF_BIRD)) continue;
     if (ALL_CROCS.some((o) => o !== c && spot.angleTo(o.dir) < NEW_WATER)) continue;
     const home = toMiddle(spot);
-    if (c.kind !== 'giant' && (POOL.inside(home) || taken(POOL.body(home), c))) continue; // (water of its own)
+    if (c.kind !== 'giant' && (giantWater(POOL.body(home)) || taken(POOL.body(home), c))) continue; // (water of its own)
     c.home = home;
     c.dir.copy(c.home);
     c.heading.set(c.r() - 0.5, c.r() - 0.5, c.r() - 0.5);
@@ -328,6 +328,7 @@ function makeCroc(home, i, kind) {
     home, r,
     dir: home.clone(), heading: tangent(fwd, home),
     kind, index: i, size: kind === 'giant' ? GIANT : 1,
+    pool: kind === 'giant' ? (home === POOL2.lair ? POOL2 : POOL) : null, // (a giant's own pond)
     // stalk | watch | lunge | carry | rest | wander | lair (the giant's nest; the guard's post). The
     // second hunter starts out roaming its own water (the first is nearer the bird's start).
     mode: { hunter: i === 0 ? 'stalk' : 'wander', wanderer: 'wander', giant: 'lair', guard: 'lair' }[kind],
@@ -501,7 +502,7 @@ function Croc({ croc }) {
       // Always after the bird, unless it's down in water another crocodile has (the giant's pool, or
       // the wanderer's): then off to empty water of its own, until the bird comes out.
       const bb = alive && low ? POOL.body(bird) : -1;
-      const barred = bb >= 0 && (bb === POOL.id || taken(bb, c));
+      const barred = bb >= 0 && (giantWater(bb) || taken(bb, c));
       // Only the hunter nearer the bird hunts it; the other goes back to roaming its own water.
       const mine = activeHunter(alive ? bird : null) === c;
       if (!mine && (c.mode === 'stalk' || c.mode === 'watch')) { c.mode = 'wander'; c.wanderT = 0; c.pause = 0; }
@@ -527,11 +528,11 @@ function Croc({ croc }) {
     } else if (c.kind === 'giant') {
       // The giant: each time the bird lands in its pool (at the water or under it), it may rise to hunt
       // it; it gives up as soon as the bird is no longer over the pool.
-      const birdIn = alive && POOL.inside(bird) && p.pos.distanceTo(PLANET.center) - R < 0.6;
+      const birdIn = alive && c.pool.inside(bird) && p.pos.distanceTo(PLANET.center) - R < 0.6;
       // In the rain it hunts whatever is in its pond, every time.
       const raining = birdIn && rainAt(to.copy(bird).multiplyScalar(R), WORLD_TIME.t) > STORMY;
-      // Among the reeds of its marsh (low, on the water or the bank): always.
-      const inReeds = alive && low && inMarsh(bird);
+      // Among the reeds of its marsh (low, on the water or the bank): always. (Only the first giant has one.)
+      const inReeds = alive && low && c.pool === POOL && inMarsh(bird);
       // In its narrow cone of vision (wherever the bird is, in the water, on the bank or in the air): always.
       let inView = false;
       if (alive) {
@@ -545,7 +546,7 @@ function Croc({ croc }) {
       else if (birdIn && !c.birdWasIn) c.pursuing = c.r() < PURSUE_CHANCE;
       c.birdWasIn = birdIn;
       // It keeps after the bird anywhere in its pool, or up to 5 m out of it.
-      if (c.pursuing && !(alive && (POOL.near(bird) || inReeds || inView))) c.pursuing = false;
+      if (c.pursuing && !(alive && (c.pool.near(bird) || inReeds || inView))) c.pursuing = false;
       knows = alive && c.pursuing;
       if (!knows && (c.mode === 'stalk' || c.mode === 'watch')) c.mode = 'lair';
       if (knows && c.mode === 'lair') { c.mode = 'stalk'; c.timer = 0; }
@@ -822,17 +823,17 @@ function Croc({ croc }) {
 
 export default function Crocodiles() {
   const crocs = useMemo(() => {
-    // The hunter, the wanderer, the giant, the guards, and the second hunter (last, so the others
-    // keep their own random numbers: rng(700 + index)).
-    const homes = [CROC_HOMES[0], CROC_HOMES[1], POOL.lair, ...GUARD_POSTS, CROC_HOMES[2]];
-    const kinds = ['hunter', 'wanderer', 'giant', ...GUARD_POSTS.map(() => 'guard'), 'hunter'];
+    // The hunter, the wanderer, the giant, the guards, the second hunter, and the second giant (the
+    // later ones last, so the others keep their own random numbers: rng(700 + index)).
+    const homes = [CROC_HOMES[0], CROC_HOMES[1], POOL.lair, ...GUARD_POSTS, CROC_HOMES[2], POOL2.lair];
+    const kinds = ['hunter', 'wanderer', 'giant', ...GUARD_POSTS.map(() => 'guard'), 'hunter', 'giant'];
     const list = homes.map((h, i) => (h ? makeCroc(h, i, kinds[i]) : null)).filter(Boolean);
     HUNT.active = null;
     ALL_CROCS.splice(0, ALL_CROCS.length, ...list);
     return list;
   }, []);
   useEffect(() => {
-    if (new URLSearchParams(location.search).has('debug')) { window.crocs = crocs; window.__threatPlayer = () => THREAT.player; window.threat = THREAT; window.worldTime = WORLD_TIME; window.pool = POOL; window.inMarsh = inMarsh; window.rainOver = (d) => rainAt(new THREE.Vector3(d.x, d.y, d.z).normalize().multiplyScalar(R), WORLD_TIME.t); } // (for tests)
+    if (new URLSearchParams(location.search).has('debug')) { window.crocs = crocs; window.__threatPlayer = () => THREAT.player; window.threat = THREAT; window.worldTime = WORLD_TIME; window.pool = POOL; window.pool2 = POOL2; window.inMarsh = inMarsh; window.rainOver = (d) => rainAt(new THREE.Vector3(d.x, d.y, d.z).normalize().multiplyScalar(R), WORLD_TIME.t); } // (for tests)
   }, [crocs]);
   return (
     <Suspense fallback={null}>

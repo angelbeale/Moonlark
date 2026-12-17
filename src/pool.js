@@ -1,5 +1,6 @@
-// The giant crocodile's pond (the largest body of water) and the marsh around its nest: where they
-// are, for the crocodiles (Crocodiles.jsx) and the reeds (Marsh.jsx).
+// The giants' ponds (the largest body of water, and the one with the deepest point of the rest) and
+// the marsh around the first giant's nest: where they are, for the crocodiles (Crocodiles.jsx) and the
+// reeds (Marsh.jsx).
 import * as THREE from 'three';
 import { PLANET, SEA, PLANET_RAW_HEIGHT } from './world.js';
 
@@ -7,11 +8,12 @@ const depthAt = (dir) => SEA - PLANET.height(dir);
 const BAND_OUT = 5; // m: how far out of its pond the giant may come after the bird
 
 /**
- * The giant's pond, the largest body of water: water cells on a 1.5 m latitude-longitude grid joined
- * up by flood fill, ranked by size. inside(dir): whether a spot is in it; lair: the giant's nest, at
- * its deepest point.
+ * The giants' ponds: water cells on a 1.5 m latitude-longitude grid joined up by flood fill. The
+ * first giant has the largest body of water; the second, the one holding the deepest point of all
+ * the others. Each: inside(dir), whether a spot is in it; near(dir), in it or no more than BAND_OUT
+ * out of it; lair, the giant's nest, at its deepest point.
  */
-function giantsPool() {
+function giantsPools() {
   const step = 1.5 / PLANET.radius, NLAT = Math.round(Math.PI / step), NLON = Math.round((2 * Math.PI) / step);
   const cell = (d) => {
     const i = Math.min(NLAT - 1, Math.max(0, Math.floor(((Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)) + Math.PI / 2) / Math.PI) * NLAT)));
@@ -47,7 +49,11 @@ function giantsPool() {
     id++;
   }
   bodies.sort((a, b) => b.area - a.area);
-  const { id: best, deep: nest } = bodies[0];
+  const rest = bodies.slice(1).sort((a, b) => depth[b.deep] - depth[a.deep]);
+  const body = (dir) => label[cell(dir)];
+  return [bodies[0], rest[0]].map(({ id, deep }) => pondOf(id, deep));
+
+  function pondOf(best, nest) {
   // How far each cell is from the pond (0 in it), out to BAND_OUT past its edge: a spread outward
   // from its cells, a cell at a time, by the true distance between neighbouring cells' middles.
   const out = new Float32Array(depth.length).fill(Infinity);
@@ -67,9 +73,13 @@ function giantsPool() {
   }
   // body(dir): which body of water a spot is in (an id; -1 on land or in the shallows at the edge).
   // near(dir): in the pond, or out of it by no more than BAND_OUT (where the giant may hunt).
-  return { id: best, body: (dir) => label[cell(dir)], inside: (dir) => label[cell(dir)] === best, near: (dir) => out[cell(dir)] <= BAND_OUT, lair: dirOf(nest, new THREE.Vector3()), depth: depth[nest] };
+  return { id: best, body, inside: (dir) => label[cell(dir)] === best, near: (dir) => out[cell(dir)] <= BAND_OUT, lair: dirOf(nest, new THREE.Vector3()), depth: depth[nest] };
+  }
 }
-export const POOL = giantsPool();
+export const POOLS = giantsPools();
+export const [POOL, POOL2] = POOLS; // (POOL: the first giant's, with the marsh)
+/** Whether body of water b (POOL.body's id) is a giant's. */
+export const giantWater = (b) => b >= 0 && POOLS.some((q) => q.id === b);
 
 export const MARSH_LENGTH = 30; // m, along the pond's deep water
 export const MARSH_WIDTH = 20; // m, across it

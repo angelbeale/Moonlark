@@ -75,7 +75,7 @@ float wakeDepth( vec3 q, bool level, float fade ) { // fade: how much deeper a s
 // bird's foam is untouched.
 export const CROC_BODY_N = 19; // (per crocodile)
 export const CROC_TRAIL_N = 10; // (per crocodile)
-export const CROC_MAX = 6; // crocodiles the water draws foam for (two hunters, the wanderer, the giant, two guards)
+export const CROC_MAX = 7; // crocodiles the water draws foam for (two hunters, the wanderer, two giants, two guards)
 export const crocBody = Array.from({ length: CROC_BODY_N * CROC_MAX }, () => new THREE.Vector4(0, 0, 0, -1));
 export const crocTrailPts = Array.from({ length: CROC_TRAIL_N * CROC_MAX }, () => new THREE.Vector4());
 const CROC_LIFE = 1.6; // s
