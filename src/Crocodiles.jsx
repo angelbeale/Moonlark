@@ -414,7 +414,7 @@ function useCrocModel() {
     const skin = new THREE.MeshStandardMaterial({ map: albedo, normalMap: normal, roughnessMap: rough, roughness: 1, metalness: 0 });
     glowingBelly(skin);
     // The eyes glow a reddish yellow, bright enough to bloom: two lamps on the water, day or night.
-    const eyes = new THREE.MeshStandardMaterial({ map: eye, roughness: 0.15, emissive: new THREE.Color('#ff7a14'), emissiveMap: eye, emissiveIntensity: 4.5 });
+    const eyes = new THREE.MeshStandardMaterial({ map: eye, roughness: 0.15, emissive: new THREE.Color('#ff7a14'), emissiveMap: eye, emissiveIntensity: 6 });
     scene.traverse((o) => {
       if (!o.isMesh) return;
       o.material = /Eyes/.test(o.name) ? eyes : skin;
