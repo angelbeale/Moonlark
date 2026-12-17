@@ -7,6 +7,7 @@
 // Same interface as the old Character: <Character refs/>, useCharacterRefs(), animateCharacter().
 import { Suspense, useEffect, useRef } from 'react';
 import { useGLTF } from '@react-three/drei';
+import { LoadedMark } from './loaded.js';
 import * as THREE from 'three';
 import { GLOW } from './glow.js';
 
@@ -218,6 +219,7 @@ export function Character({ refs }) {
       <group ref={refs.body} scale={SCALE}>
         <Suspense fallback={null}>
           <Model refs={refs} />
+          <LoadedMark name="bird" />
         </Suspense>
       </group>
       {/* A bird has no thrusters: the player still toggles these, so they exist, empty. */}

@@ -23,6 +23,7 @@
 import { Suspense, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { useGLTF, useTexture } from '@react-three/drei';
+import { LoadedMark } from './loaded.js';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { PLANET, SEA, rng, WORLD_TIME, startDirection } from './world.js';
@@ -838,6 +839,7 @@ export default function Crocodiles() {
   return (
     <Suspense fallback={null}>
       {crocs.map((c, i) => <Croc key={i} croc={c} />)}
+      <LoadedMark name="crocs" />
     </Suspense>
   );
 }

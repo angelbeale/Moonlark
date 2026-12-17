@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import Sky from './Sky.jsx';
+import { modelsLoaded } from './loaded.js';
 import Planet from './Planet.jsx';
 import Crocodiles from './Crocodiles.jsx';
 import Player from './Player.jsx';
@@ -111,8 +112,11 @@ function Ready({ onReady }) {
   useEffect(() => {
     let live = true;
     const done = () => { if (live) state.current.compiled = true; };
-    (gl.compileAsync ? gl.compileAsync(scene, camera) : Promise.resolve(gl.compile(scene, camera))).then(done, done);
-    const fallback = setTimeout(done, 8000);
+    // First the bird and the crocodiles (they load on their own), then compile everything.
+    modelsLoaded()
+      .then(() => (gl.compileAsync ? gl.compileAsync(scene, camera) : gl.compile(scene, camera)))
+      .then(done, done);
+    const fallback = setTimeout(done, 20000);
     return () => { live = false; clearTimeout(fallback); };
   }, [gl, scene, camera]);
   useFrame((_, dt) => {
@@ -133,6 +137,24 @@ export default function App() {
   const [started, setStarted] = useState(false); // play has begun (the first time it's unpaused)
   const [ready, setReady] = useState(false); // the scene has been prepared and drawn (see Ready)
   const onReady = useCallback(() => setReady(true), []);
+  // While it loads the screen stays black: "tap to play" waits for the scene and for its font
+  // (at most 4 s for the font), so it never shows early or in a stand-in font.
+  const [fontIn, setFontIn] = useState(false);
+  useEffect(() => {
+    const go = () => setFontIn(true);
+    const t = setTimeout(go, 4000);
+    if (document.fonts && document.fonts.load) document.fonts.load("88px 'Babylonica'").then(go, go);
+    else go();
+    return () => clearTimeout(t);
+  }, []);
+  // The loading circle (in index.html) fades when "tap to play" shows, and is then taken away.
+  useEffect(() => {
+    const spin = document.getElementById('spin');
+    if (!ready || !fontIn || !spin) return undefined;
+    spin.classList.add('gone');
+    const t = setTimeout(() => spin.remove(), 600);
+    return () => clearTimeout(t);
+  }, [ready, fontIn]);
   // If the browser drops the 3D context (the graphics driver reset, e.g. a frame took too long),
   // say so and offer a reload, instead of leaving a black screen.
   const [lost, setLost] = useState(false);
@@ -174,7 +196,7 @@ export default function App() {
         <div className="charge-fill" />
         <div className="charge-label" />
       </div>
-      {paused && (
+      {paused && ready && fontIn && (
         <div className="overlay">
           <p className="start script">tap to play</p>
         </div>
