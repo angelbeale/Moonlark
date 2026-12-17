@@ -27,10 +27,10 @@ body {
   display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none;
 }
 .hint {
-  /* White outline, no fill; all one white hand-written font. */
+  /* White outline, no fill; all one white font, the touch guide's (system font, light, spaced). */
   background: none; border: 1.5px solid #fff; border-radius: 10px;
-  padding: 5px 16px; color: #fff; font-size: 17px;
-  font-family: 'Segoe Script', 'Brush Script MT', 'Lucida Handwriting', 'Apple Chancery', cursive;
+  padding: 5px 16px; color: #fff; font-size: 16px;
+  font-family: system-ui, 'Segoe UI', sans-serif; font-weight: 300; letter-spacing: 0.12em;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
   transition: opacity 0.6s, transform 0.6s;
 }
@@ -48,7 +48,7 @@ body {
   font-family: 'Segoe Script', 'Brush Script MT', 'Lucida Handwriting', 'Apple Chancery', cursive;
   text-shadow: 0 2px 14px rgba(0, 0, 0, 0.6);
 }
-.overlay .start.puddles { font-family: 'Rubik Puddles', 'Segoe Script', cursive; font-size: 72px; }
+.overlay .start.rock { font-family: 'Rock 3D', 'Segoe Script', cursive; font-size: 72px; word-spacing: -0.35em; }
 
 .charge {
   position: absolute; left: 50%; bottom: 46px; transform: translateX(-50%);
