@@ -42,10 +42,15 @@ const trailAge = new Float32Array(TRAIL_N).fill(1e9);
 const trailPos = Array.from({ length: TRAIL_N }, () => new THREE.Vector3(1e9, 0, 0));
 const trailLast = new THREE.Vector3(1e9, 0, 0);
 let trailHead = 0;
-/** Each frame (Player.jsx): the bird's position (world) and the frame's length. */
-export function updateGrassTrail(pos, dt) {
+// Only a bird on the ground presses the grass (user): 0 … 1, up at once as it lands, easing back
+// down over GRASS_RECOVER once it's off the ground (so the grass it stood in rises back slowly too).
+const grassOn = { value: 0 };
+/** Each frame (Player.jsx): the bird's position (world), the frame's length, and whether it's on the ground. */
+export function updateGrassTrail(pos, dt, grounded) {
   for (let i = 0; i < TRAIL_N; i++) trailAge[i] += dt;
-  if (pos.distanceTo(trailLast) > TRAIL_STEP) {
+  grassOn.value = grounded ? grassOn.value + (1 - grassOn.value) * (1 - Math.exp(-12 * dt)) : Math.max(0, grassOn.value - dt / GRASS_RECOVER);
+  if (!grounded) trailLast.set(1e9, 0, 0); // (a fresh spot as soon as it's down again)
+  else if (pos.distanceTo(trailLast) > TRAIL_STEP) {
     trailHead = (trailHead + 1) % TRAIL_N;
     trailPos[trailHead].copy(pos);
     trailAge[trailHead] = 0;
@@ -83,6 +88,7 @@ export const TUNNEL_GLSL = `
 uniform vec3 uLeafFocus;
 uniform vec4 uGrassTrail[ ${TRAIL_N} ];
 uniform vec4 uTrailBound;
+uniform float uGrassOn;
 float seeThrough( vec3 w ) {
   vec3 seg = uLeafFocus - cameraPosition;
   float L = length( seg );
@@ -126,7 +132,7 @@ export const GRASS_PART_GLSL = `
 {
   mat4 partM = modelMatrix * instanceMatrix;
   vec3 partRoot = ( partM * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xyz;
-  float partK = grassPart( partRoot );
+  float partK = grassPart( partRoot ) * uGrassOn;
   vec3 partDir = partAway( partRoot );
   // Where the bird has just been: pressed down still, rising back over GRASS_RECOVER.
   if ( uTrailBound.w > 0.0 && distance( partRoot, uTrailBound.xyz ) < uTrailBound.w ) {
@@ -158,6 +164,7 @@ export function addTunnel(shader, stage = 'vertexShader') {
   shader.uniforms.uLeafFocus = leafFocus;
   shader.uniforms.uGrassTrail = grassTrail;
   shader.uniforms.uTrailBound = trailBound;
+  shader.uniforms.uGrassOn = grassOn;
   shader[stage] = shader[stage].replace('#include <common>', '#include <common>\n' + TUNNEL_GLSL);
 }
 

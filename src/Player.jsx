@@ -1297,7 +1297,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       camera.lookAt(target);
     }
     leafFocus.value.copy(s.pos).addScaledVector(up, 0.5); // (the bird's body: leaves between it and the camera clear away, leafSway.js)
-    updateGrassTrail(s.pos, dt); // (and the grass it walked through rises back slowly)
+    updateGrassTrail(s.pos, dt, !!s.ground); // (the grass it walks through, only while on the ground, rises back slowly)
 
     // Stretch the view range with altitude so nothing gets clipped away.
     const camAlt = Math.max(0, nearestSurface(camera.position, d).alt);
