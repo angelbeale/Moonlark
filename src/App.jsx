@@ -129,7 +129,7 @@ export default function App() {
   const hudRef = useRef();
   const chargeRef = useRef();
   const warnRef = useRef();
-  const [paused, setPausedState] = useState(true); // starts paused, behind "Click to play"
+  const [paused, setPausedState] = useState(true); // starts paused, behind "tap to play"
   const [started, setStarted] = useState(false); // play has begun (the first time it's unpaused)
   const [ready, setReady] = useState(false); // the scene has been prepared and drawn (see Ready)
   const onReady = useCallback(() => setReady(true), []);
@@ -176,7 +176,7 @@ export default function App() {
       </div>
       {paused && (
         <div className="overlay">
-          <p className="start script">{TOUCH.device ? 'tap to play' : 'click to play'}</p>
+          <p className="start script">tap to play</p>
         </div>
       )}
       {TOUCH.device ? <FlightGuide started={started} paused={paused} /> : <Hints started={started} />}

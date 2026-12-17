@@ -2,6 +2,7 @@
 // One instanced mesh; the wind is done in the vertex shader. Blade normals point straight up,
 // so the grass is lit like the ground it grows from instead of showing every flat blade.
 import { useLayoutEffect, useMemo, useRef } from 'react';
+import { addTunnel, GRASS_PART_GLSL } from './leafSway.js';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { PLANET, SEA, CRATERS, rng, randomUnit } from './world.js';
@@ -116,6 +117,7 @@ export function makeMaterial({ fade = false } = {}) {
   if (fade) mat.customProgramCacheKey = () => 'planet-grass-fade';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = mat.userData.time;
+    addTunnel(shader); // (tufts in the way of the camera lean aside: leafSway.js)
     // Both sides of a blade use the same upward normal (three flips it for back faces by default).
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <normal_fragment_begin>',
@@ -139,7 +141,7 @@ export function makeMaterial({ fade = false } = {}) {
         float dens = ( ${GRASS_MIN.toFixed(3)} + ${(1 - GRASS_MIN).toFixed(3)} * ( 1.0 - smoothstep( ${GRASS_FULL.toFixed(1)}, ${GRASS_THIN.toFixed(1)}, d ) ) )
                    * ( 1.0 - smoothstep( ${GRASS_THIN.toFixed(1)}, ${GRASS_GONE.toFixed(1)}, d ) );
         transformed *= smoothstep( aRank, aRank + ${GRASS_FADE.toFixed(3)}, dens * ${(1 + GRASS_FADE).toFixed(3)} );
-      }` : ''),
+      }` : '') + GRASS_PART_GLSL,
     );
     if (fade) shader.vertexShader = 'attribute float aRank;\n' + shader.vertexShader;
   };

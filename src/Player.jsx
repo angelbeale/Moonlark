@@ -1,4 +1,5 @@
 import { RAIN_CENTRE, startInRain } from './weather.js';
+import { leafFocus, updateGrassTrail, carryGrassTrail } from './leafSway.js';
 import { THREAT } from './threats.js';
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
@@ -603,6 +604,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     if (nearMoon) {
       s.pos.add(moonStep);
       camera.position.add(moonStep);
+      carryGrassTrail(moonStep); // (the pressed grass moves with the moon)
     }
     // Standing on the moon: turned with it as it turns.
     // In its landing zone too (past the halfway point), so the island doesn't turn away under a bird in the air over it.
@@ -611,6 +613,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       s.pos.sub(M.center).applyQuaternion(moonSpin).add(M.center);
       s.vel.applyQuaternion(moonSpin);
       camera.position.sub(M.center).applyQuaternion(moonSpin).add(M.center);
+      carryGrassTrail(null, moonSpin, M.center);
     }
 
     // Gravity: every body pulls, weaker with distance (inverse square).
@@ -1293,6 +1296,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       camera.up.copy(up);
       camera.lookAt(target);
     }
+    leafFocus.value.copy(s.pos).addScaledVector(up, 0.5); // (the bird's body: leaves between it and the camera clear away, leafSway.js)
+    updateGrassTrail(s.pos, dt); // (and the grass it walked through rises back slowly)
 
     // Stretch the view range with altitude so nothing gets clipped away.
     const camAlt = Math.max(0, nearestSurface(camera.position, d).alt);

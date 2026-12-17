@@ -11,7 +11,7 @@ import { rng, ISLAND_SCALE } from './island.js';
 import { islandPlants, buildTrees, buildCardCloud, PLANT_SIZE, SHRUB } from './islandPlants.js';
 import { leafTexture } from './islandTree.js';
 import { MOON } from './world.js';
-import { wind, addLeafSway } from './leafSway.js';
+import { wind, addLeafSway, addTunnel, GRASS_PART_GLSL } from './leafSway.js';
 import { WAKE_GLSL, wakeFor } from './wake.js';
 
 
@@ -83,6 +83,7 @@ function Grass({ tufts, moon }) {
     m.onBeforeCompile = (shader) => {
       shader.uniforms.uWind = wind;
       shader.uniforms.uNear = uNear;
+      addTunnel(shader); // (tufts in the way of the camera lean aside: leafSway.js)
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\nuniform float uWind;\nuniform float uNear;\nattribute float aRank;')
         .replace('#include <begin_vertex>', `#include <begin_vertex>
@@ -94,7 +95,7 @@ function Grass({ tufts, moon }) {
             float d = distance( ( modelMatrix * instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xyz, cameraPosition );
             float dens = uNear * ( ${GRASS_MIN.toFixed(3)} + ${(1 - GRASS_MIN).toFixed(3)} * ( 1.0 - smoothstep( ${GRASS_FULL.toFixed(1)}, ${GRASS_THIN.toFixed(1)}, d ) ) );
             transformed *= smoothstep( aRank, aRank + ${GRASS_FADE.toFixed(3)}, dens * ${(1 + GRASS_FADE).toFixed(3)} );
-          }`);
+          }` + GRASS_PART_GLSL);
     };
     m.customProgramCacheKey = () => 'moon-grass';
     return m;
