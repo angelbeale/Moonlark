@@ -204,12 +204,6 @@ export default function App() {
         </div>
       )}
       {TOUCH.device ? <FlightGuide started={started} paused={paused} /> : <Hints started={started} />}
-      {TOUCH.device && !paused && (
-        <button className="pause-button" aria-label="Pause" onClick={() => window.dispatchEvent(new Event('game-pause'))}>
-          <span />
-          <span />
-        </button>
-      )}
     </div>
   );
 }

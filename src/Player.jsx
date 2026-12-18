@@ -474,7 +474,6 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       }
       TOUCH.fingers = swipes.size;
     };
-    const pauseButton = () => setPaused(true);
     const lockChange = () => {
       if (document.pointerLockElement === canvas) setPaused(false);
       else {
@@ -520,13 +519,11 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     canvas.addEventListener('touchmove', touchMove, { passive: false });
     canvas.addEventListener('touchend', touchEnd);
     canvas.addEventListener('touchcancel', touchEnd);
-    window.addEventListener('game-pause', pauseButton);
     return () => {
       canvas.removeEventListener('touchstart', touchStart);
       canvas.removeEventListener('touchmove', touchMove);
       canvas.removeEventListener('touchend', touchEnd);
       canvas.removeEventListener('touchcancel', touchEnd);
-      window.removeEventListener('game-pause', pauseButton);
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
       window.removeEventListener('mousemove', move);
