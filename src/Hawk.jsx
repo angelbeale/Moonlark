@@ -25,10 +25,10 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 // clip, built into eagle.glb from the pack in Blender (the .blend's model and materials, the in-place
 // animations, web-sized textures).
 const MODEL_URL = `${import.meta.env.BASE_URL}models/eagle.glb`;
-import { PLANET, SEA, SUN_DIR, rng, inMoonBeam } from './world.js';
+import { PLANET, SEA, SUN_DIR, rng, inMoonBeam, nearestMoon } from './world.js';
 import { THREAT } from './threats.js';
 import { COLLIDERS } from './flora.js';
-import { canopyMask } from './canopy.js';
+import { canopyMask, CANOPY_BOTTOM } from './canopy.js';
 import { LoadedMark } from './loaded.js';
 import { cloudDepth, cloudColourNear, CLOUD_FIELD, CLOUD_NEAR } from './PuffClouds.jsx';
 
@@ -60,18 +60,27 @@ const LAND_DIST = 14; // m from its talons to the spot: the landing (wings and f
 const LAND_TOUCH = 1.46; // s into the landing clip: the feet on the ground
 const LAND_SPEED = 6; // m/s at touchdown
 const WALK_SPEED = 0.7 * SCALE; // m/s the walk clip covers (its stride, at its size)
-const PERCH_MIN = 30, PERCH_MAX = 40; // s on the shore before it loses interest
 const IDLE_TURN = 1.2; // rad/s it turns on the spot to face the bird
 const WALK_REACH = 45; // m: the farthest it walks in one go
 const TAKEOFF_LIFT = 0.35; // s into the takeoff clip: the feet leave the ground
 const TAKEOFF_TIME = 1.6; // s of takeoff before it flies on
+const PERCH_MIN = 30, PERCH_MAX = 40; // s on the shore before it loses interest (if the bird stays in the water)
 const BORED_COOL = 25; // s after giving up before it looks for the bird again
+// Tree cover: under the forest canopy, or in among trees, the bird can't be got at. The hawk holds
+// back and circles over it (36 m round, at its prowling height) until it comes out.
+const COVER_CANOPY = 0.4; // the canopy at least this thick overhead…
+const COVER_UNDER = CANOPY_BOTTOM + 3; // …and the bird no higher than this over the ground (m)
+const COVER_TRUNKS = 3; // or at least this many tree trunks…
+const COVER_REACH = 8; // …within this many metres across the ground…
+const COVER_HIGH = 12; // …and the bird no higher than this over the ground (m)
+const COVER_LOOK = 0.2; // s between checks
 const WANDER = 4; // m/s the circle wanders
 const START_COOL = 45; // s before it first hunts (the start is quiet)
 
 // Hunting.
 const VIEW_CONE = THREE.MathUtils.degToRad(90); // its field of view (any distance)
 const VIEW_DOWN = THREE.MathUtils.degToRad(40); // the middle of its view: this far below its heading
+const KNOWN_ALT = 80; // m over the ground or sea: a bird this high is known wherever the hawk is
 const MEMORY = 8; // s out of sight (behind the planet's curve or a hill, under the water) before it forgets the bird
 const CLOUD_BLIND = 30; // m of cloud (puff after puff) between it and the bird: it can't see through that
 const GUESS_AHEAD = 3; // s: out of sight, it guesses the bird has gone on as it was going, up to this long
@@ -89,6 +98,13 @@ const SETUP_OFF = 35; // m
 const LINE_IN = Math.sin(THREE.MathUtils.degToRad(25));
 const LINE_OUT = Math.sin(THREE.MathUtils.degToRad(40));
 const SAFE_ALT = 60; // m: in a moon's beam and higher than this, the bird is safe from it
+// …but it doesn't give up: it circles under that moon, MOON_WAIT_ALT up, until the bird comes out of
+// the beam or off the moon (then after it), or for MOON_WAIT_MIN to MOON_WAIT_MAX seconds.
+const MOON_WAIT_ALT = 80; // m above sea level
+const MOON_RING = 45; // m round
+const MOON_WAIT_MIN = 120, MOON_WAIT_MAX = 180; // s
+// (what it can be doing when it breaks off for the moon)
+const MOON_FROM = new Set(['prowl', 'climb', 'stoop', 'strike', 'leave', 'wait', 'shore', 'perch']);
 const STOOP_MAX = 50.4; // m/s, wings folded
 const STOOP_ACC = 19.2; // m/s² gained in the stoop
 const STOOP_TURN = 1.4; // rad/s: how fast it can bend its stoop (a late swerve beats it)
@@ -122,6 +138,8 @@ export const HAWK = {
   mode: 'prowl', // prowl | climb (the chase) | stoop | strike | tumble | carry | leave | wait (high over a bird on land) | shore (coming down by a bird in the water) | perch (on the shore) | takeoff
   shore: null, // the spots on the shore it can stand on ({ dir, k }), the one it is going to or on (spot), the next walk (walkTo), how long it has been there (perchT), the idle left (idleT)
   after: 'prowl', // where it goes once the takeoff is done
+  covered: false, coverAge: 1, // the bird is under tree cover (checked every COVER_LOOK)
+  low: false, // circling low over the cover (not high over open ground)
   standOff: 0.4, // m from the ground up to its origin's level… (its toes' height over its origin, from the bones)
   pos: V(), vel: V(), dir: new THREE.Vector3(0, 0, 1), speed: PROWL_SPEED,
   centre: V(), // the middle of the circle it prowls (a unit direction from the planet's centre)
@@ -296,6 +314,21 @@ function nextWalk() {
   }
   return null;
 }
+/** The bird is under tree cover (see COVER_CANOPY). */
+function underCover(q) {
+  const d = upAt(q.pos, sh.w);
+  const h = radius(q.pos) - groundR(d);
+  if (h < COVER_UNDER && canopyMask(d) > COVER_CANOPY) return true;
+  if (h >= COVER_HIGH) return false;
+  let n = 0;
+  for (const o of obstacles()) {
+    if (o.rock) continue;
+    const reach = o.r + COVER_REACH;
+    if (Math.abs(o.p.x - q.pos.x) > reach || Math.abs(o.p.y - q.pos.y) > reach || Math.abs(o.p.z - q.pos.z) > reach + COVER_HIGH) continue;
+    if (flatten(sh.b.copy(o.p).sub(q.pos), d).length() < reach && ++n >= COVER_TRUNKS) return true;
+  }
+  return false;
+}
 /** The bird is in the water (afloat, wading deep or under). */
 const inWater = (q) => !!q && (q.under || (!!q.ground && PLANET.height(upAt(q.pos, sh.w)) < SEA - 0.5));
 function takeOff(after, cool) {
@@ -318,7 +351,21 @@ function step(dt) {
   // the way, not under the water) it knows where it is and which way it is going; out of sight, it
   // remembers where it was and guesses where it has got to, for a while.
   const q = huntable();
-  if (!q) H.aware = false;
+  // The bird gone up to a moon (on it, or in its beam): off to circle under that moon and wait.
+  const P = THREAT.player;
+  const atMoon = !!P && !P.broken && !(P.limp > 0) && !P.caught
+    && (!!P.ground?.isMoon || (radius(P.pos) - PLANET.radius > SAFE_ALT && inMoonBeam(P.pos) > 0.5));
+  let moonBound = H.mode === 'moon' || (H.mode === 'takeoff' && H.after === 'moon');
+  if (atMoon && H.aware && !moonBound && MOON_FROM.has(H.mode) && !(H.mode === 'strike' && H.hit)) {
+    H.moon = nearestMoon(P.pos);
+    H.moonT = 0;
+    H.moonLimit = MOON_WAIT_MIN + H.r() * (MOON_WAIT_MAX - MOON_WAIT_MIN);
+    if (H.mode === 'perch') takeOff('moon');
+    else setMode('moon');
+    moonBound = true;
+  }
+  if (moonBound) H.unseen = 0; // (it knows where the bird went)
+  else if (!q) H.aware = false;
   // (The clouds are checked ten times a second: there are thousands of puffs, and they move slowly.)
   if (q) middleOf(q, t.pm2);
   H.cloudAge = (H.cloudAge ?? 1) + dt;
@@ -337,6 +384,25 @@ function step(dt) {
     }
     else if ((H.unseen += dt) > MEMORY) H.aware = false;
   }
+  // Up over KNOWN_ALT the bird is known to it wherever it is (over the planet's curve, in cloud, cooling
+  // off or not): it goes after it. (To strike it still has to see it.)
+  if (q && !q.under && radius(q.pos) - PLANET.radius - Math.max(SEA, PLANET.height(upAt(q.pos, t.bu))) > KNOWN_ALT) {
+    if (!H.aware) { axisOf(q, H.seenAxis); H.cool = 0; }
+    H.aware = true;
+    H.unseen = 0;
+    H.seen.copy(t.pm2);
+    H.seenVel.copy(q.vel);
+    axisOf(q, t.ax);
+    if (t.ax.dot(H.seenAxis) < 0) t.ax.negate();
+    H.seenAxis.lerp(t.ax, 1 - Math.exp(-3 * dt)).normalize();
+  }
+  // On the shore it watches the water: as long as the bird is in it (even under), it knows where.
+  if (q && (H.mode === 'shore' || H.mode === 'perch') && inWater(q)) {
+    H.aware = true;
+    H.unseen = 0;
+    H.seen.copy(t.pm2);
+    H.seenVel.copy(q.vel);
+  }
   const p = H.aware && inSight ? q : null; // the bird, in sight now
   const guess = t.guess.copy(H.seen).addScaledVector(H.seenVel, Math.min(H.unseen, GUESS_AHEAD));
   const talon = t.a.copy(H.pos).add(H.talonOff);
@@ -349,8 +415,16 @@ function step(dt) {
   // waits high up, circling; by water it comes down on the shore (see 'shore').
   const landed = !!q && (!!q.ground || q.under);
   const wet = inWater(q);
-  if (H.aware && landed && (H.mode === 'climb' || H.mode === 'stoop' || (H.mode === 'strike' && !H.hit))) {
+  H.coverAge += dt;
+  if (H.coverAge >= COVER_LOOK) { H.coverAge = 0; H.covered = !!q && !q.under && underCover(q); }
+  // Under tree cover: never at it, whatever it is doing; circling over it, waiting.
+  if (H.aware && H.covered && !wet && (H.mode === 'climb' || H.mode === 'stoop' || (H.mode === 'strike' && !H.hit) || H.mode === 'shore')) {
+    H.low = true;
+    setMode('wait');
+  }
+  else if (H.aware && landed && (H.mode === 'climb' || H.mode === 'stoop' || (H.mode === 'strike' && !H.hit))) {
     H.shore = wet ? findShore(q.pos) : null;
+    H.low = false;
     setMode(H.shore ? 'shore' : 'wait');
   }
 
@@ -496,19 +570,21 @@ function step(dt) {
     // High up among the clouds, in wide circles over where it last saw the bird, until it flies
     // again (after it), goes into the water (down to the shore) or is forgotten.
     if (!H.aware) return setMode('prowl', 3);
-    if (q && !q.ground && !q.under) return setMode('climb');
+    if (q && !q.ground && !q.under && !H.covered) return setMode('climb');
+    if (H.low && !H.covered) H.low = false; // (out of the trees but on the ground: up to the clouds)
     if (wet && (H.timer > 2)) {
       H.shore = findShore(q.pos);
       if (H.shore) return setMode('shore');
       H.timer = 0;
     }
     const bu = upAt(H.seen, t.bu);
-    const goalR = Math.max(radius(H.seen) + WAIT_ABOVE, PLANET.radius + WAIT_ALT);
+    const goalR = Math.max(radius(H.seen) + WAIT_ABOVE, PLANET.radius + (H.low ? PROWL_ALT : WAIT_ALT));
+    const ring = H.low ? CIRCLE_R : WAIT_R;
     const C = t.c.copy(bu).multiplyScalar(goalR).add(PLANET.center).sub(H.pos);
     flatten(C, up);
     const d = C.length();
     C.divideScalar(Math.max(d, 1e-3));
-    want.crossVectors(up, C).addScaledVector(C, THREE.MathUtils.clamp((d - WAIT_R) / WAIT_R, -1, 1) * 1.2).normalize();
+    want.crossVectors(up, C).addScaledVector(C, THREE.MathUtils.clamp((d - ring) / ring, -1, 1) * 1.2).normalize();
     const climb = THREE.MathUtils.clamp((goalR - r) * 0.4, -4, 6);
     want.multiplyScalar(PROWL_SPEED).addScaledVector(up, climb).normalize();
     turnRate = 1;
@@ -543,11 +619,20 @@ function step(dt) {
       H.speed = 0;
     }
   } else if (H.mode === 'perch') {
-    // On the shore: standing, now and then walking along it to another spot, until it gives up.
+    // On the shore: standing, now and then walking along it to another spot, until it gives up
+    // (PERCH_MIN to PERCH_MAX). If the bird leaves the water before then, the hunt is on again
+    // (flying: after it; on land: circling over it).
     const S = H.shore;
     S.perchT += dt;
-    if (q && H.aware && !q.ground && !q.under) return takeOff('climb');
-    if (q && H.aware && q.ground && !wet) return takeOff('wait');
+    if (!q) {
+      H.aware = false;
+      return takeOff('prowl', BORED_COOL);
+    }
+    if (!wet) {
+      H.aware = true;
+      H.unseen = 0;
+      return takeOff(q.ground || H.covered ? 'wait' : 'climb');
+    }
     if (S.perchT > S.limit) {
       H.aware = false;
       return takeOff('prowl', BORED_COOL);
@@ -592,6 +677,38 @@ function step(dt) {
     const gr = groundR(upAt(H.pos, t.up));
     H.pos.copy(t.up).multiplyScalar(gr - H.standOff).add(PLANET.center);
     return;
+  } else if (H.mode === 'moon') {
+    // Circling under the moon the bird went to, MOON_WAIT_ALT up, until it comes back down.
+    H.moonT += dt;
+    if (!P || P.caught || P.broken || P.limp > 0) {
+      H.aware = false;
+      return setMode('prowl', 3);
+    }
+    if (q) {
+      // Out of the beam / off the moon: after it again.
+      H.aware = true;
+      H.unseen = 0;
+      H.seen.copy(t.pm2);
+      H.seenVel.copy(q.vel);
+      axisOf(q, H.seenAxis);
+      return setMode('climb');
+    }
+    if (H.moonT > H.moonLimit) {
+      H.aware = false;
+      return setMode('prowl', BORED_COOL);
+    }
+    const mu = t.bu.copy(H.moon.center).sub(PLANET.center).normalize();
+    const goalR = PLANET.radius + MOON_WAIT_ALT;
+    const C = t.c.copy(mu).multiplyScalar(goalR).add(PLANET.center).sub(H.pos);
+    flatten(C, up);
+    const d = C.length();
+    C.divideScalar(Math.max(d, 1e-3));
+    want.crossVectors(up, C).addScaledVector(C, THREE.MathUtils.clamp((d - MOON_RING) / MOON_RING, -1, 1) * 1.2).normalize();
+    const climb = THREE.MathUtils.clamp((goalR - r) * 0.4, -4, 6);
+    want.multiplyScalar(PROWL_SPEED).addScaledVector(up, climb).normalize();
+    turnRate = 1;
+    H.flapping = climb > 1.5;
+    H.speed += (PROWL_SPEED - H.speed) * (1 - Math.exp(-1.5 * dt));
   } else if (H.mode === 'takeoff') {
     // Off the ground: a few steps of the takeoff, then up and away.
     const lifting = H.timer > TAKEOFF_LIFT;
@@ -616,6 +733,7 @@ function step(dt) {
     H.speed += (CLIMB_SPEED - H.speed) * (1 - Math.exp(-1.5 * dt));
     if (H.timer > LEAVE_TIME) {
       if (!H.aware) setMode('prowl');
+      else if (H.covered) { H.low = true; setMode('wait'); }
       else if (!landed) setMode('climb');
       else {
         H.shore = wet ? findShore(q.pos) : null;

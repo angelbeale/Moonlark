@@ -165,6 +165,9 @@ function setupWingGlow(scene) {
  * barely moving (hovering on beating wings) it stays level instead. Positive = nose down. */
 function flightPitch(state, speed) {
   const airspeed = Math.hypot(speed, state.vUp);
+  // Under water the body lies along the way it's going, never steeper than 45°: level swimming
+  // along, nose down diving (C), nose up rising back to the surface.
+  if (state.under) return clamp(-Math.atan2(state.vUp, Math.max(speed, 1e-3)) * THREE.MathUtils.smoothstep(airspeed, 0.3, 1.5), -0.785, 0.785);
   const path = -Math.atan2(state.vUp, Math.max(speed, 1e-3)) - (state.aoa || 0);
   // Tucking into a dive tips the nose over even while still slow (the moon's weak pull is slow to
   // build speed): then it points down at least as steeply as the dive will go (45°).
@@ -187,6 +190,24 @@ function makeTuck(take) {
     return new tr.constructor(tr.name, [0, 1], [...a, ...b]);
   });
   return new THREE.AnimationClip('tuck', 1, tracks);
+}
+/** Swimming under water: the artist's dive, its underwater stroke (two kicks, frames 1753–1781,
+ * which loop cleanly), turned level: the pelvis and lower spine held as when afloat (the dive has
+ * them pitched ~100° head down), everything else (wings, neck, kicking legs) as the dive has it. */
+const LEVEL_BONE = /^cormorant_(Pelvis|Spine1)_bone\.quaternion$/;
+function makeUnderSwim(take) {
+  const dive = makeClip(take, 'underSwim', { from: 1753, to: 1781, kind: 'water' });
+  const swim = makeClip(take, 'swim', CLIPS.swim);
+  dive.tracks = dive.tracks.map((tr) => {
+    // The plunge's travel (the body going down) is the physics' to do: held in place, or the bird
+    // would sink and jump back up every loop.
+    if (tr.name === ROOT) return new tr.constructor(tr.name, [0, dive.duration], [REST_X, REST_Y, FLOAT_Z, REST_X, REST_Y, FLOAT_Z]);
+    const level = LEVEL_BONE.test(tr.name) && swim.tracks.find((s) => s.name === tr.name);
+    if (!level) return tr;
+    const q = Array.from(level.values.slice(6 * 4, 7 * 4)); // (afloat, frame 1251)
+    return new tr.constructor(tr.name, [0, dive.duration], [...q, ...q]);
+  });
+  return dive;
 }
 
 /* ---------- Component ---------- */
@@ -221,6 +242,8 @@ function Model({ refs }) {
     actions.tuck = mixer.clipAction(makeTuck(animations[0]));
     actions.tuck.setLoop(THREE.LoopOnce, 1);
     actions.tuck.clampWhenFinished = true;
+    actions.underSwim = mixer.clipAction(makeUnderSwim(animations[0]));
+    actions.underSwim.setLoop(THREE.LoopRepeat, Infinity);
     actions.idle.play();
     setupWingGlow(scene);
     refs.bird.current = { mixer, actions, current: 'idle' };
@@ -316,8 +339,7 @@ export function animateCharacter(refs, state, dt) {
       }
     }
     if (!grounded && mem.wasGround && state.rising && !under) mem.shot = 'takeoff';
-    if (under && !mem.wasUnder) mem.shot = 'dive';
-    if (!under && mem.wasUnder && floating) mem.shot = 'emerge';
+    // (Going under and coming up: no plunge or emerge one-shots; they swing the body through ~90°.)
   }
   mem.air = grounded ? 0 : mem.air + dt;
   mem.wasGround = grounded;
@@ -340,8 +362,11 @@ export function animateCharacter(refs, state, dt) {
     want = 'glide';
     rate = 0.12;
   } else if (under) {
-    want = speed > 0.5 ? 'swim' : 'float';
-    rate = clamp(speed / SWIM_SPEED, 0.7, 2.2);
+    // Under water: the dive's stroke, level, the feet kicking while swimming (WASD or C); let go
+    // and it holds still as it rises.
+    want = 'underSwim';
+    rate = state.kicking ? clamp(Math.hypot(speed, state.vUp) / SWIM_SPEED, 0.9, 3.5) : 0;
+    fade = 0.3;
   } else if (floating) {
     if (speed > 0.4) {
       want = turning ? `swim${side}` : 'swim';

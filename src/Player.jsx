@@ -131,8 +131,21 @@ const LAND_LEAD = 0.3; // s: the landing animation starts this long before touch
 const LAND_MIN_H = 2; // ...but no lower than this (m), so slow landings still flare...
 const LAND_MAX_H = 9; // ...and no higher than this (m)
 const PLUNGE_SPEED = 9; // hit deep water faster than this from the air and you go under
-const SWIM_DOWN = 7; // m/s² of paddling down while diving (C)
-const BUOYANCY = 2.2; // upward push under water, in multiples of gravity (when not diving)
+const BUOYANCY_NET = 1.2; // the buoyancy beats gravity by this (in g)
+// Under water, flying turned over. C (or a swipe down, SWIPE_BEAT long) swims you down, nose first
+// (DIVE_SWIM_*), against the buoyancy (which beats gravity by 1.2 g).
+// WASD (or a finger down) swims you along, gliding up at SWIM_GLIDE (the buoyancy held off the way
+// the wings hold off gravity). Nothing for SURFACE_DELAY and the buoyancy takes you back up.
+// C swims you down, nose first, along your heading at DIVE_SWIM_GAMMA, easing to DIVE_SWIM_SPEED.
+const DIVE_SWIM_GAMMA = THREE.MathUtils.degToRad(45);
+const DIVE_SWIM_SPEED = 3.5; // m/s
+const DIVE_SWIM_EASE = 3; // /s
+const SWIM_PUSH = 12; // m/s² along, with WASD (about 7 m/s against the water drag; user: 2x the first 6, after trying 3x)
+const SWIM_GLIDE = THREE.MathUtils.degToRad(5); // the glide's gentle rise
+const SURFACE_DELAY = 0.2; // s
+const RISE_GAMMA = THREE.MathUtils.degToRad(45); // the rise to the surface: the nose-dive turned over
+const RISE_TURN = 2.5; // /s: how fast the way you're going bends round to it
+const BUOYANCY = 1 + BUOYANCY_NET; // upward push under water, in multiples of gravity (when not diving)
 
 /** Project v onto the plane perpendicular to up and normalize, with a fallback if degenerate. */
 // The crocodiles' bodies: solid. Land on one's back and you stand there, carried along as it
@@ -220,6 +233,7 @@ function spawnState() {
     divesSeen: TOUCH.dives, // swipes down already acted on
     pressesSeen: TOUCH.presses,
     touchDive: false, // diving from a swipe down
+    strokeLeft: 0, // s of the current swipe-down stroke in the water still to go
     beatLeft: 0, // s of the current swipe's wing beat still to go
     diving: false, // airborne with hands off: nosing down toward the ground
     broken: 0, // seconds since crashing (0 = in one piece)
@@ -686,8 +700,13 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     }
     if (TOUCH.dives !== s.divesSeen) {
       s.divesSeen = TOUCH.dives;
-      s.touchDive = true;
+      // In deep water (afloat or under), a stroke down; in the air, a nose-dive.
+      const afloat = s.ground === PLANET && !s.onRock && SEA - PLANET.height(rel.copy(s.pos).normalize()) > FLOAT_DEPTH;
+      if (s.under || afloat) s.strokeLeft = SWIPE_BEAT;
+      else s.touchDive = true;
     }
+    const stroke = s.strokeLeft > 0;
+    s.strokeLeft = Math.max(0, s.strokeLeft - dt);
     if (s.ground || TOUCH.beats !== s.beatsSeen) s.touchDive = false;
     const fingerFwd = k !== NO_KEYS && TOUCH.fingers > 0 && !s.touchDive ? 1 : 0;
     const ix = (k.KeyD || k.ArrowRight ? 1 : 0) - (k.KeyA || k.ArrowLeft ? 1 : 0);
@@ -695,11 +714,11 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const planetDir = rel.copy(s.pos).normalize();
     const waterDepth = SEA - PLANET.height(planetDir); // > 0 where the ground is under water
     const inWater = s.ground === PLANET && !s.onRock && waterDepth > 0.2; // (not standing on a rock in it)
-    // Deep water: you float on the surface. Hold C to dive; let go and you bob back up.
+    // Deep water: you float on the surface. C (or a swipe down) takes you under; see DIVE_SWIM_GAMMA.
     const seaR = PLANET.radius + SEA;
     const diveKey = !!(k.KeyC || k.ControlLeft || k.ControlRight);
     if (s.under && waterDepth <= FLOAT_DEPTH) s.under = false; // paddled into the shallows
-    if (!s.under && diveKey && s.ground === PLANET && !s.onRock && waterDepth > FLOAT_DEPTH) {
+    if (!s.under && (diveKey || stroke) && s.ground === PLANET && !s.onRock && waterDepth > FLOAT_DEPTH) {
       s.under = true;
       s.ground = null;
       s.vel.addScaledVector(up, -3);
@@ -767,9 +786,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       // Its forward speed bends round into speed straight down, and nothing slows the fall.
       // Beyond the atmosphere there is nothing to fly on: the bird always noses over toward the planet.
       s.inSpace = s.pos.length() > ATMOSPHERE_RADIUS && moonA <= 0;
-      // Letting go doesn't dive at once: the bird glides on for DIVE_DELAY first (a swipe down dives now).
+      // Letting go doesn't dive at once: the bird glides on for DIVE_DELAY first (a swipe down, or C held, dives now).
       s.handsOff = hasInput || space ? 0 : (s.handsOff || 0) + dt;
-      s.diving = !s.limp && !s.under && (s.inSpace || (air > 1e-4 && (s.touchDive || s.handsOff >= DIVE_DELAY)));
+      s.diving = !s.limp && !s.under && (s.inSpace || (air > 1e-4 && (s.touchDive || diveKey || s.handsOff >= DIVE_DELAY)));
       // The change between gliding and diving is eased: the wings fold over DIVE_EASE seconds and
       // open again in DIVE_OPEN.
       const free = !s.limp && !s.under;
@@ -1004,14 +1023,47 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       if (away > 0) s.vel.addScaledVector(rel, -away * (1 - Math.exp(-LIMP_BRAKE * dt)));
     }
     if (s.under) {
-      // Under water: paddle along with WASD, hold C to go deeper, otherwise float back up.
-      s.vel.addScaledVector(up, (diveKey ? -SWIM_DOWN : gMag * gMult * BUOYANCY) * dt);
-      s.vel.multiplyScalar(Math.exp(-1.6 * dt)); // water drag
-      if (hasInput && !standing) s.vel.addScaledVector(wish, 6 * dt);
+      // Under water: flying turned over (see DIVE_SWIM_GAMMA).
+      const pushDown = diveKey || stroke;
+      s.swimIdle = pushDown || hasInput ? 0 : (s.swimIdle || 0) + dt;
+      const lift = gMag * gMult * BUOYANCY;
+      if (pushDown) {
+        // Diving down: the buoyancy held off, the way you're going eased to DIVE_SWIM_SPEED, nose
+        // first along your heading at DIVE_SWIM_GAMMA (WASD steering the heading as they push).
+        s.vel.addScaledVector(up, gMag * gMult * dt); // (gravity: in the buoyancy)
+        const head = tmp.across.copy(hasInput ? wish : s.fwd).addScaledVector(up, -(hasInput ? wish : s.fwd).dot(up)).normalize();
+        const goal = head.multiplyScalar(Math.cos(DIVE_SWIM_GAMMA) * DIVE_SWIM_SPEED).addScaledVector(up, -Math.sin(DIVE_SWIM_GAMMA) * DIVE_SWIM_SPEED);
+        s.vel.lerp(goal, 1 - Math.exp(-DIVE_SWIM_EASE * dt));
+      }
+      else if (s.swimIdle < SURFACE_DELAY) {
+        // Gliding along: the buoyancy only holds off gravity, and the way up eases to the glide's rise.
+        s.vel.addScaledVector(up, gMag * gMult * dt);
+        const rise = s.vel.dot(up);
+        const across = Math.sqrt(Math.max(0, s.vel.lengthSq() - rise * rise));
+        const goal = hasInput ? across * Math.tan(SWIM_GLIDE) : rise;
+        s.vel.addScaledVector(up, (goal - rise) * (1 - Math.exp(-2 * dt)));
+      }
+      else {
+        // Hands off: back up to the surface, the nose-dive turned over. The way you're going bends
+        // round to RISE_GAMMA up (still on along your heading), and the buoyancy speeds you along it.
+        s.vel.addScaledVector(up, gMag * gMult * dt); // (gravity is in the buoyancy below)
+        const rise = s.vel.dot(up);
+        const head = tmp.across.copy(s.vel).addScaledVector(up, -rise);
+        if (head.lengthSq() < 0.04) head.copy(s.fwd);
+        head.normalize();
+        const goal = head.multiplyScalar(Math.cos(RISE_GAMMA)).addScaledVector(up, Math.sin(RISE_GAMMA));
+        let v = s.vel.length();
+        const way = v > 0.1 ? tmp.heading.copy(s.vel).divideScalar(v) : tmp.heading.copy(goal);
+        way.lerp(goal, 1 - Math.exp(-RISE_TURN * dt)).normalize();
+        v += (lift - gMag * gMult) * dt;
+        s.vel.copy(way).multiplyScalar(v);
+      }
+      if (!pushDown) s.vel.multiplyScalar(Math.exp(-1.6 * dt)); // water drag (diving eases to its own speed)
+      if (hasInput && !standing && !pushDown) s.vel.addScaledVector(wish, SWIM_PUSH * dt);
     }
     s.pos.addScaledVector(s.vel, dt);
     // Back at the surface: afloat again.
-    if (s.under && !diveKey && rel.copy(s.pos).sub(PLANET.center).length() >= seaR - 0.05) s.under = false;
+    if (s.under && !diveKey && !stroke && rel.copy(s.pos).sub(PLANET.center).length() >= seaR - 0.05) s.under = false;
 
     // Ground collision against every body, using the same height functions as their meshes.
     const prevGround = s.ground;
@@ -1245,6 +1297,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         grounded,
         floating,
         under: s.under,
+        kicking: s.under && !(s.swimIdle > 0), // swimming under water (WASD or C): the feet kick
         speed: hSpeed,
         vUp: s.vel.dot(up),
         jetting: jetOn,

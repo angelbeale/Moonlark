@@ -18,12 +18,13 @@ const HINTS = TOUCH.device
       { id: 'hold', keys: [], label: 'Hold', text: 'a finger down to move and glide' },
       { id: 'drag', keys: [], label: 'Drag', text: 'left and right to steer' },
       { id: 'space', keys: [], label: 'Swipe up', text: 'to jump and fly' },
-      { id: 'dive', keys: [], label: 'Swipe down', text: 'to nose dive' },
+      { id: 'dive', keys: [], label: 'Swipe down', text: 'to nose dive and swim under' },
     ]
   : [
       { id: 'wasd', keys: ['KeyW', 'KeyA', 'KeyS', 'KeyD'], label: 'W A S D', text: 'move and glide' },
       { id: 'mouse', keys: [], label: 'Mouse', text: 'steer' },
       { id: 'space', keys: ['Space'], label: 'Spacebar', text: 'jump and fly' },
+      { id: 'dive', keys: ['KeyC'], label: 'C', text: 'nose dive and swim under' },
     ];
 
 /** The controls, shown when play begins: each one goes half a second after it's first used, all of them after 10 s. */
