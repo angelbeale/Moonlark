@@ -167,10 +167,26 @@ function flightPitch(state, speed) {
   const airspeed = Math.hypot(speed, state.vUp);
   const path = -Math.atan2(state.vUp, Math.max(speed, 1e-3)) - (state.aoa || 0);
   // Tucking into a dive tips the nose over even while still slow (the moon's weak pull is slow to
-  // build speed): then it points down at least as steeply as the dive will go.
+  // build speed): then it points down at least as steeply as the dive will go (45°).
   const dm = state.diveMix || 0;
   const w = Math.max(THREE.MathUtils.smoothstep(airspeed, 4, 10), dm);
-  return clamp(Math.max(path * w, 1.35 * dm), -0.9, 1.45);
+  return clamp(Math.max(path * w, 0.785 * dm), -0.9, 1.45);
+}
+
+/** The dive's wings: from the glide's spread wings (time 0) to folded against the body as when
+ * standing (time 1), the rest of the body held in the glide. Scrubbed by how far into the dive. */
+const WING_BONE = /_(Clav|Humerus|Ulna|Aula|PF\d|Pollex|SF\d)_bone\./;
+function makeTuck(take) {
+  const glide = makeClip(take, 'glide', CLIPS.glide);
+  const idle = makeClip(take, 'idle', CLIPS.idle);
+  const tracks = glide.tracks.map((tr) => {
+    const n = tr.getValueSize();
+    const a = Array.from(tr.values.slice(0, n));
+    const src = WING_BONE.test(tr.name) && idle.tracks.find((s) => s.name === tr.name);
+    const b = src ? Array.from(src.values.slice(0, n)) : a;
+    return new tr.constructor(tr.name, [0, 1], [...a, ...b]);
+  });
+  return new THREE.AnimationClip('tuck', 1, tracks);
 }
 
 /* ---------- Component ---------- */
@@ -202,6 +218,9 @@ function Model({ refs }) {
       a.clampWhenFinished = true;
       actions[name] = a;
     }
+    actions.tuck = mixer.clipAction(makeTuck(animations[0]));
+    actions.tuck.setLoop(THREE.LoopOnce, 1);
+    actions.tuck.clampWhenFinished = true;
     actions.idle.play();
     setupWingGlow(scene);
     refs.bird.current = { mixer, actions, current: 'idle' };
@@ -349,6 +368,11 @@ export function animateCharacter(refs, state, dt) {
     want = turning ? `fly${side}` : 'flap';
     rate = 1.1;
     fade = 0.3;
+  } else if ((state.diveMix || 0) > 0.02) {
+    // Nosing over into a dive: the spread wings fold against the body as the dive deepens.
+    want = 'tuck';
+    rate = 0;
+    fade = 0.3;
   } else {
     // Otherwise gliding, WASD or not: the turns show as a bank.
     want = 'glide';
@@ -387,6 +411,10 @@ export function animateCharacter(refs, state, dt) {
   }
 
   play(b, want, rate, fade);
+  if (want === 'tuck') {
+    const dm = state.diveMix;
+    b.actions.tuck.time = dm * dm * (3 - 2 * dm); // eased like the dive itself
+  }
   if (approaching) b.actions.landing.time = mem.approachP * LAND_TOUCH;
   else if (mem.landSeek != null) {
     if (b.current === 'landing') b.actions.landing.time = Math.max(b.actions.landing.time, mem.landSeek);

@@ -45,7 +45,8 @@ const smooth = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1
 /* ---------- How much cloud lies between two points (for the hawk: Hawk.jsx) ---------- */
 // The puffs where they are (in the field's own, unturned frame) and the turn that takes world
 // points back into it: set by PuffClouds.
-export const CLOUD_FIELD = { puffs: null, unturn: new THREE.Quaternion() };
+export const CLOUD_FIELD = { puffs: null, unturn: new THREE.Quaternion(), turn: new THREE.Quaternion() };
+const RAIN_CUT = new THREE.Vector2(Math.cos(RAIN_OUTER + 0.1), Math.cos(RAIN_INNER * 0.7)); // storm cloud: from … to (cosines)
 const PUFF_CORE = 0.6; // of a puff's size: the part of it you can't see through
 const ca = new THREE.Vector3(), cb = new THREE.Vector3(), co = new THREE.Vector3();
 /** Metres of cloud along the line from a to b: through every puff it crosses, overlapping ones
@@ -71,6 +72,72 @@ export function cloudDepth(a, b) {
     if (t1 > t0) depth += t1 - t0;
   }
   return depth;
+}
+
+/* ---------- The colour of the clouds near a point (for the hawk's underside: Hawk.jsx) ---------- */
+// The same light as the cloud shader below works out for a puff (sun, golden hour, height in its
+// cloud, night, rain, storm), for the few puffs nearest the point, weighted toward the nearest.
+const NEAR_N = 6;
+const cp = new THREE.Vector3(), cw = new THREE.Vector3(), cu = new THREE.Vector3(), cn = new THREE.Vector3();
+const near = Array.from({ length: NEAR_N }, () => ({ d2: Infinity, p: null }));
+const mixv = (a, b, t) => a + (b - a) * t;
+function puffColour(p, cam, out) {
+  cw.copy(p.pos).applyQuaternion(CLOUD_FIELD.turn); // where it is now
+  cu.copy(cw).normalize();
+  const sunH = cu.dot(SUN_DIR), hn = p.hn;
+  cn.copy(cu).multiplyScalar(p.size * 0.3).add(cp.copy(p.pos).sub(p.centre).applyQuaternion(CLOUD_FIELD.turn)).normalize(); // its outward side
+  let diff = Math.min(1, Math.max(0, cn.dot(SUN_DIR) * 0.55 + 0.45));
+  diff = smooth(0.12, 0.95, diff * diff);
+  const gold = 1 - smooth(0, 0.95, sunH);
+  const w = hn > 0.5 ? [[1, 0.36, 0.06], [1, 0.56, 0.18], hn * 2 - 1] : [[0.95, 0.15, 0.05], [1, 0.36, 0.06], hn * 2];
+  const warm = [0, 1, 2].map((i) => mixv(w[0][i], w[1][i], w[2]));
+  const low = smooth(-0.03, 0.14, sunH), bright = mixv(2.7, 1.7, gold);
+  const sunCol = [1, 0.95, 0.88].map((c, i) => mixv(c, warm[i], 0.1 + 0.9 * gold) * mixv([1, 0.4, 0.25][i], 1, low) * bright);
+  const ambDay = [0, 1, 2].map((i) => mixv([0.17, 0.25, 0.42][i], [0.2, 0.17, 0.36][i], gold));
+  const amb = [0, 1, 2].map((i) => mixv([0.3, 0.18, 0.28][i], ambDay[i], smooth(0, 0.25, sunH)) * (0.3 + 0.75 * hn));
+  const cosSun = Math.max(cp.copy(cw).sub(cam).normalize().dot(SUN_DIR), 0);
+  const phase = 0.6 + 0.8 * cosSun ** 5 + 0.3 * cosSun ** 32;
+  const nightK = smooth(-0.06, 0.22, sunH);
+  const storm = smooth(RAIN_CUT.x, RAIN_CUT.y, cu.dot(RAIN_CENTRE));
+  const mist = [WEATHER.mist.r, WEATHER.mist.g, WEATHER.mist.b];
+  for (let i = 0; i < 3; i++) {
+    let c = sunCol[i] * diff * mixv(0.3, 1, hn) * phase * mixv(0.6, 0.85, gold) + amb[i] * (1 - 0.65 * diff * gold);
+    c += sunCol[i] * mixv(1, [1, 0.72, 0.38][i], gold) * (cosSun ** 6 * 0.35 * (1 - 0.5 * hn) + gold * diff * 0.2);
+    const nightCol = [0.075, 0.085, 0.12][i] * (0.65 + 0.35 * hn) * (0.85 + 0.3 * diff);
+    c = mixv(nightCol, c, nightK);
+    c = mixv(c, mist[i], WEATHER.rain * 0.9);
+    const st = [0.07, 0.08, 0.1][i] * (0.6 + 0.8 * hn) * (0.75 + 0.6 * diff) * (0.25 + 0.75 * smooth(-0.1, 0.3, sunH));
+    out[i] = mixv(c, st, storm * 0.85);
+  }
+  return out;
+}
+const one = [0, 0, 0];
+export const CLOUD_NEAR = { dist: Infinity }; // m from the point to the nearest cloud's edge (set by cloudColourNear)
+/** The colour (linear, unnormalised) of the clouds nearest the world point at, seen from cam. */
+export function cloudColourNear(at, cam, out) {
+  const F = CLOUD_FIELD;
+  if (!F.puffs) return null;
+  ca.copy(at).applyQuaternion(F.unturn);
+  for (const n of near) { n.d2 = Infinity; n.p = null; }
+  for (const p of F.puffs) {
+    const d2 = p.pos.distanceToSquared(ca);
+    if (d2 >= near[NEAR_N - 1].d2) continue;
+    let i = NEAR_N - 1;
+    while (i > 0 && near[i - 1].d2 > d2) { near[i].d2 = near[i - 1].d2; near[i].p = near[i - 1].p; i--; }
+    near[i].d2 = d2; near[i].p = p;
+  }
+  let wsum = 0;
+  out.setRGB(0, 0, 0);
+  CLOUD_NEAR.dist = Infinity;
+  for (const n of near) {
+    if (!n.p) continue;
+    CLOUD_NEAR.dist = Math.min(CLOUD_NEAR.dist, Math.sqrt(n.d2) - n.p.size * PUFF_CORE);
+    const w = 1 / (n.d2 + 25);
+    puffColour(n.p, cam, one);
+    out.r += one[0] * w; out.g += one[1] * w; out.b += one[2] * w;
+    wsum += w;
+  }
+  return wsum > 0 ? out.multiplyScalar(1 / wsum) : null;
 }
 
 /** Lay out every puff: position, size, height in its cloud, its cloud's middle, look. */
@@ -347,6 +414,7 @@ export default function PuffClouds() {
     const u = material.uniforms;
     wind.t += dt;
     wind.q.setFromAxisAngle(WIND_AXIS, wind.t * WIND_RATE);
+    CLOUD_FIELD.turn.copy(wind.q);
     CLOUD_FIELD.unturn.copy(wind.q).invert();
     u.uWind.value.setFromMatrix4(wind.m4.makeRotationFromQuaternion(wind.q));
     const r = camera.position.length();

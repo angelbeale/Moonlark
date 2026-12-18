@@ -25,10 +25,10 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 // clip, built into eagle.glb from the pack in Blender (the .blend's model and materials, the in-place
 // animations, web-sized textures).
 const MODEL_URL = `${import.meta.env.BASE_URL}models/eagle.glb`;
-import { PLANET, SEA, rng, inMoonBeam } from './world.js';
+import { PLANET, SEA, SUN_DIR, rng, inMoonBeam } from './world.js';
 import { THREAT } from './threats.js';
 import { LoadedMark } from './loaded.js';
-import { cloudDepth, CLOUD_FIELD } from './PuffClouds.jsx';
+import { cloudDepth, cloudColourNear, CLOUD_FIELD, CLOUD_NEAR } from './PuffClouds.jsx';
 
 const SCALE = 7.8; // the eagle model is life size (3.4 m across its spread wings): ×7.8 is six times the bird (the cormorant ×3)
 
@@ -36,6 +36,7 @@ const SCALE = 7.8; // the eagle model is life size (3.4 m across its spread wing
 const PROWL_ALT = 60; // m above sea level
 const PROWL_SPEED = 15.6; // m/s
 const CIRCLE_R = 36; // m
+const WAIT_ABOVE = 30; // m: waiting over a landed bird, at least this far above it
 const WANDER = 4; // m/s the circle wanders
 const START_COOL = 45; // s before it first hunts (the start is quiet)
 
@@ -85,11 +86,11 @@ const LEAVE_TIME = 2.5; // s flapping away after a miss
 const ATTACK_REACH = 0.55; // s into the attack clip: wings swept back, legs thrown forward, talons open
 
 const V = () => new THREE.Vector3();
-const t = { c2: V(), c3: V(), c4: V(), bu: V(), setup: V(), ax: V(), pm2: V(), guess: V(), up: V(), a: V(), b: V(), c: V(), aim: V(), gap: V(), axis: V(), x: V(), y: V(), f: V(), m: new THREE.Matrix4(), q: new THREE.Quaternion(), q2: new THREE.Quaternion(), pm: V() };
+const t = { c2: V(), c3: V(), c4: V(), bu: V(), setup: V(), ax: V(), pm2: V(), guess: V(), up: V(), a: V(), b: V(), c: V(), aim: V(), gap: V(), axis: V(), x: V(), y: V(), f: V(), m: new THREE.Matrix4(), q: new THREE.Quaternion(), q2: new THREE.Quaternion(), pm: V(), col: new THREE.Color() };
 
 /** Everything about the hawk (exposed as window.hawk with ?debug). */
 export const HAWK = {
-  mode: 'prowl', // prowl | climb (the chase) | stoop | strike | tumble | carry | leave
+  mode: 'prowl', // prowl | climb (the chase) | stoop | strike | tumble | carry | leave | wait (over a landed bird)
   pos: V(), vel: V(), dir: new THREE.Vector3(0, 0, 1), speed: PROWL_SPEED,
   centre: V(), // the middle of the circle it prowls (a unit direction from the planet's centre)
   cool: START_COOL, timer: 0, placed: false,
@@ -224,6 +225,10 @@ function step(dt) {
   H.flapping = false;
   let turnRate = 0.9;
   const want = t.b; // the way it wants to go (unit)
+  // A bird on the ground (or afloat) is left alone: the attack is broken off and it circles
+  // overhead, waiting for it to take off again.
+  const landed = !!q && !!q.ground;
+  if (H.aware && landed && (H.mode === 'climb' || H.mode === 'stoop' || (H.mode === 'strike' && !H.hit))) setMode('wait');
 
   if (H.mode === 'prowl') {
     // The circle wanders: along a heading that turns about at random.
@@ -363,13 +368,30 @@ function step(dt) {
       H.prey = null;
       setMode('prowl', COOL_CATCH);
     }
+  } else if (H.mode === 'wait') {
+    // Circling over where it last saw the bird, WAIT_ABOVE over it at least (normally at its
+    // prowling height), until it flies again or is forgotten.
+    if (!H.aware) return setMode('prowl', 3);
+    if (q && !q.ground && !q.under) return setMode('climb');
+    const bu = upAt(H.seen, t.bu);
+    const goalR = Math.max(radius(H.seen) + WAIT_ABOVE, PLANET.radius + PROWL_ALT);
+    const C = t.c.copy(bu).multiplyScalar(goalR).add(PLANET.center).sub(H.pos);
+    flatten(C, up);
+    const d = C.length();
+    C.divideScalar(Math.max(d, 1e-3));
+    want.crossVectors(up, C).addScaledVector(C, THREE.MathUtils.clamp((d - CIRCLE_R) / CIRCLE_R, -1, 1) * 1.2).normalize();
+    const climb = THREE.MathUtils.clamp((goalR - r) * 0.4, -4, 5);
+    want.multiplyScalar(PROWL_SPEED).addScaledVector(up, climb).normalize();
+    turnRate = 1.2;
+    H.flapping = climb > 1.5;
+    H.speed += (PROWL_SPEED - H.speed) * (1 - Math.exp(-1.5 * dt));
   } else if (H.mode === 'leave') {
     // Away and back up after a miss (or an aborted stoop), then round again if it still knows where the bird is.
     want.copy(flatten(t.c.copy(H.dir), up)).normalize().addScaledVector(up, 0.6).normalize();
     turnRate = 1.2;
     H.flapping = true;
     H.speed += (CLIMB_SPEED - H.speed) * (1 - Math.exp(-1.5 * dt));
-    if (H.timer > LEAVE_TIME) setMode(H.aware ? 'climb' : 'prowl');
+    if (H.timer > LEAVE_TIME) setMode(!H.aware ? 'prowl' : landed ? 'wait' : 'climb');
   }
 
   turnToward(H.dir, want, turnRate * dt);
@@ -392,28 +414,73 @@ function keepAbove(up) {
   }
 }
 
-/* ---------- The look: the eagle's own colour textures, its underside glowing ---------- */
-// Belly, underwings and tail glow white with a hint of the clouds' pink: every surface that faces
-// down from the bird's body (by its normal, so the feathers' own detail shows in the glow).
-const GLOW_COL = new THREE.Color(1.0, 0.86, 0.9);
-const UNDER_GLOW = 0.55; // added light on the underside
-const UNDER_PALE = 0.45; // how far the underside's own colour is lifted toward the glow colour
-const under = { uDown: { value: new THREE.Vector3(0, -1, 0) }, uGlow: { value: GLOW_COL } }; // uDown: the body's down, in view space
+const HAWK_DEBUG = new URLSearchParams(location.search).has('debug');
+
+/* ---------- The look: the eagle's own colours above, the clouds' below ---------- */
+// Seen from below, the hawk's underside (belly, underwings, tail: every surface facing down from
+// its body) takes the very colour of the clouds around it, brightness and all, so it melts into
+// them. The clouds look luminous because they are lit as if light passes through them, so the
+// underside is painted that way too: not lit like a solid, but given the clouds' own colour as
+// worked out for the puffs nearest it (the same sum the cloud shader does, seen from the camera),
+// with the feathers' light and dark faintly showing; the sun shining through the wings when it is
+// behind the bird (as the clouds glow at their edges); and a soft brighter rim like a cloud's.
+// The clouds and the eagle both pass through the same tone mapping at the end, so the same colour
+// here is the same colour on screen.
+const MATCH = 1; // 0 the eagle's own colours … 1 the underside fully cloud-matched
+// Away from the clouds it is just itself: fully matched within MATCH_NEAR of a cloud's edge, its
+// own colours again beyond MATCH_FAR (easing along with the colour).
+const MATCH_NEAR = 15; // m
+const MATCH_FAR = 60; // m
+const FEATHER_DETAIL = 0.15; // ± the feathers' light and dark show through the cloud colour
+// Slight variation across the feathers: soft patches a little lighter or darker, a little warmer
+// or cooler (fixed to the texture, so they move with the feathers instead of swimming over them).
+const VARY_SCALE = 22; // patches across the texture (larger: smaller patches)
+const VARY_BRIGHT = 0.08; // ± brightness
+const VARY_HUE = 0.06; // ± warm (toward red) … cool (toward blue)
+const SHINE = 0.8; // the sun through the wings, against the light
+const SHINE_SHARP = 6; // how close to the sun you must look for it
+const RIM = 0.25; // the soft brighter rim
+const CLOUD_LOOK = 0.2; // s between looks at the clouds
+const CLOUD_BLEND = 1; // s: how slowly the underside follows a change of cloud colour
+const CLOUD_COL = new THREE.Color(0.55, 0.5, 0.52); // the clouds' colour, eased (a soft grey until they're in)
+const cloudGoal = new THREE.Color().copy(CLOUD_COL);
+const cloudAt = { t: CLOUD_LOOK };
+const SUN_COL = new THREE.Color(); // the sunlight coming through the wings (set each frame)
+const under = {
+  uDown: { value: new THREE.Vector3(0, -1, 0) }, // the body's down, in view space
+  uSunV: { value: new THREE.Vector3(0, 1, 0) }, // toward the sun, in view space
+  uCloud: { value: CLOUD_COL },
+  uSunCol: { value: SUN_COL },
+  uMatch: { value: 0 }, // how near the clouds it is (eased): 0 far … 1 among them
+};
+const matchGoal = { v: 0 };
 
 function eagleMaterial(src, isWing, isEye) {
   const m = src.clone();
   if (!isEye) {
     m.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, under);
-      shader.fragmentShader = 'uniform vec3 uDown; uniform vec3 uGlow;\n' + shader.fragmentShader
-        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      shader.fragmentShader = 'uniform vec3 uDown; uniform vec3 uSunV; uniform vec3 uCloud; uniform vec3 uSunCol; uniform float uMatch;\n' +
+        'float eHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n' +
+        'float eNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n' +
+        '  return mix(mix(eHash(i), eHash(i + vec2(1, 0)), f.x), mix(eHash(i + vec2(0, 1)), eHash(i + vec2(1, 1)), f.x), f.y); }\n' + shader.fragmentShader
+        .replace('#include <map_fragment>', `#include <map_fragment>
+      float featherL = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)); // the feathers' light and dark`)
+        .replace('#include <opaque_fragment>', `#include <opaque_fragment>
       {
-        float under = smoothstep(-0.05, 0.6, dot(normal, uDown));
-        diffuseColor.rgb = mix(diffuseColor.rgb, uGlow, under * ${UNDER_PALE.toFixed(2)});
-        totalEmissiveRadiance += uGlow * under * ${UNDER_GLOW.toFixed(2)};
+        float under = smoothstep(-0.05, 0.6, dot(normal, uDown)) * uMatch * ${MATCH.toFixed(2)};
+        vec3 toEye = normalize(vViewPosition);
+        vec3 look = uCloud * (1.0 + ${FEATHER_DETAIL.toFixed(2)} * (2.0 * smoothstep(0.03, 0.45, featherL) - 1.0));
+        vec2 vu = vMapUv * ${VARY_SCALE.toFixed(1)};
+        float vb = (eNoise(vu) * 0.65 + eNoise(vu * 2.7 + 17.0) * 0.35) * 2.0 - 1.0; // -1 … 1
+        float vh = eNoise(vu * 0.8 + 41.0) * 2.0 - 1.0;
+        look *= (1.0 + ${VARY_BRIGHT.toFixed(2)} * vb) * vec3(1.0 + ${VARY_HUE.toFixed(2)} * vh, 1.0, 1.0 - ${VARY_HUE.toFixed(2)} * vh);
+        look += uSunCol * pow(max(dot(-toEye, uSunV), 0.0), ${SHINE_SHARP.toFixed(1)}) * ${(isWing ? SHINE : SHINE * 0.4).toFixed(2)};
+        look *= 1.0 + ${RIM.toFixed(2)} * pow(1.0 - abs(dot(normal, toEye)), 3.0);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, look, under);
       }`);
     };
-    m.customProgramCacheKey = () => 'eagle-under';
+    m.customProgramCacheKey = () => (isWing ? 'eagle-under-wing' : 'eagle-under');
   }
   if (isWing) {
     m.alphaTest = 0.5; // the feather sheet's cut-out edges
@@ -476,7 +543,7 @@ function HawkModel() {
   }, [scene, animations]);
 
   useEffect(() => {
-    if (new URLSearchParams(location.search).has('debug')) { window.hawk = HAWK; window.cloudDepth = cloudDepth; window.cloudField = CLOUD_FIELD; }
+    if (new URLSearchParams(location.search).has('debug')) { window.hawk = HAWK; window.cloudDepth = cloudDepth; window.cloudField = CLOUD_FIELD; window.hawkGlow = { now: CLOUD_COL, goal: cloudGoal, sun: SUN_COL, match: under.uMatch, near: CLOUD_NEAR }; }
     return () => {
       inst.mixer.stopAllAction();
       if (THREAT.mouth.owner === HAWK) THREAT.mouth.active = false;
@@ -524,6 +591,23 @@ function HawkModel() {
     g.quaternion.copy(t.q);
     g.position.copy(H.pos);
     under.uDown.value.set(0, -1, 0).applyQuaternion(t.q).transformDirection(camera.matrixWorldInverse);
+    under.uSunV.value.copy(SUN_DIR).transformDirection(camera.matrixWorldInverse);
+    if (HAWK_DEBUG) window.camera = camera; // (for tests)
+    {
+      // The sunlight through the wings: white by day, warm low in the sky, none at night.
+      const sunH = upAt(H.pos, t.c4).dot(SUN_DIR);
+      const day = THREE.MathUtils.smoothstep(sunH, -0.06, 0.22);
+      const gold = 1 - THREE.MathUtils.smoothstep(sunH, 0, 0.95);
+      SUN_COL.setRGB(1, THREE.MathUtils.lerp(0.95, 0.6, gold), THREE.MathUtils.lerp(0.88, 0.3, gold)).multiplyScalar(day);
+    }
+    cloudAt.t += dt;
+    if (cloudAt.t >= CLOUD_LOOK && cloudColourNear(H.pos, camera.position, t.col)) {
+      cloudAt.t = 0;
+      cloudGoal.copy(t.col);
+      matchGoal.v = 1 - THREE.MathUtils.smoothstep(CLOUD_NEAR.dist, MATCH_NEAR, MATCH_FAR);
+    }
+    CLOUD_COL.lerp(cloudGoal, 1 - Math.exp(-dt / CLOUD_BLEND));
+    under.uMatch.value += (matchGoal.v - under.uMatch.value) * (1 - Math.exp(-dt / CLOUD_BLEND));
     H.quat.copy(t.q);
 
     // Its wings: gliding, beating, folded in the stoop, flared with the feet forward in the strike,

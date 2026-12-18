@@ -61,7 +61,7 @@ const GLIDE_ALIGN = 2.2; // per second: how fast a glide's momentum swings round
 const SWIPE_BEAT = 0.4; // s: one swipe up is Space held this long (a jump, or one wing beat)
 const DIVE_OPEN = 0.6; // s: how fast the wings open again when you take over in a dive
 const DIVE_EASE = 3; // s: how long the bird takes to fold its wings into a dive
-const DIVE_DELAY = 1; // s: hands off this long in the air before the bird noses over into a dive
+const DIVE_DELAY = 0.5; // s: hands off this long in the air before the bird noses over into a dive
 // Flight: a point mass with lift and drag (lift = LIFT_K·air·v²·CL, drag likewise with CD).
 const LIFT_K = 0.072; // 1/m: air density × wing area / (2 × mass), for a cormorant (2.5 kg, 0.3 m²)
 const CL_MAX = 1.4; // the most lift the spread wings give (just short of a stall)
@@ -74,7 +74,7 @@ const INDUCED_DRAG = 0.06; // drag that comes with lift (CD = CD0 + k·CL²): a 
 const MAX_LOAD = 4; // g: the hardest the wings can pull (a pull-out's tightest arc)
 const PATH_RATE = 1.5; // per second: how briskly the bird steers its flight path toward its aim
 const GLIDE_GAMMA = THREE.MathUtils.degToRad(-5); // a glide's shallow descent (user, testing: 5°, was 3.8°): it sinks about 8.7% of its speed
-const DIVE_GAMMA = -1.35; // rad: a dive's steep descent (about 77°)
+const DIVE_GAMMA = THREE.MathUtils.degToRad(-45); // a dive's descent, wings tucked (user: 45°; was 20°, first a near-vertical 77°)
 const SWOOP_SPEED = 18; // m/s: in a swoop, speed above this is turned into climb
 const SWOOP_HOLD = 1.2; // s: how long a swoop holds its climb
 const SWOOP_ROUND = 1.5; // s: how long it takes to round over the top into a glide
