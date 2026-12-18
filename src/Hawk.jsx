@@ -374,6 +374,8 @@ function takeOff(after, cool) {
 
 function setMode(m, cool) {
   if (m === 'leave') H.tailT = 0; // (an attack over: the next one is chased up to first)
+  // A chase begins, however it came to (the guide shows how to dive, the first time).
+  if (m === 'tail' && H.mode !== 'tail' && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('hawk-chase'));
   H.mode = m;
   H.timer = 0;
   if (cool != null) H.cool = cool;
@@ -492,7 +494,6 @@ function step(dt) {
       H.unseen = 0;
       H.tailT = 0;
       setMode('tail');
-      window.dispatchEvent(new CustomEvent('hawk-chase')); // (the guide shows how to dive, the first time)
     }
   } else if (H.mode === 'tail') {
     // The chase (see TAIL_TIME).

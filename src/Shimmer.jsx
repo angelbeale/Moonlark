@@ -1,7 +1,8 @@
 // Atmospheric turbulence: warm air near the ground bends light by tiny, shifting amounts, so far
 // things (the moon, distant hills, the stars) waver and shimmer while near ones stay still. A
 // screen effect: each pixel is read from a slightly displaced spot, the displacement growing with
-// the distance in the depth buffer, and fading out as the camera climbs out of the thick air.
+// the distance in the depth buffer, and fading out as the camera climbs out of the thick air. It
+// also cleans up the frame before the bloom (see finite, below).
 import { forwardRef, useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Effect, EffectAttribute } from 'postprocessing';
@@ -31,8 +32,17 @@ void mainUv(inout vec2 uv) {
   uv += vec2(wx, wy) * texelSize * 0.75 * k * uAir;
 }
 
+// Also the frame's clean-up before the bloom (the next step): a pixel some shader got wrong (not a
+// number, or infinite, as an overflowing highlight can be on a phone's lower-precision GPU) would
+// be spread by the bloom's blur into a big black block, strobing as it comes and goes. Such a pixel
+// is made 0 here, and runaway brightness capped (at 32, far above the bloom threshold).
+float finite(float x) {
+  if (x >= 0.0 && x <= 32.0) return x; // (false for a NaN)
+  return x > 32.0 ? 32.0 : 0.0;
+}
+
 void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
-  outputColor = inputColor;
+  outputColor = vec4(finite(inputColor.r), finite(inputColor.g), finite(inputColor.b), finite(inputColor.a));
 }
 `;
 

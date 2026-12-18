@@ -13,12 +13,14 @@ const VIGNETTE_HAWK = 0.4; // …and how much darker as the hawk's chase closes 
 
 export default function Effects() {
   const vignette = useRef();
+  const composer = useRef();
+  if (typeof window !== 'undefined' && /debug/.test(location.search)) window.composerRef = composer; // (for tests)
   useFrame(() => {
     const v = vignette.current;
     if (v) v.darkness = VIGNETTE + VIGNETTE_HAWK * THREAT.hawkNear;
   });
   return (
-    <EffectComposer multisampling={2}>
+    <EffectComposer multisampling={2} ref={composer}>
       <Shimmer />
       <Bloom mipmapBlur luminanceThreshold={1.05} luminanceSmoothing={0.3} intensity={0.9} radius={0.8} />
       <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />

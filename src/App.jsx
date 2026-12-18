@@ -125,15 +125,15 @@ function FlightGuide({ started, paused }) {
     window.addEventListener('hawk-chase', chased);
     return () => { window.removeEventListener('game-input', next); window.removeEventListener('hawk-chase', chased); };
   }, []);
-  // (After the flight guide, if that's still up when the chase starts.)
+  // (Straight away, over the flight guide if that's still up; it comes back after.)
   useEffect(() => {
-    if (dive === 'chased' && stage === 'done') setDive('shown');
+    if (dive === 'chased') setDive('shown');
     if (dive !== 'shown' || paused) return undefined;
     const t = setTimeout(() => setDive('done'), DIVE_GUIDE_TIME * 1000);
     return () => clearTimeout(t);
   }, [dive, stage, paused]);
   if (!started || paused) return null;
-  if (stage === 'done') {
+  if (dive === 'shown' || stage === 'done') {
     if (dive !== 'shown') return null;
     return (
       <div className="guide" key="dive">
