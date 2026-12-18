@@ -293,13 +293,10 @@ function nearestSurface(p) {
 const GUIDE = { high: false, glided: false }; // first-flight milestones, once per game
 const guideDir = new THREE.Vector3();
 
-/* ---------- Crashing: the bird vanishes in a puff of dust and feathers ---------- */
+/* ---------- Crashing: a puff of dust and feathers (the bird lives: user, no death from a hard landing) ---------- */
 const crashAt = new THREE.Vector3();
 function crash(s, root, normal, vel) {
-  s.broken = 1e-6;
-  s.limp = 0;
   emitCrash(crashAt.copy(s.pos).addScaledVector(normal, BODY_HEIGHT), normal, vel);
-  root.visible = false;
 }
 
 /** Caught (by a crocodile, or the hawk): no burst of feathers, just one knocked loose.
@@ -1098,7 +1095,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       if (r <= gr || stick) {
         s.pos.copy(hitGF.origin).addScaledVector(rel, gr);
         const vn = s.vel.dot(rel);
-        // Hitting the planet's ground too hard is fatal, unless the water there is at least head-deep.
+        // Hitting the planet's ground too hard: a burst of dust and feathers and a crater (not fatal), unless the water there is at least head-deep.
         const underwater = SEA - PLANET.height(rel) >= HEAD_HEIGHT;
         if (b === PLANET && prevGround !== PLANET && -vn > CRASH_SPEED && !underwater && !s.broken) {
           crash(s, refs.root.current, rel, s.vel);

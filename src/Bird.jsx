@@ -10,6 +10,7 @@ import { useGLTF } from '@react-three/drei';
 import { LoadedMark } from './loaded.js';
 import * as THREE from 'three';
 import { GLOW } from './glow.js';
+import { THREAT } from './threats.js';
 
 const MODEL_URL = `${import.meta.env.BASE_URL}models/cormorant.glb`;
 const SCALE = 3; // the model is life size (0.46 m tall); the player is a big bird, about 1.4 m tall
@@ -87,6 +88,9 @@ function makeClip(take, name, { from, to, kind }) {
 // their shapes and moves with them.
 const WING_GLOW = new THREE.Color('#5dffd0');
 const glowStrength = { value: 0 };
+// The eyes glow in the dark (none by day) the feathers' glow colour, bright enough at night to bloom.
+const EYE_GLOW = 1.5; // (user: half; was 3)
+let eyeMats = [];
 
 /** Per vertex of a wing (or the tail): 1 at its back edge … 0 at its front edge. */
 function backEdgeWeights(geometry) {
@@ -246,7 +250,22 @@ function Model({ refs }) {
     actions.underSwim.setLoop(THREE.LoopRepeat, Infinity);
     actions.idle.play();
     setupWingGlow(scene);
-    refs.bird.current = { mixer, actions, current: 'idle' };
+    eyeMats = [];
+    scene.traverse((o) => {
+      if (!o.isMesh) return;
+      for (const m of [].concat(o.material)) if (/Eye/.test(m.name) && !eyeMats.includes(m)) {
+        m.emissive = WING_GLOW.clone();
+        m.emissiveIntensity = 0;
+        eyeMats.push(m);
+      }
+    });
+    // (Its materials, to darken under the hawk's shadow: their own colours kept.)
+    const shaded = [];
+    scene.traverse((o) => {
+      if (!o.isMesh) return;
+      for (const m of [].concat(o.material)) if (m.color && !shaded.some((x) => x.m === m)) shaded.push({ m, c: m.color.clone() });
+    });
+    refs.bird.current = { mixer, actions, current: 'idle', shaded, shade: 0 };
     return () => {
       mixer.stopAllAction();
       refs.bird.current = null;
@@ -315,11 +334,17 @@ export function animateCharacter(refs, state, dt) {
 
   // Wingtips: glow-in-the-dark, so they only really shine once the light goes.
   glowStrength.value = 0.35 + 1.1 * GLOW.night;
+  for (const m of eyeMats) m.emissiveIntensity = EYE_GLOW * THREE.MathUtils.smoothstep(GLOW.night, 0.2, 0.9);
 
   const b = refs.bird.current;
   if (!b) return; // still loading
 
   const { grounded, floating, under, speed } = state;
+  // In the hawk's shadow: darker.
+  if (Math.abs(THREAT.shade - b.shade) > 0.005) {
+    b.shade = THREAT.shade;
+    for (const { m, c } of b.shaded) m.color.copy(c).multiplyScalar(1 - b.shade);
+  }
   const limp = state.limp > 0;
   const onLand = grounded && !floating && !under;
 
@@ -365,7 +390,7 @@ export function animateCharacter(refs, state, dt) {
     // Under water: the dive's stroke, level, the feet kicking while swimming (WASD or C); let go
     // and it holds still as it rises.
     want = 'underSwim';
-    rate = state.kicking ? clamp(Math.hypot(speed, state.vUp) / SWIM_SPEED, 0.9, 3.5) : 0;
+    rate = state.kicking ? clamp((0.25 * Math.hypot(speed, state.vUp)) / SWIM_SPEED, 0.6, 1.6) : 0; // (user: slower kicks; was up to 3.5x)
     fade = 0.3;
   } else if (floating) {
     if (speed > 0.4) {

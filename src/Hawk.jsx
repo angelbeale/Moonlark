@@ -26,6 +26,7 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 // animations, web-sized textures).
 const MODEL_URL = `${import.meta.env.BASE_URL}models/eagle.glb`;
 import { PLANET, SEA, SUN_DIR, rng, inMoonBeam, nearestMoon } from './world.js';
+import { GLOW } from './glow.js';
 import { THREAT } from './threats.js';
 import { COLLIDERS } from './flora.js';
 import { canopyMask, CANOPY_BOTTOM } from './canopy.js';
@@ -56,11 +57,26 @@ let OBSTACLES = null;
 const obstacles = () => (OBSTACLES ??= COLLIDERS.filter((it) => it.body === PLANET && !/kelp|coral/.test(it.species) && (!ROCK.test(it.species) || it.radius > 0.8))
   .map((it) => ({ p: it.base.clone().add(PLANET.center), r: it.radius, rock: ROCK.test(it.species) })));
 const SHORE_FLAT = 2.5; // m: the most the ground may rise or fall across the spot (±4 m)
-const LAND_DIST = 14; // m from its talons to the spot: the landing (wings and feet out) begins
 const LAND_TOUCH = 1.46; // s into the landing clip: the feet on the ground
-const LAND_SPEED = 6; // m/s at touchdown
+// Coming down on the shore as an eagle does: in to DROP_HEIGHT over its spot, slowing to DROP_SLOW,
+// then down, wings beating to brake the fall (DROP_SINK at most, easing to DROP_TOUCH at the ground),
+// drifting onto the spot and turning to face the bird; feet forward (the landing clip) for the last
+// LAND_POSE_H.
+const DROP_HEIGHT = 14; // m
+const DROP_SLOW = 4; // m/s across the ground when it starts down
+const DROP_SINK = 5; // m/s
+const DROP_TOUCH = 1; // m/s
+const LAND_POSE_H = 4; // m
 const WALK_SPEED = 0.7 * SCALE; // m/s the walk clip covers (its stride, at its size)
-const IDLE_TURN = 1.2; // rad/s it turns on the spot to face the bird
+// On the shore it strolls, never pivoting: unhurried (the walk clip slowed to match, so the feet
+// don't slide), speeding up and slowing down gently, and turning only as it walks, along curves at
+// least STROLL_RADIUS round (a U-turn is a loop). Coming up to its spot it curves round to face the
+// bird, so it stops facing it; if the bird swims round behind it, it steps round in a slow small arc.
+const STROLL_SPEED = 2.2; // m/s (user: slower; was the clip's own pace, 5.5)
+const STROLL_RADIUS = 4; // m: its tightest turn
+const STROLL_EASE = 1.2; // /s: speeding up and slowing down
+const FACE_SLACK = THREE.MathUtils.degToRad(35); // standing: off from facing the bird by more than this, it steps round
+const STEP_SPEED = 0.6; // m/s, stepping round
 const WALK_REACH = 45; // m: the farthest it walks in one go
 const TAKEOFF_LIFT = 0.35; // s into the takeoff clip: the feet leave the ground
 const TAKEOFF_TIME = 1.6; // s of takeoff before it flies on
@@ -90,11 +106,20 @@ const CLIMB_SPEED = 18;
 const CHASE_SPEED = 25.2; // m/s, beating its wings after the bird (at least: faster than the bird, up to CHASE_MAX)
 const CHASE_MAX = 45.6;
 const STOOP_RANGE = 45; // m across the ground from the bird, at most, to stoop
-// Before any attack it chases: right on the bird's tail, TAIL_BEHIND back along its way and TAIL_ABOVE
-// up, for TAIL_TIME; then, close enough, it strikes. (After a miss, the chase starts over.)
+// Before any attack it chases, for TAIL_TIME, where the player can see it: above the bird and beyond
+// it from the camera, off to one side, weaving. It closes in over three stages (TAIL_STAGES:
+// stalking high and wide on gliding wings, pressing, closing), lunging at the bird now and then and
+// pulling off (feints, wings half folded), and before the real grab it gives warning: up onto
+// the bird's line, then wings folded (TELL_TIME). Then, close enough, it strikes. (After a miss,
+// the chase starts over.)
 const TAIL_TIME = 30; // s
-const TAIL_BEHIND = 12; // m
-const TAIL_ABOVE = 4; // m
+// [beyond the bird, up, out to the side] (m) while stalking (0–10 s), pressing (10–20 s), closing (20–30 s)
+const TAIL_STAGES = [[25, 30, 22], [15, 18, 12], [8, 10, 6]];
+const FEINT_TIME = 1.8; // s: in and out again
+const FEINT_FIRST = [7, 11]; // s into the chase: the first (random in this window); then every FEINT_GAP
+const FEINT_GAP = [5, 8]; // s
+const TELL_TIME = 1.2; // s before the grab: rising onto its line, then folding
+const STRIKE_FROM = 25; // m (talons to the bird) at most, to strike after the chase
 // It attacks along the bird's line of travel, from behind or head on (from above or below), never
 // from the side: it sets up SETUP_OFF along that line from the bird (whichever end it is nearer),
 // CLIMB_ABOVE over it, and stoops only when it comes in within LINE_IN of the line (seen from above);
@@ -138,6 +163,37 @@ const LEAVE_TIME = 2.5; // s flapping away after a miss
 const ATTACK_REACH = 0.55; // s into the attack clip: wings swept back, legs thrown forward, talons open
 
 const V = () => new THREE.Vector3();
+const tl = { look: V(), side: V() }; // (the chase's own scratch)
+// Its shadow: on the ground (or water) down the sun's rays, soft, fading as it flies higher; and on
+// the bird, darkening it, when it passes between it and the sun.
+const SHADOW_SIZE = [24, 9]; // m: across the wings, nose to tail
+const SHADOW_DARK = 0.5; // the shadow's darkness, close to the ground
+const SHADOW_FADE = [30, 110]; // m up (along the sun's rays): fading out between these
+const BIRD_SHADE = 0.55; // how much the bird darkens in it
+const shd = { u: V(), u2: V(), p: V(), d: V(), b: V(), f: V(), r: V(), m: new THREE.Matrix4() };
+let shadowTex = null;
+function shadowTexture() {
+  if (shadowTex || typeof document === 'undefined') return shadowTex;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 96;
+  const x = c.getContext('2d');
+  const blob = (cx, cy, rx, ry) => {
+    x.setTransform(rx / 50, 0, 0, ry / 50, cx, cy);
+    const g = x.createRadialGradient(0, 0, 0, 0, 0, 50);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.6, 'rgba(255,255,255,0.8)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = g;
+    x.beginPath();
+    x.arc(0, 0, 50, 0, Math.PI * 2);
+    x.fill();
+  };
+  blob(128, 44, 126, 18); // the wings
+  blob(128, 50, 20, 46); // the body and tail
+  shadowTex = new THREE.CanvasTexture(c);
+  return shadowTex;
+}
 const t = { c2: V(), c3: V(), c4: V(), bu: V(), setup: V(), ax: V(), pm2: V(), guess: V(), up: V(), a: V(), b: V(), c: V(), aim: V(), gap: V(), axis: V(), x: V(), y: V(), f: V(), m: new THREE.Matrix4(), q: new THREE.Quaternion(), q2: new THREE.Quaternion(), pm: V(), col: new THREE.Color() };
 
 /** Everything about the hawk (exposed as window.hawk with ?debug). */
@@ -145,6 +201,8 @@ export const HAWK = {
   mode: 'prowl', // prowl | climb (the chase) | stoop | strike | tumble | carry | leave | wait (high over a bird on land) | shore (coming down by a bird in the water) | perch (on the shore) | takeoff
   shore: null, // the spots on the shore it can stand on ({ dir, k }), the one it is going to or on (spot), the next walk (walkTo), how long it has been there (perchT), the idle left (idleT)
   after: 'prowl', // where it goes once the takeoff is done
+  cam: V(), // the camera (the chase keeps where it can be seen)
+  tailT: 0, tailSide: 1, feintAt: null, feinting: false, // the chase
   covered: false, coverAge: 1, // the bird is under tree cover (checked every COVER_LOOK)
   low: false, // circling low over the cover (not high over open ground)
   standOff: 0.4, // m from the ground up to its origin's level… (its toes' height over its origin, from the bones)
@@ -466,28 +524,67 @@ function step(dt) {
       setMode('tail');
     }
   } else if (H.mode === 'tail') {
-    // On the bird's tail: TAIL_BEHIND back along its way, TAIL_ABOVE up, matching it and closing in.
+    // The chase (see TAIL_TIME).
     if (!H.aware) return setMode('prowl', 3);
+    if (!(H.tailT > 0)) {
+      // A fresh chase: which side it keeps to, and its first feint.
+      H.tailT = 0;
+      H.tailSide = H.r() < 0.5 ? -1 : 1;
+      H.feintAt = FEINT_FIRST[0] + H.r() * (FEINT_FIRST[1] - FEINT_FIRST[0]);
+    }
     H.tailT += dt;
     if (p) middleOf(p, t.pm);
     else t.pm.copy(guess);
     const bu = upAt(t.pm, t.bu);
-    const way = t.c3.copy(H.seenVel);
-    if (way.lengthSq() < 4) way.copy(H.seenAxis).multiplyScalar(flatten(t.c2.copy(t.pm).sub(H.pos), bu).dot(H.seenAxis) >= 0 ? 1 : -1);
-    way.normalize();
-    const spot = t.setup.copy(t.pm).addScaledVector(way, -TAIL_BEHIND).addScaledVector(bu, TAIL_ABOVE);
+    // Beyond the bird as the camera sees it (across the ground), so it stays in view.
+    const look = flatten(tl.look.copy(t.pm).sub(H.cam), bu);
+    if (look.lengthSq() < 1) look.copy(flatten(tl.look.copy(H.seenVel), bu));
+    if (look.lengthSq() < 1e-4) look.copy(H.seenAxis);
+    look.normalize();
+    const side = tl.side.crossVectors(bu, look).normalize();
+    const k = THREE.MathUtils.smoothstep(H.tailT, 8, 12) + THREE.MathUtils.smoothstep(H.tailT, 18, 22); // 0 → 1 → 2
+    const [A, B] = k < 1 ? [TAIL_STAGES[0], TAIL_STAGES[1]] : [TAIL_STAGES[1], TAIL_STAGES[2]];
+    const f = k < 1 ? k : k - 1;
+    let along = THREE.MathUtils.lerp(A[0], B[0], f);
+    let high = THREE.MathUtils.lerp(A[1], B[1], f);
+    let wide = THREE.MathUtils.lerp(A[2], B[2], f) * H.tailSide * (1 + 0.3 * Math.sin(H.tailT * 0.8)); // (weaving)
+    const tellAt = TAIL_TIME - TELL_TIME;
+    H.feinting = false;
+    if (H.tailT >= tellAt) {
+      // The warning: up and onto the bird's line, then the wings fold.
+      const tp = Math.min(1, (H.tailT - tellAt) / (TELL_TIME * 0.6));
+      high += 8 * tp;
+      wide *= 1 - tp;
+      H.feinting = H.tailT - tellAt > TELL_TIME * 0.6;
+    } else if (H.feintAt != null && H.tailT >= H.feintAt) {
+      // A feint: in at the bird, wings half folded, and away again.
+      const fp = (H.tailT - H.feintAt) / FEINT_TIME;
+      if (fp >= 1) {
+        const next = H.tailT + FEINT_GAP[0] + H.r() * (FEINT_GAP[1] - FEINT_GAP[0]);
+        H.feintAt = next + FEINT_TIME < tellAt - 3 ? next : null; // (well clear of the warning)
+        H.tailSide *= -1; // (it comes back up on the other side)
+      } else {
+        const lunge = Math.sin(Math.PI * fp);
+        along *= 1 - 0.8 * lunge;
+        high = THREE.MathUtils.lerp(high, 5, lunge);
+        wide *= 1 - 0.8 * lunge;
+        H.feinting = fp < 0.55;
+      }
+    }
+    const spot = t.setup.copy(t.pm).addScaledVector(look, along).addScaledVector(bu, high).addScaledVector(side, wide);
     const sd = upAt(spot, t.c2);
     const floor = groundR(sd) + 8; // (never into the ground)
     if (radius(spot) < floor) spot.copy(sd).multiplyScalar(floor).add(PLANET.center);
     want.copy(spot).sub(H.pos);
     const gap = want.length();
     want.divideScalar(Math.max(gap, 1e-3));
-    turnRate = 2;
-    H.flapping = true;
-    const goal = THREE.MathUtils.clamp(H.seenVel.length() + gap * 0.6, PROWL_SPEED, CHASE_MAX);
-    H.speed += (goal - H.speed) * (1 - Math.exp(-2 * dt));
-    // The chase done, close behind it: the grab.
-    if (H.tailT >= TAIL_TIME && p && talon.distanceTo(t.pm) < FLARE_DIST) {
+    turnRate = H.feinting ? 2.6 : 2;
+    H.flapping = !H.feinting && (k > 0.5 || gap > 25); // (stalking, near its place, it glides)
+    const goal = THREE.MathUtils.clamp(H.seenVel.length() + gap * 0.7 + (H.feinting ? 10 : 0), PROWL_SPEED, CHASE_MAX);
+    H.speed += (goal - H.speed) * (1 - Math.exp(-2.5 * dt));
+    // The chase done and the warning given: the grab, if it's close enough (else it closes in first).
+    if (H.tailT >= TAIL_TIME && p && talon.distanceTo(t.pm) < STRIKE_FROM) {
+      H.feinting = false;
       setMode('strike');
       H.strikeP = 0;
       H.hit = null;
@@ -627,26 +724,51 @@ function step(dt) {
     H.flapping = climb > 1.5;
     H.speed += (PROWL_SPEED - H.speed) * (1 - Math.exp(-1.5 * dt));
   } else if (H.mode === 'shore') {
-    // Down to its spot on the shore: gliding in, then wings and feet out over the last LAND_DIST.
+    // Down to its spot on the shore: in over it, then the drop (see DROP_HEIGHT).
     if (q && !q.ground && !q.under && H.aware) return setMode('climb');
     if (q && q.ground && !wet && H.aware) return setMode('wait');
-    const spot = groundAt(H.shore.spot.dir, t.c3);
+    const S = H.shore;
+    const spot = groundAt(S.spot.dir, t.c3);
     const gap = t.gap.copy(spot).sub(talon);
-    const dist = gap.length();
-    const across = flatten(t.c2.copy(gap), up).length();
-    // Over the spot it comes down along a slope it can glide (about 1 in 2), circling if too high.
-    const height = gap.dot(up) * -1;
-    want.copy(gap).normalize();
-    if (height > across * 0.6 + 4) {
-      // Too high to glide in: circle down over it.
-      want.crossVectors(up, flatten(t.c2.copy(gap), up).normalize()).addScaledVector(t.c2, across > 25 ? 1 : 0.3).normalize().addScaledVector(up, -0.5).normalize();
+    const height = -gap.dot(up); // (its talons over the spot)
+    if (!S.dropping) {
+      // In to DROP_HEIGHT over the spot (circling down to it if too high), slowing as it comes.
+      const over = t.setup.copy(spot).addScaledVector(upAt(spot, t.c4), DROP_HEIGHT);
+      const to = t.c4.copy(over).sub(H.pos);
+      const across = flatten(t.c2.copy(to), up).length();
+      want.copy(to).normalize();
+      if (-to.dot(up) > across * 0.6 + 4) {
+        want.crossVectors(up, t.c2.normalize()).addScaledVector(t.c2, across > 25 ? 1 : 0.3).normalize().addScaledVector(up, -0.5).normalize();
+      }
+      turnRate = 1.6;
+      const goal = THREE.MathUtils.clamp(across * 0.45, DROP_SLOW, PROWL_SPEED);
+      H.speed += (goal - H.speed) * (1 - Math.exp(-1.5 * dt));
+      H.flapping = across < 25;
+      H.strikeP = 0;
+      if ((across < 3 || (across < 8 && H.speed < DROP_SLOW + 1)) && height < DROP_HEIGHT + 4) {
+        // Over it: the drop.
+        S.dropping = true;
+        S.sink = Math.max(0, -H.dir.dot(up) * H.speed);
+        S.hv = flatten(V().copy(H.dir), up).multiplyScalar(H.speed);
+      }
+    } else {
+      // Down, wings beating, slower and slower; drifting onto the spot, turning to face the bird.
+      const sinkGoal = THREE.MathUtils.clamp(height * 0.6, DROP_TOUCH, DROP_SINK);
+      S.sink += (sinkGoal - S.sink) * (1 - Math.exp(-3 * dt));
+      const drift = flatten(t.c2.copy(gap), up).multiplyScalar(0.8);
+      S.hv.lerp(drift, 1 - Math.exp(-2 * dt));
+      H.pos.addScaledVector(S.hv, dt).addScaledVector(up, -S.sink * dt);
+      const bird = THREAT.player && !THREAT.player.caught ? THREAT.player.pos : H.seen;
+      want.copy(flatten(t.c4.copy(bird).sub(H.pos), up));
+      if (want.lengthSq() > 1e-4) turnToward(H.dir, want.normalize(), 0.8 * dt);
+      flatten(H.dir, up).normalize();
+      H.speed = 0;
+      H.vel.copy(S.hv).addScaledVector(up, -S.sink);
+      H.flapping = true;
+      H.strikeP = 1 - THREE.MathUtils.smoothstep(height, 0, LAND_POSE_H);
+      if (height > 0.15) return; // (moved by hand, not flown)
     }
-    turnRate = 1.6;
-    H.strikeP = THREE.MathUtils.clamp(1 - dist / LAND_DIST, 0, 1);
-    const goal = THREE.MathUtils.lerp(Math.min(PROWL_SPEED, 4 + across * 0.4), LAND_SPEED, H.strikeP);
-    H.speed += (goal - H.speed) * (1 - Math.exp(-2 * dt));
-    H.flapping = H.strikeP > 0.6;
-    if (dist < 1.2 || (H.strikeP > 0.85 && t.c2.copy(talon).sub(PLANET.center).length() < groundR(up) + 0.4)) {
+    if (S.dropping && height <= 0.15) {
       setMode('perch');
       H.shore.perchT = 0;
       H.shore.limit = PERCH_MIN + H.r() * (PERCH_MAX - PERCH_MIN);
@@ -673,16 +795,19 @@ function step(dt) {
       H.aware = false;
       return takeOff('prowl', BORED_COOL);
     }
+    // Which way the bird is (or where it last saw it), across the ground.
+    const bird = THREAT.player && !THREAT.player.caught ? THREAT.player.pos : H.seen;
+    const toBird = flatten(t.c2.copy(bird).sub(H.pos), up);
+    if (toBird.lengthSq() > 1e-4) toBird.normalize();
+    else toBird.copy(H.dir);
+    let goal = 0;
     if (!S.walkTo) {
-      // Standing: turned to face the bird (or where it last saw it).
-      H.speed = 0;
-      const bird = THREAT.player && !THREAT.player.caught ? THREAT.player.pos : H.seen;
-      want.copy(flatten(t.gap.copy(bird).sub(H.pos), up));
-      if (want.lengthSq() > 1e-4) {
-        want.normalize();
-        turnToward(H.dir, want, IDLE_TURN * dt);
-      }
-      if ((S.idleT -= dt) <= 0) {
+      // Standing, facing the bird; if it has swum round, a few slow steps round in a small arc.
+      const off = Math.acos(THREE.MathUtils.clamp(H.dir.dot(toBird), -1, 1));
+      S.stepping = off > (S.stepping ? THREE.MathUtils.degToRad(8) : FACE_SLACK);
+      want.copy(toBird);
+      if (S.stepping) goal = STEP_SPEED;
+      if ((S.idleT -= dt) <= 0 && !S.stepping) {
         S.walkTo = nextWalk();
         if (S.walkTo) S.walkStart = S.perchT;
         else S.idleT = 1; // (nowhere to go just now: look again in a moment)
@@ -690,21 +815,27 @@ function step(dt) {
     } else {
       const to = groundAt(S.walkTo.dir, t.c3);
       const gap = flatten(t.gap.copy(to).sub(H.pos), up);
-      if (gap.length() < 1.5 || S.perchT - S.walkStart > 12) {
+      const dist = gap.length();
+      // There: close, or close and off to its side or behind (rather than loop round for it).
+      const ahead = H.dir.dot(t.c4.copy(gap).divideScalar(Math.max(dist, 1e-3)));
+      if (dist < 2.5 || (dist < 6 && ahead < 0.3) || S.perchT - S.walkStart > 25) {
         S.spot = S.walkTo;
         S.walkTo = null;
         // Standing about as long as it walked: half the time walking, half standing.
         S.idleT = Math.max(1, (S.perchT - S.walkStart) * (0.8 + H.r() * 0.4));
-        H.speed = 0;
+        want.copy(toBird);
       } else {
-        want.copy(gap).normalize();
-        turnRate = 2.5;
-        // (Facing round first, then walking.)
-        H.speed = H.dir.dot(want) > 0.8 ? WALK_SPEED : 0;
+        // Along a curve to it; the last few metres curving round toward the bird.
+        want.copy(gap).divideScalar(dist).lerp(toBird, 0.35 * (1 - THREE.MathUtils.smoothstep(dist, 2.5, 8))).normalize();
+        // Slower toward the end and in a tight turn, but never stopping to turn.
+        goal = STROLL_SPEED * THREE.MathUtils.clamp(dist / 5, 0.35, 1) * (0.55 + 0.45 * Math.max(0, H.dir.dot(want)));
       }
     }
-    if (S.walkTo) turnToward(H.dir, want, turnRate * dt);
-    else S.stood = (S.stood ?? 0) + dt;
+    H.speed += (goal - H.speed) * (1 - Math.exp(-STROLL_EASE * dt));
+    if (H.speed < 0.05 && goal === 0) H.speed = 0;
+    // Turning only as it walks: no tighter than STROLL_RADIUS (a little more, stepping round).
+    if (H.speed > 0) turnToward(H.dir, want, (H.speed / (S.stepping && !S.walkTo ? 1.5 : STROLL_RADIUS)) * dt);
+    if (!S.walkTo) S.stood = (S.stood ?? 0) + dt;
     if (S.walkTo) S.walked = (S.walked ?? 0) + dt;
     flatten(H.dir, up).normalize();
     H.vel.copy(H.dir).multiplyScalar(H.speed);
@@ -840,8 +971,22 @@ const under = {
 };
 const matchGoal = { v: 0 };
 
+// Its eyes glow yellow in the dark (none by day).
+const EYE_GLOW = 0.75; // (user: halved twice; was 3)
+const eagleEyes = [];
 function eagleMaterial(src, isWing, isEye) {
   const m = src.clone();
+  if (isEye) {
+    // (The talons share this material: only the vertices on the head glow, see aEye.)
+    m.emissive = new THREE.Color('#ffd21f');
+    m.emissiveIntensity = 0;
+    m.onBeforeCompile = (shader) => {
+      shader.vertexShader = 'attribute float aEye;\nvarying float vEye;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vEye = aEye;');
+      shader.fragmentShader = 'varying float vEye;\n' + shader.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance *= vEye;');
+    };
+    m.customProgramCacheKey = () => 'eagle-eye';
+    eagleEyes.push(m);
+  }
   if (!isEye) {
     m.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, under);
@@ -905,12 +1050,32 @@ function makeStoop(animations) {
 function HawkModel() {
   const { scene, animations } = useGLTF(MODEL_URL);
   const group = useRef();
+  const shadow = useRef();
+  const shadowMat = useMemo(() => new THREE.MeshBasicMaterial({
+    color: 0x000000, alphaMap: shadowTexture(), transparent: true, depthWrite: false, opacity: 0,
+    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, toneMapped: false,
+  }), []);
   const inst = useMemo(() => {
     const model = cloneSkinned(scene);
     model.traverse((o) => {
       if (!o.isMesh) return;
       o.frustumCulled = false;
-      o.material = eagleMaterial(o.material, /Feathers/.test(o.material.name), /Eye/.test(o.material.name));
+      const eye = /Eye/.test(o.material.name);
+      o.material = eagleMaterial(o.material, /Feathers/.test(o.material.name), eye);
+      if (eye) {
+        // Which of its vertices are eyes: those carried by the head (the rest are talons).
+        const si = o.geometry.attributes.skinIndex, sw = o.geometry.attributes.skinWeight;
+        const bones = o.skeleton ? o.skeleton.bones : [];
+        const a = new Float32Array(si ? si.count : 0);
+        for (let i = 0; i < a.length; i++) {
+          let best = 0, w = -1;
+          for (let k = 0; k < 4; k++) if (sw.getComponent(i, k) > w) { w = sw.getComponent(i, k); best = si.getComponent(i, k); }
+          a[i] = /Head|Eye|Neck|Beak|Jaw/i.test(bones[best]?.name ?? '') ? 1 : 0;
+        }
+        o.geometry = o.geometry.clone();
+        o.geometry.setAttribute('aEye', new THREE.BufferAttribute(a, 1));
+        if (typeof window !== 'undefined') window.__eagleEyeVerts = [a.reduce((x, y) => x + y, 0), a.length, [...new Set(bones.map((b) => b.name))].filter((n) => /Head|Eye|Toe|Claw|Foot/i.test(n))]; // (for tests)
+      }
     });
     const mixer = new THREE.AnimationMixer(model);
     const actions = {};
@@ -945,6 +1110,7 @@ function HawkModel() {
       place(THREAT.player);
     }
     if (THREAT.paused) return;
+    H.cam.copy(camera.position);
     const dt = Math.min(frameDt, 0.1);
     const n = Math.max(1, Math.ceil(dt / (1 / 60)));
     for (let i = 0; i < n; i++) step(dt / n);
@@ -998,17 +1164,72 @@ function HawkModel() {
     CLOUD_COL.lerp(cloudGoal, 1 - Math.exp(-dt / CLOUD_BLEND));
     under.uMatch.value += (matchGoal.v - under.uMatch.value) * (1 - Math.exp(-dt / CLOUD_BLEND));
     H.quat.copy(t.q);
+    for (const m of eagleEyes) m.emissiveIntensity = EYE_GLOW * THREE.MathUtils.smoothstep(GLOW.night, 0.2, 0.9);
+
+    // How close the chase has come (the screen's edges darken with it).
+    let near = 0;
+    if (H.mode === 'tail') near = 0.25 + 0.5 * THREE.MathUtils.clamp(H.tailT / TAIL_TIME, 0, 1) + (H.feinting ? 0.25 : 0);
+    else if (H.mode === 'strike' && !H.hit) near = 1;
+    THREAT.hawkNear += (near - THREAT.hawkNear) * (1 - Math.exp(-3 * dt));
+
+    // Its shadow on the ground or water: down the sun's rays (two steps, for the ground's height).
+    {
+      const m = shadow.current;
+      const hu = upAt(H.pos, shd.u);
+      const sunUp = hu.dot(SUN_DIR);
+      const day = THREE.MathUtils.smoothstep(sunUp, 0.05, 0.3);
+      let op = 0;
+      if (m && day > 0 && H.mode !== 'perch' && H.mode !== 'takeoff') {
+        let d = (radius(H.pos) - groundR(hu)) / Math.max(sunUp, 0.2);
+        for (let i = 0; i < 2; i++) {
+          shd.p.copy(H.pos).addScaledVector(SUN_DIR, -d);
+          const pu = upAt(shd.p, shd.u2);
+          d += (radius(shd.p) - groundR(pu)) / Math.max(pu.dot(SUN_DIR), 0.2);
+        }
+        shd.p.copy(H.pos).addScaledVector(SUN_DIR, -d);
+        const pu = upAt(shd.p, shd.u2);
+        op = SHADOW_DARK * day * (1 - THREE.MathUtils.smoothstep(d, SHADOW_FADE[0], SHADOW_FADE[1]));
+        if (op > 0.01) {
+          m.position.copy(pu).multiplyScalar(groundR(pu) + 0.3).add(PLANET.center);
+          shd.f.copy(H.dir).addScaledVector(pu, -H.dir.dot(pu));
+          if (shd.f.lengthSq() < 1e-6) shd.f.crossVectors(pu, t.x);
+          shd.f.normalize();
+          shd.r.crossVectors(shd.f, pu).normalize();
+          m.quaternion.setFromRotationMatrix(shd.m.makeBasis(shd.r, shd.f, pu));
+          const spread = 1 + d / 150; // (softer and wider, higher up)
+          m.scale.set(SHADOW_SIZE[0] * spread, SHADOW_SIZE[1] * spread, 1);
+        }
+      }
+      if (m) {
+        m.visible = op > 0.01;
+        shadowMat.opacity = op;
+        H.shadowAt = m.visible ? m.position : null; // (for tests)
+      }
+      // …and on the bird, when it's between it and the sun.
+      const P = THREAT.player;
+      let shade = 0;
+      if (P && !P.caught && day > 0) {
+        const bm = middleOf(P, shd.b);
+        const dv = shd.d.copy(H.pos).sub(bm);
+        const al = dv.dot(SUN_DIR);
+        if (al > 0) {
+          const perp = dv.addScaledVector(SUN_DIR, -al).length();
+          shade = (1 - THREE.MathUtils.smoothstep(perp, 3, SHADOW_SIZE[0] / 2)) * day * BIRD_SHADE;
+        }
+      }
+      THREAT.shade += (shade - THREAT.shade) * (1 - Math.exp(-8 * dt));
+    }
 
     // Its wings: gliding, beating, folded in the stoop, flared with the feet forward in the strike,
     // beating wildly in the tumble.
     let want = 'glide', rate = 1, fade = 0.4;
-    if (H.mode === 'stoop') { want = 'stoop'; fade = 0.35; }
+    if (H.mode === 'stoop' || (H.mode === 'tail' && H.feinting)) { want = 'stoop'; fade = 0.35; }
     else if (H.mode === 'strike') { want = 'strike'; rate = 0; fade = 0.15; }
     else if (H.mode === 'tumble') { want = 'flap'; rate = 1.5; fade = 0.1; }
     else if (H.mode === 'shore' && H.strikeP > 0) { want = 'landing'; rate = 0; fade = 0.3; }
-    else if (H.mode === 'perch') { if (H.speed > 0.1) { want = 'walk'; rate = H.speed / WALK_SPEED; fade = 0.3; } else { want = 'idle'; fade = 0.4; } }
+    else if (H.mode === 'perch') { if (H.speed > 0.1) { want = 'walk'; rate = Math.max(H.speed / WALK_SPEED, H.shore && H.shore.stepping && !H.shore.walkTo ? 0.45 : 0); fade = 0.3; } else { want = 'idle'; fade = 0.4; } }
     else if (H.mode === 'takeoff') { want = 'takeoff'; fade = 0.2; }
-    else if (H.flapping) { want = 'flap'; rate = H.mode === 'carry' ? 1.1 : 0.9; fade = 0.3; }
+    else if (H.flapping) { want = 'flap'; rate = H.mode === 'carry' ? 1.1 : H.mode === 'shore' && H.shore?.dropping ? 1.4 : 0.9; fade = 0.3; }
     const a = inst.actions[want];
     a.setEffectiveTimeScale(rate);
     if (inst.current !== want) {
@@ -1044,11 +1265,16 @@ function HawkModel() {
   });
 
   return (
-    <group ref={group}>
-      <group scale={SCALE}>
-        <primitive object={inst.model} />
+    <>
+      <group ref={group}>
+        <group scale={SCALE}>
+          <primitive object={inst.model} />
+        </group>
       </group>
-    </group>
+      <mesh ref={shadow} material={shadowMat} visible={false} frustumCulled={false} raycast={() => null} renderOrder={1}>
+        <planeGeometry args={[1, 1]} />
+      </mesh>
+    </>
   );
 }
 

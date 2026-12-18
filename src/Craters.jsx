@@ -4,12 +4,14 @@
 // (about 1 m between vertices) to show a bowl this small, so it is pushed down out of sight under
 // the crater and a finely detailed crater mesh is laid over the top.
 import { useEffect, useRef } from 'react';
+import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { PLANET, SEA, CRATERS, craterHeight, rng } from './world.js';
 import { PLANET_TERRAIN } from './Planet.jsx';
 import { updateGrassForCraters } from './Grass.jsx';
 
 const MAX_CRATERS = 10; // the oldest one fills in again
+const CRATER_LIFE = 60; // s: then it fills in again
 const RADIUS = 0.6; // m: the bowl, out to the top of its rim
 const DEPTH = 0.25;
 const RIM = 0.08;
@@ -137,7 +139,7 @@ export function addCrater(point) {
     }
     refreshTerrain(old.dir);
   }
-  const c = { dir, radius: RADIUS, depth: DEPTH, rim: RIM, bare: OPAQUE + 0.2 };
+  const c = { dir, radius: RADIUS, depth: DEPTH, rim: RIM, bare: OPAQUE + 0.2, age: 0 };
   CRATERS.push(c);
   refreshTerrain(dir);
   const mesh = craterMesh(c, seed++);
@@ -158,8 +160,28 @@ export function clearCraters() {
   updateGrassForCraters();
 }
 
+/** Fill in the craters older than CRATER_LIFE. */
+function expireCraters(dt) {
+  let gone = 0;
+  for (const c of CRATERS) c.age = (c.age || 0) + dt;
+  while (CRATERS.length && CRATERS[0].age > CRATER_LIFE) {
+    const old = CRATERS.shift();
+    const m = meshes.shift();
+    if (m) {
+      m.removeFromParent();
+      m.geometry.dispose();
+    }
+    refreshTerrain(old.dir);
+    gone++;
+  }
+  if (gone) updateGrassForCraters();
+}
+
 export default function Craters() {
   const ref = useRef();
+  useFrame((_, dt) => {
+    if (CRATERS.length) expireCraters(Math.min(dt, 0.1));
+  });
   useEffect(() => {
     group = ref.current;
     for (const m of meshes) group.add(m);

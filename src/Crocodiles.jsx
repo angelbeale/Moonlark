@@ -75,6 +75,10 @@ const JAW_LIFT = 0; // m its jaws rise as they shut (at the others' size): it ai
 const AIM_SLIDE = 3; // m/s: how fast it can shift sideways (and up or down) as it lunges, to bring its jaws onto the bird
 const AIM_DROP = 8; // m/s: how fast it can bring its jaws up or down as it lunges (the head dips quicker than the body slides)
 const GIANT_PACE = 0.5; // the giant swims at this fraction of the others' speeds (but for the lunge)
+// Roused, the giant doesn't strike at once (with its reach it could from 16 m): it notices the bird,
+// still, turning to it, for GIANT_NOTICE, then comes at it for at least GIANT_APPROACH before it may lunge.
+const GIANT_NOTICE = 1.5; // s
+const GIANT_APPROACH = 2.5; // s
 const REST = 2.5; // s after a lunge before it hunts again
 const CARRY_SWIM = 5, CARRY_RUN = 5.5; // m/s: making off with its catch
 const SWIM_DEPTH = 1.35; // m of water: deeper than this it swims, shallower it walks on the bottom
@@ -487,13 +491,14 @@ function Croc({ croc }) {
     }
     c.lastPlayer = p;
     const alive = p && !p.broken && !(p.limp > 0);
-    let dist = Infinity, low = false;
+    let dist = Infinity, low = false, birdUp = 0;
     if (alive) {
       bird.copy(p.pos).sub(PLANET.center);
       const birdR = bird.length();
       bird.normalize();
       dist = bird.angleTo(c.dir) * R;
-      low = birdR - (PLANET.radius + Math.max(SEA, PLANET.height(bird))) < LOW;
+      birdUp = birdR - (PLANET.radius + Math.max(SEA, PLANET.height(bird)));
+      low = birdUp < LOW;
     }
 
     // What it knows of the bird. The hunter always knows. The wanderer knows only what it sees,
@@ -550,7 +555,7 @@ function Croc({ croc }) {
       if (c.pursuing && !(alive && (c.pool.near(bird) || inReeds || inView))) c.pursuing = false;
       knows = alive && c.pursuing;
       if (!knows && (c.mode === 'stalk' || c.mode === 'watch')) c.mode = 'lair';
-      if (knows && c.mode === 'lair') { c.mode = 'stalk'; c.timer = 0; }
+      if (knows && c.mode === 'lair') { c.mode = 'stalk'; c.timer = 0; c.stalkT = 0; }
     } else if (c.kind === 'guard') {
       // The guard: it hunts the bird while the bird is within its range of the guard itself (a circle that
       // moves with it); once the bird gets farther off than that, back to its post to wait.
@@ -564,7 +569,8 @@ function Croc({ croc }) {
       if (alive) goal = bird;
       // Over its own back (on it, or about to land on it), the bird is out of reach of its jaws.
       const off = alive ? to.copy(bird).sub(c.dir).multiplyScalar(R) : null, along = off ? off.dot(c.heading) : 0;
-      const overBack = THREAT.riding === c || (off && along > -5.5 * k && along < SNOUT * k - 0.6 && off.addScaledVector(c.heading, -along).addScaledVector(c.dir, -off.dot(c.dir)).length() < 1.3 * k);
+      // (A bird down on the ground by its head is not on its back.)
+      const overBack = THREAT.riding === c || (birdUp > 0.4 && off && along > -5.5 * k && along < SNOUT * k - 0.6 && off.addScaledVector(c.heading, -along).addScaledVector(c.dir, -off.dot(c.dir)).length() < 1.3 * k);
       if (overBack) {
         // The bird is standing on its back, out of reach of its jaws: it holds still.
         goal = null;
@@ -573,12 +579,17 @@ function Croc({ croc }) {
         c.timer += dt;
         if (c.timer > RECONSIDER) { c.mode = 'stalk'; c.timer = 0; }
       } else if (alive && low) {
+        // (The giant, roused: still at first, then coming on; see GIANT_NOTICE.)
+        if (c.kind === 'giant') c.stalkT = (c.stalkT ?? GIANT_NOTICE + GIANT_APPROACH) + dt;
+        const roused = c.kind !== 'giant' || c.stalkT >= GIANT_NOTICE + GIANT_APPROACH;
         // A low bird: slow and patient far off, faster the closer it gets.
         close = c.kind === 'wanderer' ? 0 : 1 - THREE.MathUtils.smoothstep(dist, LUNGE_RANGE * k + 1, STALK_FAR * k); // (the wanderer stays low and unhurried)
         const slow = swimming ? STALK_SWIM : STALK_WALK, fast = swimming ? SPRINT_SWIM : SPRINT_RUN;
         speed = c.kind === 'wanderer' ? slow : slow + (fast - slow) * close * close; // (the wanderer just follows, calmly)
+        if (c.kind === 'giant' && c.stalkT < GIANT_NOTICE) speed = 0; // (noticing: still, turning to it)
+        if (!roused && dist < LUNGE_RANGE * k * 0.8) speed = 0; // (near enough: it holds there, ready, till it may strike)
         // (Every one of them comes on fully under the water and bursts up from below to strike, unseen till then.)
-        if (dist < LUNGE_RANGE * k && (c.kind !== 'wanderer' || c.sees)) {
+        if (dist < LUNGE_RANGE * k && (c.kind !== 'wanderer' || c.sees) && roused) {
           // In range: it always strikes.
           c.mode = 'lunge'; c.timer = 0; c.bitten = false; c.lungeInWater = swimming;
           // Bursting up out of the water.

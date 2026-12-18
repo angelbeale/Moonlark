@@ -3,9 +3,20 @@
 // washed-out, painterly feel of games like Shadow of the Colossus.
 import { EffectComposer, Bloom, ToneMapping, HueSaturation, BrightnessContrast, Vignette, Noise } from '@react-three/postprocessing';
 import { BlendFunction, ToneMappingMode } from 'postprocessing';
+import { useRef } from 'react';
+import { useFrame } from '@react-three/fiber';
 import { Shimmer } from './Shimmer.jsx';
+import { THREAT } from './threats.js';
+
+const VIGNETTE = 0.55; // the edges' darkness…
+const VIGNETTE_HAWK = 0.4; // …and how much darker as the hawk's chase closes in
 
 export default function Effects() {
+  const vignette = useRef();
+  useFrame(() => {
+    const v = vignette.current;
+    if (v) v.darkness = VIGNETTE + VIGNETTE_HAWK * THREAT.hawkNear;
+  });
   return (
     <EffectComposer multisampling={2}>
       <Shimmer />
@@ -13,7 +24,7 @@ export default function Effects() {
       <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
       <HueSaturation saturation={-0.1} />
       <BrightnessContrast brightness={0} contrast={0.08} />
-      <Vignette offset={0.3} darkness={0.55} />
+      <Vignette ref={vignette} offset={0.3} darkness={VIGNETTE} />
       <Noise premultiply blendFunction={BlendFunction.SOFT_LIGHT} opacity={0.12} />
     </EffectComposer>
   );
