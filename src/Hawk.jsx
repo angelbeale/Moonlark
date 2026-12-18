@@ -1,0 +1,583 @@
+// The hawk: a white-tailed eagle (its own rigged model, animations and colour textures), six times
+// the player's size. It wanders the sky 60 m up in wide circles that drift about the planet
+// at random, watching a 90° cone ahead of it and below. It sees any distance, but not through the
+// planet (or its hills), and it only spots the bird flying: on the ground or the water it doesn't
+// notice it. Once it has spotted the bird it knows it is there: it keeps track of it wherever it
+// can see it (in any direction, unless the planet, a hill or deep cloud is in the way), and when it can't (behind
+// a hill, under the water) it makes for where the bird should be by now, and forgets it only after
+// MEMORY seconds out of sight. A miss doesn't end the hunt: it comes round again. It gets up over the bird, then, as an eagle does:
+// - stoop: wings folded to the body, dropping on the bird ever faster, aiming where it will be;
+// - strike: a few metres short it throws its wings open to brake and swings its feet forward
+//   (the landing's flare, timed by the closing distance), talons reaching for the bird;
+// - the talons have to really meet the bird (and even then one strike in five misses); a late
+//   swerve can dodge it, since it can only turn so fast;
+// - tumble: caught, the two fall together, spiralling and tumbling: they keep the hawk's speed
+//   at the catch and fall under gravity toward the planet (the camera, though, carries on along the bird's own
+//   path, as if it had let go of the controls: Player.jsx). Just short of the ground the hawk rights itself and flies off with the bird in
+//   its talons. (The bird respawns as after a crash.)
+// Missed, it flaps away and climbs back up to prowl again a little later.
+import { Suspense, useEffect, useMemo, useRef } from 'react';
+import { useFrame } from '@react-three/fiber';
+import { useGLTF } from '@react-three/drei';
+import * as THREE from 'three';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+// The eagle: a rigged white-tailed eagle (bought by the user) with its own animations, each its own
+// clip, built into eagle.glb from the pack in Blender (the .blend's model and materials, the in-place
+// animations, web-sized textures).
+const MODEL_URL = `${import.meta.env.BASE_URL}models/eagle.glb`;
+import { PLANET, SEA, rng, inMoonBeam } from './world.js';
+import { THREAT } from './threats.js';
+import { LoadedMark } from './loaded.js';
+import { cloudDepth, CLOUD_FIELD } from './PuffClouds.jsx';
+
+const SCALE = 7.8; // the eagle model is life size (3.4 m across its spread wings): ×7.8 is six times the bird (the cormorant ×3)
+
+// Prowling: circling over the planet, the circle wandering about at random.
+const PROWL_ALT = 60; // m above sea level
+const PROWL_SPEED = 15.6; // m/s
+const CIRCLE_R = 36; // m
+const WANDER = 4; // m/s the circle wanders
+const START_COOL = 45; // s before it first hunts (the start is quiet)
+
+// Hunting.
+const VIEW_CONE = THREE.MathUtils.degToRad(90); // its field of view (any distance)
+const VIEW_DOWN = THREE.MathUtils.degToRad(40); // the middle of its view: this far below its heading
+const MEMORY = 8; // s out of sight (behind the planet's curve or a hill, under the water) before it forgets the bird
+const CLOUD_BLIND = 30; // m of cloud (puff after puff) between it and the bird: it can't see through that
+const GUESS_AHEAD = 3; // s: out of sight, it guesses the bird has gone on as it was going, up to this long
+const ABOVE_MIN = 14; // m it must be above the bird to stoop (else it chases first)
+const CLIMB_ABOVE = 30; // m above the bird it makes for
+const CLIMB_SPEED = 18;
+const CHASE_SPEED = 25.2; // m/s, beating its wings after the bird (at least: faster than the bird, up to CHASE_MAX)
+const CHASE_MAX = 45.6;
+const STOOP_RANGE = 45; // m across the ground from the bird, at most, to stoop
+// It attacks along the bird's line of travel, from behind or head on (from above or below), never
+// from the side: it sets up SETUP_OFF along that line from the bird (whichever end it is nearer),
+// CLIMB_ABOVE over it, and stoops only when it comes in within LINE_IN of the line (seen from above);
+// if the bird turns so it would be coming in more than LINE_OUT off it, it pulls out and sets up again.
+const SETUP_OFF = 35; // m
+const LINE_IN = Math.sin(THREE.MathUtils.degToRad(25));
+const LINE_OUT = Math.sin(THREE.MathUtils.degToRad(40));
+const SAFE_ALT = 60; // m: in a moon's beam and higher than this, the bird is safe from it
+const STOOP_MAX = 50.4; // m/s, wings folded
+const STOOP_ACC = 19.2; // m/s² gained in the stoop
+const STOOP_TURN = 1.4; // rad/s: how fast it can bend its stoop (a late swerve beats it)
+const FLARE_DIST = 18; // m from the talons to the bird: wings open, feet forward
+const STRIKE_TURN = 2.6; // rad/s in the strike
+const TALON_REACH = 0.85; // m: the talons must come this close to the bird's middle
+const MISS = 0.2; // of strikes that touch, this many still miss
+const BIRD_MIDDLE = 0.8; // m above the bird's feet
+const FEET = 5.25; // m from the hawk's origin down to its feet, standing (before the bones say where they are)
+const BODY_MIN = 2.7; // m: its origin never lower than this over the ground, even with its feet thrown forward
+const COOL_MISS = 9; // s after a miss before it hunts again
+const COOL_CATCH = 30; // s after a catch
+
+// Caught: the tumble, then away with the catch.
+const FALL_G = 9.8; // m/s²: the fall is a plain fall (with a little drag)
+const FALL_DRAG = 0.12; // /s
+const SPIRAL_R = 3; // m: the spiral round the line of the fall
+const SPIRAL_RATE = 0.25; // turns a second (the bodies roll round with it)
+const TUMBLE_RATE = 0.12; // turns a second, head over heels
+const PULL_OUT = 9; // m over the ground: it rights itself and flies off
+const CARRY_SPEED = 14.4;
+const LEAVE_TIME = 2.5; // s flapping away after a miss
+
+const ATTACK_REACH = 0.55; // s into the attack clip: wings swept back, legs thrown forward, talons open
+
+const V = () => new THREE.Vector3();
+const t = { c2: V(), c3: V(), c4: V(), bu: V(), setup: V(), ax: V(), pm2: V(), guess: V(), up: V(), a: V(), b: V(), c: V(), aim: V(), gap: V(), axis: V(), x: V(), y: V(), f: V(), m: new THREE.Matrix4(), q: new THREE.Quaternion(), q2: new THREE.Quaternion(), pm: V() };
+
+/** Everything about the hawk (exposed as window.hawk with ?debug). */
+export const HAWK = {
+  mode: 'prowl', // prowl | climb (the chase) | stoop | strike | tumble | carry | leave
+  pos: V(), vel: V(), dir: new THREE.Vector3(0, 0, 1), speed: PROWL_SPEED,
+  centre: V(), // the middle of the circle it prowls (a unit direction from the planet's centre)
+  cool: START_COOL, timer: 0, placed: false,
+  aware: false, // it has spotted the bird and not lost it for MEMORY seconds
+  seen: V(), seenVel: V(), seenAxis: new THREE.Vector3(0, 0, 1), unseen: 0, // where it last saw the bird (its middle), how it was moving, how long ago
+  strikeP: 0, // how far into the flare (0…1)
+  hit: null, // { dist, missed } once the talons reach the bird (for tests)
+  prey: null, spin: 0, roll: 0, turn: 0, flapping: false,
+  talonOff: new THREE.Vector3(0, -FEET, 0), // from its origin to its talons (from the bones, every frame)
+  lastX: new THREE.Vector3(1, 0, 0), prevF: V(), hasPrev: false,
+  r: rng(77),
+  quat: new THREE.Quaternion(),
+};
+const H = HAWK;
+
+const upAt = (p, out) => out.copy(p).sub(PLANET.center).normalize();
+const radius = (p) => p.distanceTo(PLANET.center);
+const groundR = (d) => PLANET.radius + Math.max(SEA, PLANET.height(d));
+const flatten = (v, up) => v.addScaledVector(up, -v.dot(up));
+
+/** Turn unit vector dir toward unit vector goal by at most maxA radians. */
+function turnToward(dir, goal, maxA) {
+  const a = dir.angleTo(goal);
+  if (a < 1e-6) return dir;
+  if (a <= maxA) return dir.copy(goal);
+  t.axis.crossVectors(dir, goal);
+  if (t.axis.lengthSq() < 1e-12) t.axis.set(dir.y, -dir.x, 0.3).cross(dir);
+  return dir.applyAxisAngle(t.axis.normalize(), maxA);
+}
+
+/** Nothing of the planet (its ground or sea), nor too many layers of cloud, between a and b. */
+function lineOfSight(a, b) {
+  return clearOfGround(a, b) && cloudDepth(a, b) < CLOUD_BLIND;
+}
+function clearOfGround(a, b) {
+  const N = 32;
+  for (let i = 1; i < N - 1; i++) {
+    t.c.lerpVectors(a, b, i / N);
+    const r = radius(t.c);
+    if (r < PLANET.radius + 40 && r < groundR(t.c.sub(PLANET.center).divideScalar(r)) + 0.3) return false;
+  }
+  return true;
+}
+
+/** It sees the bird's middle pm: in its view cone and not behind the planet. */
+function sees(pm, up) {
+  const look = t.x.copy(H.dir).addScaledVector(up, -H.dir.dot(up));
+  if (look.lengthSq() < 1e-6) look.copy(H.lastX).cross(up);
+  look.normalize().multiplyScalar(Math.cos(VIEW_DOWN)).addScaledVector(up, -Math.sin(VIEW_DOWN));
+  const to = t.y.copy(pm).sub(H.pos).normalize();
+  return to.angleTo(look) <= VIEW_CONE / 2 && lineOfSight(H.pos, pm);
+}
+
+/** The bird's line of travel (unit, along the ground): its heading, or its facing when it is barely moving. */
+function axisOf(p, out) {
+  const u = upAt(p.pos, t.c2);
+  flatten(out.copy(p.vel), u);
+  if (out.lengthSq() < 9) flatten(out.copy(p.face ?? p.fwd), u); // (slower than 3 m/s: its facing)
+  return out.normalize();
+}
+/** How side-on an approach from `from` to `to` is to the line `axis`: 0 along it (behind, head on,
+ * above or below), 1 straight from the side. (The sine of its angle off the line's upright plane.) */
+function sideOn(from, to, axis) {
+  const d = t.c3.copy(to).sub(from);
+  const side = t.c4.crossVectors(upAt(to, t.c2), axis).normalize();
+  return Math.abs(d.dot(side)) / Math.max(d.length(), 1e-6);
+}
+
+/** The bird, if it can be hunted at all (whether or not it is in sight): not caught, not on a moon,
+ * and not in a moon's beam more than SAFE_ALT up (the moons are safe: it loses interest there). */
+function huntable() {
+  const p = THREAT.player;
+  if (!p || p.broken || p.limp > 0 || p.caught) return null;
+  if (p.ground?.isMoon || radius(p.pos) > PLANET.radius + 110) return null;
+  if (radius(p.pos) - PLANET.radius > SAFE_ALT && inMoonBeam(p.pos) > 0.5) return null;
+  return p;
+}
+const middleOf = (p, out) => out.copy(p.pos).addScaledVector(upAt(p.pos, t.c), BIRD_MIDDLE);
+
+function place(p) {
+  // Its first circle: a quarter of the way round the planet from the bird (or right over it, ?hawk=near).
+  const near = typeof location !== 'undefined' && new URLSearchParams(location.search).get('hawk') === 'near';
+  const pd = upAt(p.pos, V());
+  const side = V().set(0.3, 1, 0.2).cross(pd).normalize();
+  H.centre.copy(pd);
+  if (!near) H.centre.applyAxisAngle(side, 1.5);
+  H.pos.copy(H.centre).multiplyScalar(PLANET.radius + PROWL_ALT + (near ? 10 : 0)).add(PLANET.center).addScaledVector(side, CIRCLE_R);
+  H.dir.crossVectors(H.centre, side).normalize();
+  H.vel.copy(H.dir).multiplyScalar(PROWL_SPEED);
+  if (near) H.cool = 2;
+  H.placed = true;
+}
+
+function setMode(m, cool) {
+  H.mode = m;
+  H.timer = 0;
+  if (cool != null) H.cool = cool;
+}
+
+/** One fixed step of the hawk's flight. */
+function step(dt) {
+  const up = upAt(H.pos, t.up);
+  const r = radius(H.pos);
+  // What it knows. Once it has spotted the bird, wherever it can see it (nothing of the planet in
+  // the way, not under the water) it knows where it is and which way it is going; out of sight, it
+  // remembers where it was and guesses where it has got to, for a while.
+  const q = huntable();
+  if (!q) H.aware = false;
+  // (The clouds are checked ten times a second: there are thousands of puffs, and they move slowly.)
+  if (q) middleOf(q, t.pm2);
+  H.cloudAge = (H.cloudAge ?? 1) + dt;
+  if (q && H.aware && H.cloudAge >= 0.1) { H.cloudAge = 0; H.clouded = cloudDepth(H.pos, t.pm2) >= CLOUD_BLIND; }
+  const inSight = !!q && !q.under && !(H.aware && H.clouded) && clearOfGround(H.pos, t.pm2);
+  if (H.aware) {
+    if (inSight) {
+      H.seen.copy(t.pm2);
+      H.seenVel.copy(q.vel);
+      // Its line, steadied (a bird hovering, or jinking, doesn't throw it from moment to moment).
+      // (Head on or from behind are both along it: a reversed line counts as the same.)
+      axisOf(q, t.ax);
+      if (t.ax.dot(H.seenAxis) < 0) t.ax.negate();
+      H.seenAxis.lerp(t.ax, 1 - Math.exp(-3 * dt)).normalize();
+      H.unseen = 0;
+    }
+    else if ((H.unseen += dt) > MEMORY) H.aware = false;
+  }
+  const p = H.aware && inSight ? q : null; // the bird, in sight now
+  const guess = t.guess.copy(H.seen).addScaledVector(H.seenVel, Math.min(H.unseen, GUESS_AHEAD));
+  const talon = t.a.copy(H.pos).add(H.talonOff);
+  H.timer += dt;
+  H.cool = Math.max(0, H.cool - dt);
+  H.flapping = false;
+  let turnRate = 0.9;
+  const want = t.b; // the way it wants to go (unit)
+
+  if (H.mode === 'prowl') {
+    // The circle wanders: along a heading that turns about at random.
+    H.wander ??= new THREE.Vector3().crossVectors(H.centre, t.c.set(0.2, 1, 0.1)).normalize();
+    H.wander.applyAxisAngle(H.centre, (H.r() - 0.5) * 1.2 * dt);
+    H.wander.addScaledVector(H.centre, -H.wander.dot(H.centre)).normalize();
+    t.axis.crossVectors(H.centre, H.wander).normalize();
+    H.centre.applyAxisAngle(t.axis, (WANDER / (PLANET.radius + PROWL_ALT)) * dt).normalize();
+    const C = t.c.copy(H.centre).multiplyScalar(PLANET.radius + PROWL_ALT).add(PLANET.center).sub(H.pos);
+    flatten(C, up);
+    const d = C.length();
+    C.divideScalar(Math.max(d, 1e-3));
+    want.crossVectors(up, C).addScaledVector(C, THREE.MathUtils.clamp((d - CIRCLE_R) / CIRCLE_R, -1, 1) * 1.2).normalize();
+    const goalR = PLANET.radius + PROWL_ALT;
+    const climb = THREE.MathUtils.clamp((goalR - r) * 0.4, -4, 5);
+    want.multiplyScalar(PROWL_SPEED).addScaledVector(up, climb).normalize();
+    H.flapping = climb > 1.5;
+    H.speed += (PROWL_SPEED - H.speed) * (1 - Math.exp(-1.5 * dt));
+    // Spotted: only a bird in flight catches its eye.
+    if (H.aware) setMode('climb');
+    else if (q && H.cool <= 0 && !q.ground && !q.under && sees(middleOf(q, t.pm), up)) {
+      H.aware = true;
+      H.clouded = false;
+      H.seen.copy(t.pm);
+      H.seenVel.copy(q.vel);
+      axisOf(q, H.seenAxis);
+      H.unseen = 0;
+      const across = flatten(t.gap.copy(t.pm).sub(H.pos), up).length();
+      const lined = sideOn(H.pos, t.pm, H.seenAxis) < LINE_IN;
+      setMode(lined && r - radius(t.pm) >= ABOVE_MIN && across < STOOP_RANGE ? 'stoop' : 'climb');
+    }
+  } else if (H.mode === 'climb') {
+    // After the bird, to get up over it (however far: it has spotted it), or out of sight, to
+    // where it should be by now.
+    if (!H.aware) return setMode('prowl', 3);
+    if (p) middleOf(p, t.pm);
+    else t.pm.copy(guess);
+    // To its place for the attack: on the bird's line, SETUP_OFF behind it or ahead of it (whichever
+    // it is nearer), CLIMB_ABOVE over it. Across the ground (round the planet's curve, not through it),
+    // up or down on the way.
+    const bu = upAt(t.pm, t.bu);
+    const end = flatten(t.c3.copy(H.pos).sub(t.pm), bu).dot(H.seenAxis) >= 0 ? 1 : -1;
+    const setup = t.setup.copy(t.pm).addScaledVector(H.seenAxis, end * SETUP_OFF);
+    want.copy(setup).sub(H.pos);
+    flatten(want, up).normalize();
+    const goalR = Math.max(radius(t.pm) + CLIMB_ABOVE, groundR(up) + 12);
+    want.multiplyScalar(H.speed).addScaledVector(up, THREE.MathUtils.clamp((goalR - r) * 0.6, -10, 10)).normalize();
+    turnRate = 1.4;
+    H.flapping = true;
+    const chase = THREE.MathUtils.clamp(H.seenVel.length() * 1.3, CHASE_SPEED, CHASE_MAX);
+    H.speed += (chase - H.speed) * (1 - Math.exp(-2 * dt));
+    const above = r - radius(t.pm);
+    const across = flatten(t.gap.copy(t.pm).sub(H.pos), up).length();
+    // (It only stoops on a bird it can see, and only along its line.)
+    if (p && above >= ABOVE_MIN + 4 && across < STOOP_RANGE && sideOn(H.pos, t.pm, H.seenAxis) < LINE_IN) setMode('stoop');
+  } else if (H.mode === 'stoop') {
+    if (!p) return setMode(H.aware ? 'climb' : 'leave', COOL_MISS); // (out of sight: after it again)
+    middleOf(p, t.pm);
+    const dist = talon.distanceTo(t.pm);
+    H.side = sideOn(talon, t.pm, H.seenAxis); // (for tests)
+    const lead = THREE.MathUtils.clamp(dist / Math.max(H.speed, 10), 0, 1.2);
+    want.copy(t.pm).addScaledVector(p.vel, lead).sub(talon).normalize();
+    turnRate = STOOP_TURN;
+    H.speed = Math.min(STOOP_MAX, H.speed + STOOP_ACC * dt);
+    const alt = r - groundR(up);
+    if (alt < 6 && H.dir.dot(up) < -0.3 && dist > FLARE_DIST) setMode('leave', COOL_MISS); // pull out: the ground
+    else if (dist > FLARE_DIST * 1.5 && sideOn(talon, t.pm, H.seenAxis) > LINE_OUT) setMode('climb'); // the bird turned: it would come in from the side
+    else if (dist < FLARE_DIST) { setMode('strike'); H.strikeP = 0; H.hit = null; H.closest = Infinity; }
+    else if (H.timer > 12) setMode('leave', COOL_MISS);
+  } else if (H.mode === 'strike') {
+    // Wings open, feet forward: the talons reach for the bird.
+    if (!p && !H.hit) return setMode(H.aware ? 'climb' : 'leave', COOL_MISS);
+    const who = p ?? THREAT.player;
+    middleOf(who, t.pm);
+    const gap = t.gap.copy(t.pm).sub(talon);
+    const dist = gap.length();
+    H.strikeP = Math.max(H.strikeP, THREE.MathUtils.clamp(1 - dist / FLARE_DIST, 0, 1));
+    want.copy(t.pm).addScaledVector(who.vel, Math.min(dist / Math.max(H.speed, 1), 0.3)).sub(talon).normalize();
+    turnRate = STRIKE_TURN;
+    const goal = Math.max(who.vel.length() + 6, 9);
+    H.speed += (goal - H.speed) * (1 - Math.exp(-2.5 * dt));
+    H.closest = Math.min(H.closest ?? Infinity, dist); // (for tests)
+    if (!H.hit && p && dist < TALON_REACH) {
+      const missed = H.r() < MISS;
+      H.hit = { dist, missed };
+      if (!missed && THREAT.eat && THREAT.eat(up.clone(), true)) {
+        H.prey = THREAT.player;
+        H.aware = false;
+        setMode('tumble');
+        // They carry on as the hawk was going; a bird taken off the ground is snatched up first.
+        H.vel.copy(H.dir).multiplyScalar(H.speed);
+        if (H.prey.ground) H.vel.copy(flatten(H.vel, up)).addScaledVector(up, 8);
+        H.fallC = (H.fallC ?? V()).copy(H.pos);
+        H.phase = 0;
+        H.spin = 0;
+        return;
+      }
+    }
+    if (!H.hit) H.side = sideOn(talon, t.pm, H.seenAxis); // (for tests)
+    const passed = dist < 4 && gap.dot(H.dir) < 0;
+    // Swung round side-on to it while still a way off: it breaks off and sets up again.
+    if (!H.hit && dist > 8 && sideOn(talon, t.pm, H.seenAxis) > LINE_OUT) return setMode(H.aware ? 'climb' : 'leave', COOL_MISS);
+    if (H.timer > 1.6 || passed || (H.hit && H.timer > 0.3)) setMode('leave', COOL_MISS);
+  } else if (H.mode === 'tumble') {
+    // Falling together: the line of the fall is a plain fall from the catch (its speed kept, gravity
+    // pulling it down); round it they spiral, rolling with the spiral and tumbling head over heels.
+    H.vel.multiplyScalar(Math.exp(-FALL_DRAG * dt)).addScaledVector(up, -FALL_G * dt);
+    H.fallC.addScaledVector(H.vel, dt);
+    H.phase += SPIRAL_RATE * Math.PI * 2 * dt;
+    H.spin += TUMBLE_RATE * Math.PI * 2 * dt;
+    const rad = SPIRAL_R * Math.min(1, H.timer / 0.6); // (the spiral opens out from the catch)
+    const ax = t.f.copy(H.vel).normalize();
+    t.x.crossVectors(ax, up);
+    if (t.x.lengthSq() < 1e-6) t.x.copy(H.lastX);
+    t.x.normalize();
+    t.y.crossVectors(ax, t.x);
+    H.pos.copy(H.fallC).addScaledVector(t.x, Math.cos(H.phase) * rad).addScaledVector(t.y, Math.sin(H.phase) * rad);
+    H.flapping = true;
+    const low = radius(H.fallC) - groundR(upAt(H.fallC, t.c));
+    if ((H.timer > 0.4 && H.vel.dot(up) < 0 && low < PULL_OUT) || H.timer > 20) {
+      H.spin = 0;
+      H.phase = 0;
+      H.dir.copy(flatten(t.c.copy(H.vel), up)).normalize();
+      if (!(H.dir.lengthSq() > 0.5)) H.dir.crossVectors(up, H.lastX).normalize();
+      H.speed = Math.max(6, H.vel.length());
+      setMode('carry');
+    }
+    keepAbove(up);
+    return;
+  } else if (H.mode === 'carry') {
+    // Off with the catch, climbing, until the bird respawns.
+    want.copy(flatten(t.c.copy(H.dir), up)).normalize().addScaledVector(up, r < PLANET.radius + PROWL_ALT ? 0.4 : 0).normalize();
+    turnRate = 0.4;
+    H.flapping = true;
+    H.speed += (CARRY_SPEED - H.speed) * (1 - Math.exp(-1.5 * dt));
+    if (THREAT.player !== H.prey) {
+      H.prey = null;
+      setMode('prowl', COOL_CATCH);
+    }
+  } else if (H.mode === 'leave') {
+    // Away and back up after a miss (or an aborted stoop), then round again if it still knows where the bird is.
+    want.copy(flatten(t.c.copy(H.dir), up)).normalize().addScaledVector(up, 0.6).normalize();
+    turnRate = 1.2;
+    H.flapping = true;
+    H.speed += (CLIMB_SPEED - H.speed) * (1 - Math.exp(-1.5 * dt));
+    if (H.timer > LEAVE_TIME) setMode(H.aware ? 'climb' : 'prowl');
+  }
+
+  turnToward(H.dir, want, turnRate * dt);
+  H.vel.copy(H.dir).multiplyScalar(H.speed);
+  H.pos.addScaledVector(H.vel, dt);
+  keepAbove(up);
+}
+
+/** Its talons never below the ground (or the sea), its body never lower than BODY_MIN. */
+function keepAbove(up) {
+  const talonDown = -H.talonOff.dot(up);
+  const min = groundR(up) + Math.max(BODY_MIN, talonDown + 0.1);
+  const r = radius(H.pos);
+  if (r < min) {
+    H.pos.addScaledVector(up, min - r);
+    const down = H.vel.dot(up);
+    if (down < 0) H.vel.addScaledVector(up, -down);
+    const dd = H.dir.dot(up);
+    if (dd < 0) H.dir.addScaledVector(up, -dd).normalize();
+  }
+}
+
+/* ---------- The look: the eagle's own colour textures, its underside glowing ---------- */
+// Belly, underwings and tail glow white with a hint of the clouds' pink: every surface that faces
+// down from the bird's body (by its normal, so the feathers' own detail shows in the glow).
+const GLOW_COL = new THREE.Color(1.0, 0.86, 0.9);
+const UNDER_GLOW = 0.55; // added light on the underside
+const UNDER_PALE = 0.45; // how far the underside's own colour is lifted toward the glow colour
+const under = { uDown: { value: new THREE.Vector3(0, -1, 0) }, uGlow: { value: GLOW_COL } }; // uDown: the body's down, in view space
+
+function eagleMaterial(src, isWing, isEye) {
+  const m = src.clone();
+  if (!isEye) {
+    m.onBeforeCompile = (shader) => {
+      Object.assign(shader.uniforms, under);
+      shader.fragmentShader = 'uniform vec3 uDown; uniform vec3 uGlow;\n' + shader.fragmentShader
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      {
+        float under = smoothstep(-0.05, 0.6, dot(normal, uDown));
+        diffuseColor.rgb = mix(diffuseColor.rgb, uGlow, under * ${UNDER_PALE.toFixed(2)});
+        totalEmissiveRadiance += uGlow * under * ${UNDER_GLOW.toFixed(2)};
+      }`);
+    };
+    m.customProgramCacheKey = () => 'eagle-under';
+  }
+  if (isWing) {
+    m.alphaTest = 0.5; // the feather sheet's cut-out edges
+    m.side = THREE.DoubleSide;
+  }
+  m.needsUpdate = true;
+  return m;
+}
+
+const WING_BONE = /_(Clav|Humerus|Ulna|Aula|PF\d|Pollex|SF\d)_bone\./;
+
+/** One of the eagle's clips, starting at 0 (each was cut from one long take and still has its place in it). */
+function clipNamed(animations, name) {
+  const c = animations.find((a) => a.name === name).clone();
+  let t0 = Infinity;
+  for (const tr of c.tracks) t0 = Math.min(t0, tr.times[0]);
+  for (const tr of c.tracks) tr.shift(-t0);
+  c.resetDuration();
+  return c;
+}
+
+/** The stoop: the glide, with the wings folded to the body as they are when standing. */
+function makeStoop(animations) {
+  const glide = clipNamed(animations, 'glide');
+  const idle = clipNamed(animations, 'idle');
+  const tracks = glide.tracks.map((tr) => {
+    if (!WING_BONE.test(tr.name)) return tr;
+    const src = idle.tracks.find((s) => s.name === tr.name);
+    if (!src) return tr;
+    const n = src.getValueSize();
+    const v = Array.from(src.values.slice(0, n));
+    return new tr.constructor(tr.name, [0, glide.duration], [...v, ...v]);
+  });
+  return new THREE.AnimationClip('stoop', glide.duration, tracks);
+}
+
+function HawkModel() {
+  const { scene, animations } = useGLTF(MODEL_URL);
+  const group = useRef();
+  const inst = useMemo(() => {
+    const model = cloneSkinned(scene);
+    model.traverse((o) => {
+      if (!o.isMesh) return;
+      o.frustumCulled = false;
+      o.material = eagleMaterial(o.material, /Feathers/.test(o.material.name), /Eye/.test(o.material.name));
+    });
+    const mixer = new THREE.AnimationMixer(model);
+    const actions = {};
+    // glide: soaring; flap: its wingbeat; strike: the attack (scrubbed by the closing distance).
+    for (const [key, name, loop] of [['glide', 'glide', true], ['flap', 'fly', true], ['strike', 'attack', false]]) {
+      const a = mixer.clipAction(clipNamed(animations, name));
+      a.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+      a.clampWhenFinished = true;
+      actions[key] = a;
+    }
+    actions.stoop = mixer.clipAction(makeStoop(animations));
+    actions.glide.play();
+    const bone = (n) => model.getObjectByName(n);
+    return { model, mixer, actions, current: 'glide', toes: [bone('eagle_l_Toe_bone'), bone('eagle_r_Toe_bone')] };
+  }, [scene, animations]);
+
+  useEffect(() => {
+    if (new URLSearchParams(location.search).has('debug')) { window.hawk = HAWK; window.cloudDepth = cloudDepth; window.cloudField = CLOUD_FIELD; }
+    return () => {
+      inst.mixer.stopAllAction();
+      if (THREAT.mouth.owner === HAWK) THREAT.mouth.active = false;
+    };
+  }, [inst]);
+
+  useFrame(({ camera }, frameDt) => {
+    const g = group.current;
+    if (!g) return;
+    if (!H.placed) {
+      if (!THREAT.player) return;
+      place(THREAT.player);
+    }
+    if (THREAT.paused) return;
+    const dt = Math.min(frameDt, 0.1);
+    const n = Math.max(1, Math.ceil(dt / (1 / 60)));
+    for (let i = 0; i < n; i++) step(dt / n);
+
+    // Facing: along its flight (levelled out in the flare), banked into its turns.
+    const up = upAt(H.pos, t.up);
+    const f = t.f.copy(H.mode === 'tumble' ? H.vel : H.dir).normalize();
+    if (H.mode === 'strike') {
+      const v = f.dot(up);
+      f.addScaledVector(up, -v * 0.7).normalize();
+    }
+    t.x.crossVectors(up, f);
+    if (t.x.lengthSq() < 1e-6) t.x.copy(H.lastX);
+    t.x.normalize();
+    H.lastX.copy(t.x);
+    t.y.crossVectors(f, t.x);
+    t.m.makeBasis(t.x, t.y, f);
+    t.q.setFromRotationMatrix(t.m);
+    let turn = 0;
+    if (H.hasPrev) turn = -t.c.copy(H.prevF).applyQuaternion(t.q2.copy(t.q).invert()).x / dt;
+    H.prevF.copy(f);
+    H.hasPrev = true;
+    H.turn += (THREE.MathUtils.clamp(turn, -4, 4) - H.turn) * (1 - Math.exp(-6 * dt));
+    const rollGoal = H.mode === 'stoop' || H.mode === 'tumble' ? 0 : THREE.MathUtils.clamp(-Math.atan((H.speed * H.turn) / 9.8), -0.9, 0.9);
+    H.roll += (rollGoal - H.roll) * (1 - Math.exp(-5 * dt));
+    t.q.multiply(t.q2.setFromAxisAngle(t.c.set(0, 0, 1), H.roll));
+    if (H.mode === 'tumble') {
+      t.q.multiply(t.q2.setFromAxisAngle(t.c.set(0, 0, 1), H.phase)); // rolling round with the spiral
+      t.q.multiply(t.q2.setFromAxisAngle(t.c.set(1, 0, 0), H.spin)); // and head over heels
+    }
+    g.quaternion.copy(t.q);
+    g.position.copy(H.pos);
+    under.uDown.value.set(0, -1, 0).applyQuaternion(t.q).transformDirection(camera.matrixWorldInverse);
+    H.quat.copy(t.q);
+
+    // Its wings: gliding, beating, folded in the stoop, flared with the feet forward in the strike,
+    // beating wildly in the tumble.
+    let want = 'glide', rate = 1, fade = 0.4;
+    if (H.mode === 'stoop') { want = 'stoop'; fade = 0.35; }
+    else if (H.mode === 'strike') { want = 'strike'; rate = 0; fade = 0.15; }
+    else if (H.mode === 'tumble') { want = 'flap'; rate = 1.5; fade = 0.1; }
+    else if (H.flapping) { want = 'flap'; rate = H.mode === 'carry' ? 1.1 : 0.9; fade = 0.3; }
+    const a = inst.actions[want];
+    a.setEffectiveTimeScale(rate);
+    if (inst.current !== want) {
+      a.reset().play();
+      inst.actions[inst.current].crossFadeTo(a, fade, false);
+      inst.current = want;
+    }
+    if (want === 'strike') a.time = H.strikeP * ATTACK_REACH;
+    inst.mixer.update(dt);
+
+    // Where its talons are now (for the strike, and to hold the catch).
+    g.updateMatrixWorld(true);
+    const [l, r] = inst.toes;
+    if (l && r) {
+      l.getWorldPosition(t.a);
+      r.getWorldPosition(t.b);
+      H.talonOff.copy(t.a).add(t.b).multiplyScalar(0.5).sub(H.pos);
+    }
+
+    // The catch, held in its talons, hanging just below them (the player places the bird there).
+    const mouth = THREAT.mouth;
+    if ((H.mode === 'tumble' || H.mode === 'carry') && H.prey && THREAT.player === H.prey) {
+      mouth.pos ??= new THREE.Vector3();
+      mouth.quat ??= new THREE.Quaternion();
+      mouth.pos.copy(H.pos).add(H.talonOff).addScaledVector(t.y, -0.7);
+      mouth.quat.copy(t.q);
+      mouth.active = true;
+      mouth.owner = HAWK;
+    } else if (mouth.active && mouth.owner === HAWK) mouth.active = false;
+  });
+
+  return (
+    <group ref={group}>
+      <group scale={SCALE}>
+        <primitive object={inst.model} />
+      </group>
+    </group>
+  );
+}
+
+export default function Hawk() {
+  return (
+    <Suspense fallback={null}>
+      <HawkModel />
+      <LoadedMark name="hawk" />
+    </Suspense>
+  );
+}

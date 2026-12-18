@@ -54,6 +54,7 @@ const BODY_HEIGHT = 0.95; // feet → middle of the body
 const NO_KEYS = {}; // limp or crashed: no controls
 const HEAD_HEIGHT = 1.8; // feet to head: when this point is below sea level, you're under water
 const RESPAWN_DELAY = 6; // seconds after crashing
+const GHOST_MAX = 30; // s: caught by the hawk in the air, the longest before respawning (it respawns as soon as the camera reaches the ground)
 const LIMP_PULL = 4; // gravity multiplier while passed out beyond the atmosphere
 const LIMP_BRAKE = 0.6; // per second: outward speed lost while passed out
 const GLIDE_ALIGN = 2.2; // per second: how fast a glide's momentum swings round to the heading
@@ -72,7 +73,7 @@ const CD0_TUCK = 0.008; // tucked: a streamlined dart
 const INDUCED_DRAG = 0.06; // drag that comes with lift (CD = CD0 + k·CL²): a lift-to-drag of about 16
 const MAX_LOAD = 4; // g: the hardest the wings can pull (a pull-out's tightest arc)
 const PATH_RATE = 1.5; // per second: how briskly the bird steers its flight path toward its aim
-const GLIDE_GAMMA = -0.066; // rad: a glide's shallow descent (about 3.8°): it sinks about 6.6% of its speed
+const GLIDE_GAMMA = THREE.MathUtils.degToRad(-5); // a glide's shallow descent (user, testing: 5°, was 3.8°): it sinks about 8.7% of its speed
 const DIVE_GAMMA = -1.35; // rad: a dive's steep descent (about 77°)
 const SWOOP_SPEED = 18; // m/s: in a swoop, speed above this is turned into climb
 const SWOOP_HOLD = 1.2; // s: how long a swoop holds its climb
@@ -288,10 +289,13 @@ function crash(s, root, normal, vel) {
   root.visible = false;
 }
 
-/** Caught by the crocodile: no burst of feathers, just one knocked loose; the bird goes limp in its jaws. */
-function caught(s, normal) {
+/** Caught (by a crocodile, or the hawk): no burst of feathers, just one knocked loose.
+ * ghost (the hawk): the bird is drawn in its talons, but its own flight carries on unseen as if it
+ * had let go of the controls (gliding, then nosing over into a dive), and the camera follows that. */
+function caught(s, normal, ghost) {
   s.broken = 1e-6;
   s.caught = true;
+  s.ghost = !!ghost;
   s.limp = 0;
   emitFeather(crashAt.copy(s.pos).addScaledVector(normal, BODY_HEIGHT), normal, s.vel);
 }
@@ -557,10 +561,10 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const s = st.current;
     // For whatever hunts the bird (threats.js): where it is, and a way to be eaten.
     THREAT.player = s;
-    THREAT.eat ??= (normal) => {
+    THREAT.eat ??= (normal, ghost) => {
       const b = st.current;
       if (b.broken) return false;
-      caught(b, normal);
+      caught(b, normal, ghost);
       return true;
     };
     // Limp or crashed: the controls do nothing.
@@ -569,8 +573,14 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     s.featherCool = Math.max(0, s.featherCool - dt);
     if (s.broken) {
       s.broken += dt;
-      s.vel.set(0, 0, 0);
-      if (s.broken > RESPAWN_DELAY) {
+      if (!s.ghost) s.vel.set(0, 0, 0); // (the hawk's catch: its flight carries on, hands off)
+      // The hawk's catch: the game ends the moment the bird's own (hands-off) flight, which the camera
+      // follows, comes down to earth or water. (Caught on the ground, it was already down: then the
+      // usual wait. Never in the air longer than GHOST_MAX.)
+      const down = !!s.ground || s.under || nearestSurface(s.pos).alt < 0.3;
+      if (s.ghost && !down) s.ghostAir = true;
+      const ghostEnd = s.ghost && (s.ghostAir ? down || s.broken > GHOST_MAX : s.broken > RESPAWN_DELAY);
+      if (s.ghost ? ghostEnd : s.broken > RESPAWN_DELAY) {
         st.current = spawnState();
         clearDebris(); // no trace of where it died: no feathers, no crater
         clearCraters();
@@ -1192,8 +1202,10 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       root.quaternion.multiply(tmp.q.setFromAxisAngle(tmp.target.set(0, 0, 1), Math.sin(tt * 17) * 0.22 + Math.sin(tt * 29) * 0.12));
       root.quaternion.multiply(tmp.q.setFromAxisAngle(tmp.target.set(0, 1, 0), Math.sin(tt * 13) * 0.18));
       root.position.copy(THREAT.mouth.pos).sub(tmp.target.set(0, 1, 0).applyQuaternion(root.quaternion));
-      s.pos.copy(root.position); // (the camera follows)
-      s.vel.set(0, 0, 0);
+      if (!s.ghost) {
+        s.pos.copy(root.position); // (the camera follows)
+        s.vel.set(0, 0, 0);
+      }
     }
     if (s.limp) {
       // Tumble slowly while unconscious.
@@ -1289,10 +1301,12 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // its place: easing in from three.js's default spot near the planet's centre, it rose up through
     // the inside of the planet, where the ground can't be seen, showing the bird alone for a moment.
     // Caught: the camera stays exactly where it was when the game ended (see the look below too).
-    if (s.caught) { /* (held still) */ } else if (!s.cameraPlaced || camera.position.distanceTo(desired) > 150) camera.position.copy(desired);
+    // (Caught by the hawk, though, it goes on following the bird's own hands-off flight, s.ghost.)
+    const held = s.caught && !s.ghost;
+    if (held) { /* (held still) */ } else if (!s.cameraPlaced || camera.position.distanceTo(desired) > 150) camera.position.copy(desired);
     else camera.position.lerp(desired, 1 - Math.exp(-14 * dt));
     s.cameraPlaced = true;
-    if (!s.caught) {
+    if (!held) {
       camera.up.copy(up);
       camera.lookAt(target);
     }

@@ -4,6 +4,7 @@ import Sky from './Sky.jsx';
 import { modelsLoaded } from './loaded.js';
 import Planet from './Planet.jsx';
 import Crocodiles from './Crocodiles.jsx';
+import Hawk from './Hawk.jsx';
 import Player from './Player.jsx';
 import Effects from './Effects.jsx';
 import Rain from './Rain.jsx';
@@ -177,6 +178,7 @@ export default function App() {
         <Sky />
         <Planet />
         <Crocodiles />
+        <Hawk />
         <Rain />
         <Effects />
         <Player hudRef={hudRef} chargeRef={chargeRef} warnRef={warnRef} onPauseChange={onPauseChange} />

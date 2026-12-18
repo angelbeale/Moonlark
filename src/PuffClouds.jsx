@@ -42,6 +42,37 @@ function noise3(x, y, z) {
 const fbm = (d, f, o = 0) => noise3(d.x * f + o, d.y * f + o * 1.7, d.z * f - o) * 0.65 + noise3(d.x * f * 2.3 + 9 + o, d.y * f * 2.3 - 3, d.z * f * 2.3 + 5) * 0.35;
 const smooth = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
 
+/* ---------- How much cloud lies between two points (for the hawk: Hawk.jsx) ---------- */
+// The puffs where they are (in the field's own, unturned frame) and the turn that takes world
+// points back into it: set by PuffClouds.
+export const CLOUD_FIELD = { puffs: null, unturn: new THREE.Quaternion() };
+const PUFF_CORE = 0.6; // of a puff's size: the part of it you can't see through
+const ca = new THREE.Vector3(), cb = new THREE.Vector3(), co = new THREE.Vector3();
+/** Metres of cloud along the line from a to b: through every puff it crosses, overlapping ones
+ * counted each time (so it grows with the layers). */
+export function cloudDepth(a, b) {
+  const F = CLOUD_FIELD;
+  if (!F.puffs) return 0;
+  ca.copy(a).applyQuaternion(F.unturn);
+  cb.copy(b).applyQuaternion(F.unturn).sub(ca);
+  const L = cb.length();
+  if (L < 1e-6) return 0;
+  cb.divideScalar(L);
+  let depth = 0;
+  for (const p of F.puffs) {
+    const rr = p.size * PUFF_CORE;
+    co.copy(p.pos).sub(ca);
+    const along = co.dot(cb);
+    if (along < -rr || along > L + rr) continue;
+    const off2 = co.lengthSq() - along * along;
+    if (off2 >= rr * rr) continue;
+    const half = Math.sqrt(rr * rr - off2);
+    const t0 = Math.max(0, along - half), t1 = Math.min(L, along + half);
+    if (t1 > t0) depth += t1 - t0;
+  }
+  return depth;
+}
+
 /** Lay out every puff: position, size, height in its cloud, its cloud's middle, look. */
 function makePuffs() {
   const r = rng(4242);
@@ -277,6 +308,7 @@ const fragmentShader = /* glsl */ `
 export default function PuffClouds() {
   const { geometry, material, puffs, src, order, keys } = useMemo(() => {
     const puffs = makePuffs();
+    CLOUD_FIELD.puffs = puffs;
     const n = puffs.length;
     const geometry = new THREE.InstancedBufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 3));
@@ -315,6 +347,7 @@ export default function PuffClouds() {
     const u = material.uniforms;
     wind.t += dt;
     wind.q.setFromAxisAngle(WIND_AXIS, wind.t * WIND_RATE);
+    CLOUD_FIELD.unturn.copy(wind.q).invert();
     u.uWind.value.setFromMatrix4(wind.m4.makeRotationFromQuaternion(wind.q));
     const r = camera.position.length();
     u.uRain.value = WEATHER.rain;

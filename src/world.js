@@ -536,6 +536,16 @@ function inBeam(m, q) {
   return 1 - smooth01(1 - BEAM_SOFT, 1 + BEAM_SOFT, over.edge);
 }
 
+/** How far point p is inside a moon's beam (the light column down to the planet): 1 inside, 0 out. */
+export function inMoonBeam(p) {
+  let best = 0;
+  for (const m of MOONS) {
+    zq.copy(p).sub(m.center).applyQuaternion(mUnspin.copy(m.quat).invert());
+    best = Math.max(best, inBeam(m, mi.set(zq.dot(m.X), zq.dot(m.Y), zq.dot(m.Z))));
+  }
+  return best;
+}
+
 /** Sum of every body's inverse-square pull at point p. Writes into `out`. */
 const gUp = new THREE.Vector3(), gw = new THREE.Vector3();
 export function gravityAt(p, out) {
