@@ -13,7 +13,7 @@ import { TOUCH, DRAG_TURN } from './touch.js';
 import {
   VIEW, islandToWorld, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON2, MOON3, nearestMoon, placeMoons, WORLD_TIME, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, EARTH_GRAVITY, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
-  AIR_DRAG, ATMOSPHERE_HEIGHT,
+  AIR_DRAG,
 } from './world.js';
 import { ISLAND_SCALE } from './island.js';
 import { islandPlants } from './islandPlants.js';
@@ -84,14 +84,11 @@ const SWOOP_STEEP = 1.3; // how steeply a swoop climbs for its spare speed
 const SWOOP_MAX_CLIMB = 0.7; // rad: the steepest a swoop climbs (40°)
 const WALK_SPEED_BIRD = 2.6; // m/s: on the ground the bird always walks (a waddle)
 const MAX_CLIMB = 12; // m/s: fastest climb on flapping wings
-// How much the air still holds up a wing, by height through the atmosphere: the windowed
-// falloff used for dying light, (1 - x⁴)². Barely changes low down, then plunges to zero at the
-// edge of the atmosphere (x = 1): ~88% halfway up, ~47% at three quarters, ~12% at 90%, none past it.
-function wingAir(r) {
-  const x = Math.max(0, r - PLANET.radius) / (ATMOSPHERE_RADIUS - PLANET.radius);
-  if (x >= 1) return 0;
-  const w = 1 - x * x * x * x;
-  return w * w;
+// How much the air holds up a wing: everywhere, now. (It used to die away to nothing at the edge
+// of the atmosphere, leaving the bird tucked and helpless up there; user: no altitude limit.) The air
+// is the same at every height.
+function wingAir() {
+  return 1;
 }
 // The moon keeps its own thin air: wings work up to MOON_AIR m above its ground, fading the same way
 // (it sits mostly outside the planet's atmosphere, where they would otherwise be dead).
@@ -715,7 +712,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const inWater = s.ground === PLANET && !s.onRock && waterDepth > 0.2; // (not standing on a rock in it)
     // Deep water: you float on the surface. Shift (or a swipe down) takes you under; see DIVE_SWIM_GAMMA.
     const seaR = PLANET.radius + SEA;
-    const diveKey = !!(k.ShiftLeft || k.ShiftRight || k.ControlLeft || k.ControlRight); // (user: Shift, was C)
+    const diveKey = !!(k.ShiftLeft || k.ShiftRight); // (user: Shift, was C. Not Ctrl: with W, Chrome takes Ctrl+W and Ctrl+Shift+W to close the tab or window, and a page cannot stop it)
     if (s.under && waterDepth <= FLOAT_DEPTH) s.under = false; // paddled into the shallows
     if (!s.under && (diveKey || stroke) && s.ground === PLANET && !s.onRock && waterDepth > FLOAT_DEPTH) {
       s.under = true;
@@ -778,13 +775,12 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         vTan.multiplyScalar(Math.max(0, sp - GROUND_FRICTION * dt) / sp); // friction
       }
     } else {
-      // Airborne: keep momentum. Air resistance from the planet's atmosphere, thinning with altitude.
-      const planetAlt = Math.max(0, s.pos.length() - groundRadius(PLANET, planetDir));
-      const air = Math.exp(-planetAlt / ATMOSPHERE_HEIGHT) * Math.max(wingAir(s.pos.length()), moonA); // 0 in space: pure inertia
+      // Airborne: keep momentum. The air is the same at every height (user: it never thins).
+      const air = 1;
       // Hands off (no WASD, not flapping): the bird tucks its wings and noses over into a dive.
       // Its forward speed bends round into speed straight down, and nothing slows the fall.
-      // Beyond the atmosphere there is nothing to fly on: the bird always noses over toward the planet.
-      s.inSpace = s.pos.length() > ATMOSPHERE_RADIUS && moonA <= 0;
+      // (No longer forced into a dive up high: the wings work at any height; see wingAir.)
+      s.inSpace = false;
       // Letting go doesn't dive at once: the bird glides on for DIVE_DELAY first (a swipe down, or Shift held, dives now).
       s.handsOff = hasInput || space ? 0 : (s.handsOff || 0) + dt;
       s.diving = !s.limp && !s.under && (s.inSpace || (air > 1e-4 && (s.touchDive || diveKey || s.handsOff >= DIVE_DELAY)));
@@ -935,7 +931,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     }
     // No flying with your head under water.
     const headUnder = rel.copy(s.pos).addScaledVector(up, HEAD_HEIGHT).length() < PLANET.radius + SEA;
-    // Wings need air: both pushes fade with the dying-light curve and are gone beyond the atmosphere.
+    // Wings need air (they have it at any height now: see wingAir).
     const wing = airAt(s.pos);
     const jetOn = airborne && hasInput && !headUnder && wing > 0.01;
     const liftOn = airborne && space && !s.jumpHold && !headUnder && wing > 0.01;
