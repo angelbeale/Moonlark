@@ -277,7 +277,6 @@ function nearestSurface(p) {
 }
 
 const GUIDE = { high: false, glided: false }; // first-flight milestones, once per game
-const MOUSE = { all: 0, locked: 0, seenAll: 0, seenLocked: 0 }; // mouse moves received (see the HUD)
 const guideDir = new THREE.Vector3();
 
 /* ---------- Crashing: the bird vanishes in a puff of dust and feathers ---------- */
@@ -408,9 +407,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     };
     const up = (e) => (keys.current[e.code] = false);
     const move = (e) => {
-      MOUSE.all++;
       if (document.pointerLockElement !== canvas) return;
-      MOUSE.locked++;
       look.current.yaw -= e.movementX * 0.0025;
       look.current.pitch = THREE.MathUtils.clamp(look.current.pitch + e.movementY * 0.0025, -0.35, 1.35);
     };
@@ -1320,20 +1317,13 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       camera.updateProjectionMatrix();
     }
 
-    // HUD (written straight to the DOM a few times a second, no React re-render).
+    // HUD (written straight to the DOM a few times a second, no React re-render): on a computer,
+    // the altitude and speed; on a touch screen, nothing.
     s.hudT -= dt;
     if (s.hudT <= 0 && hudRef.current) {
       s.hudT = 0.15;
-      // Mouse check (for tracking down lost mouse-look): captured or not, and mouse moves arriving
-      // (captured ones / all) since the last update.
-      const captured = document.pointerLockElement === gl.domElement;
-      const mouseNote = `  ·  mouse ${captured ? 'captured' : 'FREE'} ${MOUSE.locked - MOUSE.seenLocked}/${MOUSE.all - MOUSE.seenAll}`;
-      MOUSE.seenLocked = MOUSE.locked; MOUSE.seenAll = MOUSE.all;
-      hudRef.current.textContent =
-        mouseNote.slice(5) + '  ·  ' +
-        `${s.ground ? `on the ${s.ground.name}` : `near the ${near.body.name}`}  ·  ` +
-        `altitude ${Math.max(0, near.alt).toFixed(1)} m  ·  speed ${s.vel.length().toFixed(1)} m/s  ·  ` +
-        `gravity ${(gMag * gMult).toFixed(2)} m/s²${gMult > 1.01 ? ` (×${gMult.toFixed(1)})` : ''}${spaceMult > 1.01 ? '  ·  in space' : ''}${s.under ? `  ·  diving (${waterDepth.toFixed(1)} m deep)` : inWater ? (waterDepth > FLOAT_DEPTH ? `  ·  swimming (${waterDepth.toFixed(1)} m deep)` : '  ·  wading') : ''}`;
+      hudRef.current.textContent = TOUCH.device ? ''
+        : `altitude ${Math.max(0, near.alt).toFixed(1)} m  ·  speed ${s.vel.length().toFixed(1)} m/s`;
     }
   };
 

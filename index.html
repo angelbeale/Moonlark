@@ -31,9 +31,9 @@
       }
       #spin.gone { opacity: 0; }
       #spin svg { position: absolute; left: 0; top: 0; width: var(--S); height: var(--S); overflow: visible; }
-      #spin .ring { fill: none; stroke: #ffffff; stroke-width: 1.5; opacity: 0.9; filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.55)); }
+      #spin .ring { fill: none; stroke: #ffffff; stroke-width: 1.5; opacity: 0.9; }
+      #spin > svg, #spin .spinL svg, #spin .spinR svg { filter: drop-shadow(0 0 3px rgba(255, 255, 255, 0.5)); }
       #spin text { fill: #ffffff; font-family: 'Babylonica', 'Segoe Script', cursive; font-size: 24px; letter-spacing: 0.5px; }
-      #spin .line { filter: drop-shadow(0 0 3px rgba(255, 255, 255, 0.45)); }
       #spin div { position: absolute; top: 0; height: var(--S); }
       #spin .full { left: 0; width: var(--S); }
       #spin .clip { overflow: hidden; width: calc(var(--S) / 2); }
@@ -62,18 +62,17 @@
       <!-- Left half: its mask turns in the first half-turn, then the line turns on. -->
       <div class="clip l"><div class="full">
         <div class="turn sweepL"><div class="clip r"><div class="back">
-          <div class="turn spinL"><svg viewBox="-130 -130 260 260" aria-hidden="true"><text class="line"><textPath href="#spin-path"></textPath></text></svg></div>
+          <div class="turn spinL"><svg viewBox="-130 -130 260 260" aria-hidden="true" xmlns:xlink="http://www.w3.org/1999/xlink"><defs><path class="spin-path" id="spin-path-1" d="" /></defs><text><textPath href="#spin-path-1" xlink:href="#spin-path-1"></textPath></text></svg></div>
         </div></div></div>
       </div></div>
       <!-- Right half: its mask turns in the second half-turn (the line turns first, then waits). -->
       <div class="clip r"><div class="back">
         <div class="turn sweepR"><div class="clip l"><div class="full">
-          <div class="turn preR"><div class="turn spinR"><svg viewBox="-130 -130 260 260" aria-hidden="true"><text class="line"><textPath href="#spin-path"></textPath></text></svg></div></div>
+          <div class="turn preR"><div class="turn spinR"><svg viewBox="-130 -130 260 260" aria-hidden="true" xmlns:xlink="http://www.w3.org/1999/xlink"><defs><path class="spin-path" id="spin-path-2" d="" /></defs><text><textPath href="#spin-path-2" xlink:href="#spin-path-2"></textPath></text></svg></div></div>
         </div></div></div>
       </div></div>
       <div class="veil"></div>
       <svg viewBox="-130 -130 260 260" aria-hidden="true">
-        <defs><path id="spin-path" d="" /></defs>
         <circle class="ring" r="44" />
       </svg>
     </div>
@@ -97,8 +96,9 @@
           for (var j = 0; j < tps.length; j++) tps[j].parentNode.style.fontSize = size.toFixed(2) + 'px';
           len = tps[0].getComputedTextLength ? tps[0].getComputedTextLength() : len;
           spin.querySelector('.ring').setAttribute('r', (r - 8).toFixed(1));
-          document.getElementById('spin-path').setAttribute('d',
-            'M0,' + -r + ' a' + r + ',' + r + ' 0 1,1 0,' + 2 * r + ' a' + r + ',' + r + ' 0 1,1 0,' + -2 * r);
+          var d = 'M0,' + -r + ' a' + r + ',' + r + ' 0 1,1 0,' + 2 * r + ' a' + r + ',' + r + ' 0 1,1 0,' + -2 * r;
+          var paths = spin.querySelectorAll('.spin-path');
+          for (var k = 0; k < paths.length; k++) paths[k].setAttribute('d', d);
           var fill = len / (2 * Math.PI * r); // of the circle
           spin.style.setProperty('--T', (OUT_TIME / fill).toFixed(3) + 's');
           spin.style.setProperty('--R', r.toFixed(1) + 'px');
