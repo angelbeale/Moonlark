@@ -60,7 +60,9 @@ const LIMP_BRAKE = 0.6; // per second: outward speed lost while passed out
 const GLIDE_ALIGN = 2.2; // per second: how fast a glide's momentum swings round to the heading
 const SWIPE_BEAT = 0.4; // s: one swipe up is Space held this long (a jump, or one wing beat)
 const DIVE_OPEN = 0.6; // s: how fast the wings open again when you take over in a dive
-const DIVE_EASE = 3; // s: how long the bird takes to fold its wings into a dive
+const DIVE_EASE = 3; // s: how long the bird takes to fold its wings into a dive (letting go)
+const DIVE_SNAP = 0.3; // s: the same, asked for (a swipe down, or C): an immediate nose dive (user)
+const DIVE_TURN = 2.5; // rad/s: and the flight path tips straight over into it at this rate
 const DIVE_DELAY = 0.5; // s: hands off this long in the air before the bird noses over into a dive
 // Flight: a point mass with lift and drag (lift = LIFT_K·air·v²·CL, drag likewise with CD).
 const LIFT_K = 0.072; // 1/m: air density × wing area / (2 × mass), for a cormorant (2.5 kg, 0.3 m²)
@@ -140,7 +142,7 @@ const BUOYANCY_NET = 1.2; // the buoyancy beats gravity by this (in g)
 const DIVE_SWIM_GAMMA = THREE.MathUtils.degToRad(45);
 const DIVE_SWIM_SPEED = 3.5; // m/s
 const DIVE_SWIM_EASE = 3; // /s
-const SWIM_PUSH = 12; // m/s² along, with WASD (about 7 m/s against the water drag; user: 2x the first 6, after trying 3x)
+const SWIM_PUSH = 18; // m/s² along, with WASD (about 11 m/s against the water drag; user: 2x the first 6, after trying 3x, then +50%)
 const SWIM_GLIDE = THREE.MathUtils.degToRad(5); // the glide's gentle rise
 const SURFACE_DELAY = 0.2; // s
 const RISE_GAMMA = THREE.MathUtils.degToRad(45); // the rise to the surface: the nose-dive turned over
@@ -792,7 +794,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       const mixGoal = s.diving ? 1 : 0;
       s.diveMix = s.diveMix ?? 0;
       s.diveMix = mixGoal > s.diveMix
-        ? Math.min(mixGoal, s.diveMix + dt / DIVE_EASE)
+        ? Math.min(mixGoal, s.diveMix + dt / (s.touchDive || diveKey ? DIVE_SNAP : DIVE_EASE))
         : Math.max(mixGoal, s.diveMix - dt / DIVE_OPEN);
       if (!free) s.diveMix = 0;
       const dm = s.diveMix;
@@ -882,6 +884,15 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         const aV = cosG * lift - sinG * drag;
         vTan.addScaledVector(along, aH * dt);
         vUp += aV * dt;
+        // A dive asked for (a swipe down, or C) tips the path straight over, speed kept (see DIVE_TURN).
+        if (s.touchDive || diveKey) {
+          const h2 = vTan.length(), sp = Math.hypot(h2, vUp), gNow = Math.atan2(vUp, h2);
+          if (gNow > DIVE_GAMMA && sp > 0.5) {
+            const gNew = Math.max(DIVE_GAMMA, gNow - DIVE_TURN * dt);
+            vTan.copy(along).multiplyScalar(Math.cos(gNew) * sp);
+            vUp = Math.sin(gNew) * sp;
+          }
+        }
       } else if (air > 1e-4) {
         // Limp or under water: plain air resistance, no flying.
         vTan.multiplyScalar(Math.exp(-AIR_DRAG * air * dt));

@@ -259,13 +259,7 @@ function Model({ refs }) {
         eyeMats.push(m);
       }
     });
-    // (Its materials, to darken under the hawk's shadow: their own colours kept.)
-    const shaded = [];
-    scene.traverse((o) => {
-      if (!o.isMesh) return;
-      for (const m of [].concat(o.material)) if (m.color && !shaded.some((x) => x.m === m)) shaded.push({ m, c: m.color.clone() });
-    });
-    refs.bird.current = { mixer, actions, current: 'idle', shaded, shade: 0 };
+    refs.bird.current = { mixer, actions, current: 'idle' };
     return () => {
       mixer.stopAllAction();
       refs.bird.current = null;
@@ -340,11 +334,6 @@ export function animateCharacter(refs, state, dt) {
   if (!b) return; // still loading
 
   const { grounded, floating, under, speed } = state;
-  // In the hawk's shadow: darker.
-  if (Math.abs(THREAT.shade - b.shade) > 0.005) {
-    b.shade = THREAT.shade;
-    for (const { m, c } of b.shaded) m.color.copy(c).multiplyScalar(1 - b.shade);
-  }
   const limp = state.limp > 0;
   const onLand = grounded && !floating && !under;
 

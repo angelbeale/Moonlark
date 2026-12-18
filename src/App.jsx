@@ -73,20 +73,77 @@ function Hints({ started }) {
 }
 
 /**
- * Touch screens get a first-flight guide instead of written instructions: a blinking arrow to
- * swipe up, then (once the bird is 15 m up) a blinking line to hold a finger down and glide.
+ * The keyboard's answer to the touch guide's dive arrow: the first time the eagle gives chase, the
+ * starting controls' line for C comes back, till C is pressed. (Not over the starting controls.)
  */
+function ChaseHint({ started }) {
+  const [state, setState] = useState('waiting'); // waiting → shown → gone
+  const since = useRef(0);
+  useEffect(() => {
+    if (started && !since.current) since.current = performance.now();
+  }, [started]);
+  useEffect(() => {
+    let wait = null;
+    const chased = () => {
+      const left = HINT_TIME - (performance.now() - since.current);
+      const show = () => setState((st) => (st === 'waiting' ? 'shown' : st));
+      if (left > 0) wait = setTimeout(show, left);
+      else show();
+    };
+    const down = (e) => { if (e.code === 'KeyC') setState((st) => (st === 'shown' ? 'gone' : st)); };
+    window.addEventListener('hawk-chase', chased, { once: true });
+    window.addEventListener('keydown', down);
+    return () => { clearTimeout(wait); window.removeEventListener('hawk-chase', chased); window.removeEventListener('keydown', down); };
+  }, []);
+  if (!started || state === 'waiting') return null;
+  return (
+    <div className="hints">
+      <div className={`hint${state === 'gone' ? ' gone' : ''}`}>
+        <b>C</b> nose dive
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Touch screens get a first-flight guide instead of written instructions: a blinking arrow to
+ * swipe up, then (once the bird is 15 m up) a blinking line to hold a finger down and glide. The first
+ * time the eagle gives chase, the same arrow pointing down, to dive (until a swipe down, or DIVE_GUIDE_TIME).
+ */
+const DIVE_GUIDE_TIME = 8; // s
 function FlightGuide({ started, paused }) {
   const [stage, setStage] = useState('swipe'); // swipe → glide → done
+  const [dive, setDive] = useState('waiting'); // waiting → chased → shown → done
   useEffect(() => {
     const next = (e) => {
       if (e.detail === 'high') setStage((st) => (st === 'swipe' ? 'glide' : st));
       if (e.detail === 'glide') setStage('done');
+      if (e.detail === 'dive') setDive((d) => (d === 'shown' ? 'done' : d));
     };
+    const chased = () => setDive((d) => (d === 'waiting' ? 'chased' : d));
     window.addEventListener('game-input', next);
-    return () => window.removeEventListener('game-input', next);
+    window.addEventListener('hawk-chase', chased);
+    return () => { window.removeEventListener('game-input', next); window.removeEventListener('hawk-chase', chased); };
   }, []);
-  if (!started || paused || stage === 'done') return null;
+  // (After the flight guide, if that's still up when the chase starts.)
+  useEffect(() => {
+    if (dive === 'chased' && stage === 'done') setDive('shown');
+    if (dive !== 'shown' || paused) return undefined;
+    const t = setTimeout(() => setDive('done'), DIVE_GUIDE_TIME * 1000);
+    return () => clearTimeout(t);
+  }, [dive, stage, paused]);
+  if (!started || paused) return null;
+  if (stage === 'done') {
+    if (dive !== 'shown') return null;
+    return (
+      <div className="guide" key="dive">
+        <svg className="guide-mark" viewBox="0 0 100 160" width="110" height="176" aria-hidden="true">
+          <path d="M50 8 L88 58 H62 V152 H38 V58 H12 Z" fill="#fff" transform="rotate(180 50 80)" />
+        </svg>
+        <p className="guide-text">dive</p>
+      </div>
+    );
+  }
   return (
     <div className="guide" key={stage}>
       {stage === 'swipe' ? (
@@ -204,7 +261,7 @@ export default function App() {
           <p className="start script">tap to play</p>
         </div>
       )}
-      {TOUCH.device ? <FlightGuide started={started} paused={paused} /> : <Hints started={started} />}
+      {TOUCH.device ? <FlightGuide started={started} paused={paused} /> : <><Hints started={started} /><ChaseHint started={started} /></>}
     </div>
   );
 }

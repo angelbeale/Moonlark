@@ -164,36 +164,6 @@ const ATTACK_REACH = 0.55; // s into the attack clip: wings swept back, legs thr
 
 const V = () => new THREE.Vector3();
 const tl = { look: V(), side: V() }; // (the chase's own scratch)
-// Its shadow: on the ground (or water) down the sun's rays, soft, fading as it flies higher; and on
-// the bird, darkening it, when it passes between it and the sun.
-const SHADOW_SIZE = [24, 9]; // m: across the wings, nose to tail
-const SHADOW_DARK = 0.5; // the shadow's darkness, close to the ground
-const SHADOW_FADE = [30, 110]; // m up (along the sun's rays): fading out between these
-const BIRD_SHADE = 0.55; // how much the bird darkens in it
-const shd = { u: V(), u2: V(), p: V(), d: V(), b: V(), f: V(), r: V(), m: new THREE.Matrix4() };
-let shadowTex = null;
-function shadowTexture() {
-  if (shadowTex || typeof document === 'undefined') return shadowTex;
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 96;
-  const x = c.getContext('2d');
-  const blob = (cx, cy, rx, ry) => {
-    x.setTransform(rx / 50, 0, 0, ry / 50, cx, cy);
-    const g = x.createRadialGradient(0, 0, 0, 0, 0, 50);
-    g.addColorStop(0, 'rgba(255,255,255,1)');
-    g.addColorStop(0.6, 'rgba(255,255,255,0.8)');
-    g.addColorStop(1, 'rgba(255,255,255,0)');
-    x.fillStyle = g;
-    x.beginPath();
-    x.arc(0, 0, 50, 0, Math.PI * 2);
-    x.fill();
-  };
-  blob(128, 44, 126, 18); // the wings
-  blob(128, 50, 20, 46); // the body and tail
-  shadowTex = new THREE.CanvasTexture(c);
-  return shadowTex;
-}
 const t = { c2: V(), c3: V(), c4: V(), bu: V(), setup: V(), ax: V(), pm2: V(), guess: V(), up: V(), a: V(), b: V(), c: V(), aim: V(), gap: V(), axis: V(), x: V(), y: V(), f: V(), m: new THREE.Matrix4(), q: new THREE.Quaternion(), q2: new THREE.Quaternion(), pm: V(), col: new THREE.Color() };
 
 /** Everything about the hawk (exposed as window.hawk with ?debug). */
@@ -522,6 +492,7 @@ function step(dt) {
       H.unseen = 0;
       H.tailT = 0;
       setMode('tail');
+      window.dispatchEvent(new CustomEvent('hawk-chase')); // (the guide shows how to dive, the first time)
     }
   } else if (H.mode === 'tail') {
     // The chase (see TAIL_TIME).
@@ -1050,11 +1021,6 @@ function makeStoop(animations) {
 function HawkModel() {
   const { scene, animations } = useGLTF(MODEL_URL);
   const group = useRef();
-  const shadow = useRef();
-  const shadowMat = useMemo(() => new THREE.MeshBasicMaterial({
-    color: 0x000000, alphaMap: shadowTexture(), transparent: true, depthWrite: false, opacity: 0,
-    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, toneMapped: false,
-  }), []);
   const inst = useMemo(() => {
     const model = cloneSkinned(scene);
     model.traverse((o) => {
@@ -1172,54 +1138,6 @@ function HawkModel() {
     else if (H.mode === 'strike' && !H.hit) near = 1;
     THREAT.hawkNear += (near - THREAT.hawkNear) * (1 - Math.exp(-3 * dt));
 
-    // Its shadow on the ground or water: down the sun's rays (two steps, for the ground's height).
-    {
-      const m = shadow.current;
-      const hu = upAt(H.pos, shd.u);
-      const sunUp = hu.dot(SUN_DIR);
-      const day = THREE.MathUtils.smoothstep(sunUp, 0.05, 0.3);
-      let op = 0;
-      if (m && day > 0 && H.mode !== 'perch' && H.mode !== 'takeoff') {
-        let d = (radius(H.pos) - groundR(hu)) / Math.max(sunUp, 0.2);
-        for (let i = 0; i < 2; i++) {
-          shd.p.copy(H.pos).addScaledVector(SUN_DIR, -d);
-          const pu = upAt(shd.p, shd.u2);
-          d += (radius(shd.p) - groundR(pu)) / Math.max(pu.dot(SUN_DIR), 0.2);
-        }
-        shd.p.copy(H.pos).addScaledVector(SUN_DIR, -d);
-        const pu = upAt(shd.p, shd.u2);
-        op = SHADOW_DARK * day * (1 - THREE.MathUtils.smoothstep(d, SHADOW_FADE[0], SHADOW_FADE[1]));
-        if (op > 0.01) {
-          m.position.copy(pu).multiplyScalar(groundR(pu) + 0.3).add(PLANET.center);
-          shd.f.copy(H.dir).addScaledVector(pu, -H.dir.dot(pu));
-          if (shd.f.lengthSq() < 1e-6) shd.f.crossVectors(pu, t.x);
-          shd.f.normalize();
-          shd.r.crossVectors(shd.f, pu).normalize();
-          m.quaternion.setFromRotationMatrix(shd.m.makeBasis(shd.r, shd.f, pu));
-          const spread = 1 + d / 150; // (softer and wider, higher up)
-          m.scale.set(SHADOW_SIZE[0] * spread, SHADOW_SIZE[1] * spread, 1);
-        }
-      }
-      if (m) {
-        m.visible = op > 0.01;
-        shadowMat.opacity = op;
-        H.shadowAt = m.visible ? m.position : null; // (for tests)
-      }
-      // …and on the bird, when it's between it and the sun.
-      const P = THREAT.player;
-      let shade = 0;
-      if (P && !P.caught && day > 0) {
-        const bm = middleOf(P, shd.b);
-        const dv = shd.d.copy(H.pos).sub(bm);
-        const al = dv.dot(SUN_DIR);
-        if (al > 0) {
-          const perp = dv.addScaledVector(SUN_DIR, -al).length();
-          shade = (1 - THREE.MathUtils.smoothstep(perp, 3, SHADOW_SIZE[0] / 2)) * day * BIRD_SHADE;
-        }
-      }
-      THREAT.shade += (shade - THREAT.shade) * (1 - Math.exp(-8 * dt));
-    }
-
     // Its wings: gliding, beating, folded in the stoop, flared with the feet forward in the strike,
     // beating wildly in the tumble.
     let want = 'glide', rate = 1, fade = 0.4;
@@ -1271,9 +1189,6 @@ function HawkModel() {
           <primitive object={inst.model} />
         </group>
       </group>
-      <mesh ref={shadow} material={shadowMat} visible={false} frustumCulled={false} raycast={() => null} renderOrder={1}>
-        <planeGeometry args={[1, 1]} />
-      </mesh>
     </>
   );
 }
