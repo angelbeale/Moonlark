@@ -90,6 +90,11 @@ const CLIMB_SPEED = 18;
 const CHASE_SPEED = 25.2; // m/s, beating its wings after the bird (at least: faster than the bird, up to CHASE_MAX)
 const CHASE_MAX = 45.6;
 const STOOP_RANGE = 45; // m across the ground from the bird, at most, to stoop
+// Before any attack it chases: right on the bird's tail, TAIL_BEHIND back along its way and TAIL_ABOVE
+// up, for TAIL_TIME; then, close enough, it strikes. (After a miss, the chase starts over.)
+const TAIL_TIME = 30; // s
+const TAIL_BEHIND = 12; // m
+const TAIL_ABOVE = 4; // m
 // It attacks along the bird's line of travel, from behind or head on (from above or below), never
 // from the side: it sets up SETUP_OFF along that line from the bird (whichever end it is nearer),
 // CLIMB_ABOVE over it, and stoops only when it comes in within LINE_IN of the line (seen from above);
@@ -104,12 +109,14 @@ const MOON_WAIT_ALT = 80; // m above sea level
 const MOON_RING = 45; // m round
 const MOON_WAIT_MIN = 120, MOON_WAIT_MAX = 180; // s
 // (what it can be doing when it breaks off for the moon)
-const MOON_FROM = new Set(['prowl', 'climb', 'stoop', 'strike', 'leave', 'wait', 'shore', 'perch']);
+const MOON_FROM = new Set(['prowl', 'tail', 'climb', 'stoop', 'strike', 'leave', 'wait', 'shore', 'perch']);
 const STOOP_MAX = 50.4; // m/s, wings folded
 const STOOP_ACC = 19.2; // m/s² gained in the stoop
 const STOOP_TURN = 1.4; // rad/s: how fast it can bend its stoop (a late swerve beats it)
 const FLARE_DIST = 18; // m from the talons to the bird: wings open, feet forward
 const STRIKE_TURN = 2.6; // rad/s in the strike
+const STRIKE_CLOSE = 12; // m/s faster than the bird in the strike (from its tail it has to catch up: was 6)
+const STRIKE_TIME = 2.2; // s at most (was 1.6)
 const TALON_REACH = 0.85; // m: the talons must come this close to the bird's middle
 const MISS = 0.2; // of strikes that touch, this many still miss
 const BIRD_MIDDLE = 0.8; // m above the bird's feet
@@ -338,6 +345,7 @@ function takeOff(after, cool) {
 }
 
 function setMode(m, cool) {
+  if (m === 'leave') H.tailT = 0; // (an attack over: the next one is chased up to first)
   H.mode = m;
   H.timer = 0;
   if (cool != null) H.cool = cool;
@@ -418,11 +426,11 @@ function step(dt) {
   H.coverAge += dt;
   if (H.coverAge >= COVER_LOOK) { H.coverAge = 0; H.covered = !!q && !q.under && underCover(q); }
   // Under tree cover: never at it, whatever it is doing; circling over it, waiting.
-  if (H.aware && H.covered && !wet && (H.mode === 'climb' || H.mode === 'stoop' || (H.mode === 'strike' && !H.hit) || H.mode === 'shore')) {
+  if (H.aware && H.covered && !wet && (H.mode === 'tail' || H.mode === 'climb' || H.mode === 'stoop' || (H.mode === 'strike' && !H.hit) || H.mode === 'shore')) {
     H.low = true;
     setMode('wait');
   }
-  else if (H.aware && landed && (H.mode === 'climb' || H.mode === 'stoop' || (H.mode === 'strike' && !H.hit))) {
+  else if (H.aware && landed && (H.mode === 'tail' || H.mode === 'climb' || H.mode === 'stoop' || (H.mode === 'strike' && !H.hit))) {
     H.shore = wet ? findShore(q.pos) : null;
     H.low = false;
     setMode(H.shore ? 'shore' : 'wait');
@@ -454,14 +462,42 @@ function step(dt) {
       H.seenVel.copy(q.vel);
       axisOf(q, H.seenAxis);
       H.unseen = 0;
-      const across = flatten(t.gap.copy(t.pm).sub(H.pos), up).length();
-      const lined = sideOn(H.pos, t.pm, H.seenAxis) < LINE_IN;
-      setMode(lined && r - radius(t.pm) >= ABOVE_MIN && across < STOOP_RANGE ? 'stoop' : 'climb');
+      H.tailT = 0;
+      setMode('tail');
+    }
+  } else if (H.mode === 'tail') {
+    // On the bird's tail: TAIL_BEHIND back along its way, TAIL_ABOVE up, matching it and closing in.
+    if (!H.aware) return setMode('prowl', 3);
+    H.tailT += dt;
+    if (p) middleOf(p, t.pm);
+    else t.pm.copy(guess);
+    const bu = upAt(t.pm, t.bu);
+    const way = t.c3.copy(H.seenVel);
+    if (way.lengthSq() < 4) way.copy(H.seenAxis).multiplyScalar(flatten(t.c2.copy(t.pm).sub(H.pos), bu).dot(H.seenAxis) >= 0 ? 1 : -1);
+    way.normalize();
+    const spot = t.setup.copy(t.pm).addScaledVector(way, -TAIL_BEHIND).addScaledVector(bu, TAIL_ABOVE);
+    const sd = upAt(spot, t.c2);
+    const floor = groundR(sd) + 8; // (never into the ground)
+    if (radius(spot) < floor) spot.copy(sd).multiplyScalar(floor).add(PLANET.center);
+    want.copy(spot).sub(H.pos);
+    const gap = want.length();
+    want.divideScalar(Math.max(gap, 1e-3));
+    turnRate = 2;
+    H.flapping = true;
+    const goal = THREE.MathUtils.clamp(H.seenVel.length() + gap * 0.6, PROWL_SPEED, CHASE_MAX);
+    H.speed += (goal - H.speed) * (1 - Math.exp(-2 * dt));
+    // The chase done, close behind it: the grab.
+    if (H.tailT >= TAIL_TIME && p && talon.distanceTo(t.pm) < FLARE_DIST) {
+      setMode('strike');
+      H.strikeP = 0;
+      H.hit = null;
+      H.closest = Infinity;
     }
   } else if (H.mode === 'climb') {
     // After the bird, to get up over it (however far: it has spotted it), or out of sight, to
-    // where it should be by now.
+    // where it should be by now. (Only once it has chased it TAIL_TIME, close behind; until then, the chase.)
     if (!H.aware) return setMode('prowl', 3);
+    if ((H.tailT ?? 0) < TAIL_TIME) return setMode('tail');
     if (p) middleOf(p, t.pm);
     else t.pm.copy(guess);
     // To its place for the attack: on the bird's line, SETUP_OFF behind it or ahead of it (whichever
@@ -506,7 +542,7 @@ function step(dt) {
     H.strikeP = Math.max(H.strikeP, THREE.MathUtils.clamp(1 - dist / FLARE_DIST, 0, 1));
     want.copy(t.pm).addScaledVector(who.vel, Math.min(dist / Math.max(H.speed, 1), 0.3)).sub(talon).normalize();
     turnRate = STRIKE_TURN;
-    const goal = Math.max(who.vel.length() + 6, 9);
+    const goal = Math.max(who.vel.length() + STRIKE_CLOSE, 9);
     H.speed += (goal - H.speed) * (1 - Math.exp(-2.5 * dt));
     H.closest = Math.min(H.closest ?? Infinity, dist); // (for tests)
     if (!H.hit && p && dist < TALON_REACH) {
@@ -529,7 +565,7 @@ function step(dt) {
     const passed = dist < 4 && gap.dot(H.dir) < 0;
     // Swung round side-on to it while still a way off: it breaks off and sets up again.
     if (!H.hit && dist > 8 && sideOn(talon, t.pm, H.seenAxis) > LINE_OUT) return setMode(H.aware ? 'climb' : 'leave', COOL_MISS);
-    if (H.timer > 1.6 || passed || (H.hit && H.timer > 0.3)) setMode('leave', COOL_MISS);
+    if (H.timer > STRIKE_TIME || passed || (H.hit && H.timer > 0.3)) setMode('leave', COOL_MISS);
   } else if (H.mode === 'tumble') {
     // Falling together: the line of the fall is a plain fall from the catch (its speed kept, gravity
     // pulling it down); round it they spiral, rolling with the spiral and tumbling head over heels.
