@@ -61,7 +61,7 @@ const GLIDE_ALIGN = 2.2; // per second: how fast a glide's momentum swings round
 const SWIPE_BEAT = 0.4; // s: one swipe up is Space held this long (a jump, or one wing beat)
 const DIVE_OPEN = 0.6; // s: how fast the wings open again when you take over in a dive
 const DIVE_EASE = 3; // s: how long the bird takes to fold its wings into a dive (letting go)
-const DIVE_SNAP = 0.3; // s: the same, asked for (a swipe down, or C): an immediate nose dive (user)
+const DIVE_SNAP = 0.3; // s: the same, asked for (a swipe down, or Shift): an immediate nose dive (user)
 const DIVE_TURN = 2.5; // rad/s: and the flight path tips straight over into it at this rate
 const DIVE_DELAY = 0.5; // s: hands off this long in the air before the bird noses over into a dive
 // Flight: a point mass with lift and drag (lift = LIFT_K·air·v²·CL, drag likewise with CD).
@@ -134,11 +134,11 @@ const LAND_MIN_H = 2; // ...but no lower than this (m), so slow landings still f
 const LAND_MAX_H = 9; // ...and no higher than this (m)
 const PLUNGE_SPEED = 9; // hit deep water faster than this from the air and you go under
 const BUOYANCY_NET = 1.2; // the buoyancy beats gravity by this (in g)
-// Under water, flying turned over. C (or a swipe down, SWIPE_BEAT long) swims you down, nose first
+// Under water, flying turned over. Shift (or a swipe down, SWIPE_BEAT long) swims you down, nose first
 // (DIVE_SWIM_*), against the buoyancy (which beats gravity by 1.2 g).
 // WASD (or a finger down) swims you along, gliding up at SWIM_GLIDE (the buoyancy held off the way
 // the wings hold off gravity). Nothing for SURFACE_DELAY and the buoyancy takes you back up.
-// C swims you down, nose first, along your heading at DIVE_SWIM_GAMMA, easing to DIVE_SWIM_SPEED.
+// Shift swims you down, nose first, along your heading at DIVE_SWIM_GAMMA, easing to DIVE_SWIM_SPEED.
 const DIVE_SWIM_GAMMA = THREE.MathUtils.degToRad(45);
 const DIVE_SWIM_SPEED = 3.5; // m/s
 const DIVE_SWIM_EASE = 3; // /s
@@ -713,9 +713,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const planetDir = rel.copy(s.pos).normalize();
     const waterDepth = SEA - PLANET.height(planetDir); // > 0 where the ground is under water
     const inWater = s.ground === PLANET && !s.onRock && waterDepth > 0.2; // (not standing on a rock in it)
-    // Deep water: you float on the surface. C (or a swipe down) takes you under; see DIVE_SWIM_GAMMA.
+    // Deep water: you float on the surface. Shift (or a swipe down) takes you under; see DIVE_SWIM_GAMMA.
     const seaR = PLANET.radius + SEA;
-    const diveKey = !!(k.KeyC || k.ControlLeft || k.ControlRight);
+    const diveKey = !!(k.ShiftLeft || k.ShiftRight || k.ControlLeft || k.ControlRight); // (user: Shift, was C)
     if (s.under && waterDepth <= FLOAT_DEPTH) s.under = false; // paddled into the shallows
     if (!s.under && (diveKey || stroke) && s.ground === PLANET && !s.onRock && waterDepth > FLOAT_DEPTH) {
       s.under = true;
@@ -785,7 +785,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       // Its forward speed bends round into speed straight down, and nothing slows the fall.
       // Beyond the atmosphere there is nothing to fly on: the bird always noses over toward the planet.
       s.inSpace = s.pos.length() > ATMOSPHERE_RADIUS && moonA <= 0;
-      // Letting go doesn't dive at once: the bird glides on for DIVE_DELAY first (a swipe down, or C held, dives now).
+      // Letting go doesn't dive at once: the bird glides on for DIVE_DELAY first (a swipe down, or Shift held, dives now).
       s.handsOff = hasInput || space ? 0 : (s.handsOff || 0) + dt;
       s.diving = !s.limp && !s.under && (s.inSpace || (air > 1e-4 && (s.touchDive || diveKey || s.handsOff >= DIVE_DELAY)));
       // The change between gliding and diving is eased: the wings fold over DIVE_EASE seconds and
@@ -884,7 +884,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         const aV = cosG * lift - sinG * drag;
         vTan.addScaledVector(along, aH * dt);
         vUp += aV * dt;
-        // A dive asked for (a swipe down, or C) tips the path straight over, speed kept (see DIVE_TURN).
+        // A dive asked for (a swipe down, or Shift) tips the path straight over, speed kept (see DIVE_TURN).
         if (s.touchDive || diveKey) {
           const h2 = vTan.length(), sp = Math.hypot(h2, vUp), gNow = Math.atan2(vUp, h2);
           if (gNow > DIVE_GAMMA && sp > 0.5) {
@@ -1305,7 +1305,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         grounded,
         floating,
         under: s.under,
-        kicking: s.under && !(s.swimIdle > 0), // swimming under water (WASD or C): the feet kick
+        kicking: s.under && !(s.swimIdle > 0), // swimming under water (WASD or Shift): the feet kick
         speed: hSpeed,
         vUp: s.vel.dot(up),
         jetting: jetOn,

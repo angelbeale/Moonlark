@@ -24,7 +24,7 @@ const HINTS = TOUCH.device
       { id: 'wasd', keys: ['KeyW', 'KeyA', 'KeyS', 'KeyD'], label: 'W A S D', text: 'move and glide' },
       { id: 'mouse', keys: [], label: 'Mouse', text: 'steer' },
       { id: 'space', keys: ['Space'], label: 'Spacebar', text: 'jump and fly' },
-      { id: 'dive', keys: ['KeyC'], label: 'C', text: 'nose dive and swim under' },
+      { id: 'dive', keys: ['ShiftLeft', 'ShiftRight'], label: 'Shift', text: 'nose dive and swim under' },
     ];
 
 /** The controls, shown when play begins: each one goes half a second after it's first used, all of them after 10 s. */
@@ -74,7 +74,7 @@ function Hints({ started }) {
 
 /**
  * The keyboard's answer to the touch guide's dive arrow: the first time the eagle gives chase, the
- * starting controls' line for C comes back, till C is pressed. (Not over the starting controls.)
+ * starting controls' line for Shift comes back, till Shift is pressed. (Not over the starting controls.)
  */
 function ChaseHint({ started }) {
   const [state, setState] = useState('waiting'); // waiting → shown → gone
@@ -90,7 +90,7 @@ function ChaseHint({ started }) {
       if (left > 0) wait = setTimeout(show, left);
       else show();
     };
-    const down = (e) => { if (e.code === 'KeyC') setState((st) => (st === 'shown' ? 'gone' : st)); };
+    const down = (e) => { if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') setState((st) => (st === 'shown' ? 'gone' : st)); };
     window.addEventListener('hawk-chase', chased, { once: true });
     window.addEventListener('keydown', down);
     return () => { clearTimeout(wait); window.removeEventListener('hawk-chase', chased); window.removeEventListener('keydown', down); };
@@ -99,7 +99,7 @@ function ChaseHint({ started }) {
   return (
     <div className="hints">
       <div className={`hint${state === 'gone' ? ' gone' : ''}`}>
-        <b>C</b> nose dive
+        <b>Shift</b> nose dive
       </div>
     </div>
   );

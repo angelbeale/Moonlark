@@ -170,7 +170,7 @@ function setupWingGlow(scene) {
 function flightPitch(state, speed) {
   const airspeed = Math.hypot(speed, state.vUp);
   // Under water the body lies along the way it's going, never steeper than 45°: level swimming
-  // along, nose down diving (C), nose up rising back to the surface.
+  // along, nose down diving (Shift), nose up rising back to the surface.
   if (state.under) return clamp(-Math.atan2(state.vUp, Math.max(speed, 1e-3)) * THREE.MathUtils.smoothstep(airspeed, 0.3, 1.5), -0.785, 0.785);
   const path = -Math.atan2(state.vUp, Math.max(speed, 1e-3)) - (state.aoa || 0);
   // Tucking into a dive tips the nose over even while still slow (the moon's weak pull is slow to
@@ -376,7 +376,7 @@ export function animateCharacter(refs, state, dt) {
     want = 'glide';
     rate = 0.12;
   } else if (under) {
-    // Under water: the dive's stroke, level, the feet kicking while swimming (WASD or C); let go
+    // Under water: the dive's stroke, level, the feet kicking while swimming (WASD or Shift); let go
     // and it holds still as it rises.
     want = 'underSwim';
     rate = state.kicking ? clamp((0.25 * Math.hypot(speed, state.vUp)) / SWIM_SPEED, 0.6, 1.6) : 0; // (user: slower kicks; was up to 3.5x)
