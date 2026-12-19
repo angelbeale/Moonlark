@@ -10,6 +10,7 @@ import Feathers, { emitImpact, emitCrash, emitSplash, emitFeather, clearDebris }
 import { updateWake } from './wake.js';
 import Craters, { addCrater, clearCraters } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
+import { IS_MAC, DIVE_KEYS, isDiveKey, takesShortcut } from './diveKey.js';
 import {
   VIEW, islandToWorld, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON2, MOON3, nearestMoon, placeMoons, WORLD_TIME, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, EARTH_GRAVITY, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
@@ -61,7 +62,7 @@ const GLIDE_ALIGN = 2.2; // per second: how fast a glide's momentum swings round
 const SWIPE_BEAT = 0.4; // s: one swipe up is Space held this long (a jump, or one wing beat)
 const DIVE_OPEN = 0.6; // s: how fast the wings open again when you take over in a dive
 const DIVE_EASE = 3; // s: how long the bird takes to fold its wings into a dive (letting go)
-const DIVE_SNAP = 0.3; // s: the same, asked for (a swipe down, or Shift): an immediate nose dive (user)
+const DIVE_SNAP = 0.3; // s: the same, asked for (a swipe down, or the dive key): an immediate nose dive (user)
 const DIVE_TURN = 2.5; // rad/s: and the flight path tips straight over into it at this rate
 const DIVE_DELAY = 0.5; // s: hands off this long in the air before the bird noses over into a dive
 // Flight: a point mass with lift and drag (lift = LIFT_K·air·v²·CL, drag likewise with CD).
@@ -131,11 +132,11 @@ const LAND_MIN_H = 2; // ...but no lower than this (m), so slow landings still f
 const LAND_MAX_H = 9; // ...and no higher than this (m)
 const PLUNGE_SPEED = 9; // hit deep water faster than this from the air and you go under
 const BUOYANCY_NET = 1.2; // the buoyancy beats gravity by this (in g)
-// Under water, flying turned over. Shift (or a swipe down, SWIPE_BEAT long) swims you down, nose first
+// Under water, flying turned over. The dive key (or a swipe down, SWIPE_BEAT long) swims you down, nose first
 // (DIVE_SWIM_*), against the buoyancy (which beats gravity by 1.2 g).
 // WASD (or a finger down) swims you along, gliding up at SWIM_GLIDE (the buoyancy held off the way
 // the wings hold off gravity). Nothing for SURFACE_DELAY and the buoyancy takes you back up.
-// Shift swims you down, nose first, along your heading at DIVE_SWIM_GAMMA, easing to DIVE_SWIM_SPEED.
+// The dive key swims you down, nose first, along your heading at DIVE_SWIM_GAMMA, easing to DIVE_SWIM_SPEED.
 const DIVE_SWIM_GAMMA = THREE.MathUtils.degToRad(45);
 const DIVE_SWIM_SPEED = 3.5; // m/s
 const DIVE_SWIM_EASE = 3; // /s
@@ -413,9 +414,23 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         return;
       }
       keys.current[e.code] = true;
-      if (e.code === 'Space') e.preventDefault();
+      if (e.code === 'Space' || (!paused.current && takesShortcut(e))) e.preventDefault();
     };
-    const up = (e) => (keys.current[e.code] = false);
+    const up = (e) => {
+      // (Alt let go would otherwise open the browser's menu and take the keys from the game.)
+      if (!paused.current && isDiveKey(e.code)) e.preventDefault();
+      // A Mac doesn't report other keys let go while Command is down: start afresh when it comes up
+      // (a key still held repeats, and is picked up again).
+      if (IS_MAC && e.code.startsWith('Meta')) keys.current = {};
+      keys.current[e.code] = false;
+    };
+    // Command+W closes the tab on a Mac and can't be blocked: have the browser ask first.
+    const leaving = (e) => {
+      if (IS_MAC && !paused.current && (keys.current.MetaLeft || keys.current.MetaRight)) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
     const move = (e) => {
       if (document.pointerLockElement !== canvas) return;
       look.current.yaw -= e.movementX * 0.0025;
@@ -514,6 +529,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
 
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
+    window.addEventListener('beforeunload', leaving);
     window.addEventListener('mousemove', move);
     window.addEventListener('mousedown', mouseDown);
     window.addEventListener('mouseup', mouseUp);
@@ -533,6 +549,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       canvas.removeEventListener('touchcancel', touchEnd);
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+      window.removeEventListener('beforeunload', leaving);
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mousedown', mouseDown);
       window.removeEventListener('mouseup', mouseUp);
@@ -710,9 +727,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const planetDir = rel.copy(s.pos).normalize();
     const waterDepth = SEA - PLANET.height(planetDir); // > 0 where the ground is under water
     const inWater = s.ground === PLANET && !s.onRock && waterDepth > 0.2; // (not standing on a rock in it)
-    // Deep water: you float on the surface. Shift (or a swipe down) takes you under; see DIVE_SWIM_GAMMA.
+    // Deep water: you float on the surface. The dive key (or a swipe down) takes you under; see DIVE_SWIM_GAMMA.
     const seaR = PLANET.radius + SEA;
-    const diveKey = !!(k.ShiftLeft || k.ShiftRight); // (user: Shift, was C. Not Ctrl: with W, Chrome takes Ctrl+W and Ctrl+Shift+W to close the tab or window, and a page cannot stop it)
+    const diveKey = DIVE_KEYS.some((c) => k[c]); // Alt, or Command on a Mac (see diveKey.js)
     if (s.under && waterDepth <= FLOAT_DEPTH) s.under = false; // paddled into the shallows
     if (!s.under && (diveKey || stroke) && s.ground === PLANET && !s.onRock && waterDepth > FLOAT_DEPTH) {
       s.under = true;
@@ -781,7 +798,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       // Its forward speed bends round into speed straight down, and nothing slows the fall.
       // (No longer forced into a dive up high: the wings work at any height; see wingAir.)
       s.inSpace = false;
-      // Letting go doesn't dive at once: the bird glides on for DIVE_DELAY first (a swipe down, or Shift held, dives now).
+      // Letting go doesn't dive at once: the bird glides on for DIVE_DELAY first (a swipe down, or the dive key held, dives now).
       s.handsOff = hasInput || space ? 0 : (s.handsOff || 0) + dt;
       s.diving = !s.limp && !s.under && (s.inSpace || (air > 1e-4 && (s.touchDive || diveKey || s.handsOff >= DIVE_DELAY)));
       // The change between gliding and diving is eased: the wings fold over DIVE_EASE seconds and
@@ -880,7 +897,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         const aV = cosG * lift - sinG * drag;
         vTan.addScaledVector(along, aH * dt);
         vUp += aV * dt;
-        // A dive asked for (a swipe down, or Shift) tips the path straight over, speed kept (see DIVE_TURN).
+        // A dive asked for (a swipe down, or the dive key) tips the path straight over, speed kept (see DIVE_TURN).
         if (s.touchDive || diveKey) {
           const h2 = vTan.length(), sp = Math.hypot(h2, vUp), gNow = Math.atan2(vUp, h2);
           if (gNow > DIVE_GAMMA && sp > 0.5) {
@@ -1301,7 +1318,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         grounded,
         floating,
         under: s.under,
-        kicking: s.under && !(s.swimIdle > 0), // swimming under water (WASD or Shift): the feet kick
+        kicking: s.under && !(s.swimIdle > 0), // swimming under water (WASD or the dive key): the feet kick
         speed: hSpeed,
         vUp: s.vel.dot(up),
         jetting: jetOn,
@@ -1375,12 +1392,14 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     }
 
     // HUD (written straight to the DOM a few times a second, no React re-render): on a computer,
-    // the altitude and speed; on a touch screen, nothing.
+    // the altitude and speed; on a touch screen, nothing. The altitude is always above the planet's
+    // surface, also near or on a moon (user).
     s.hudT -= dt;
     if (s.hudT <= 0 && hudRef.current) {
       s.hudT = 0.15;
+      groundFrame(PLANET, s.pos, nearGF);
       hudRef.current.textContent = TOUCH.device ? ''
-        : `altitude ${Math.max(0, near.alt).toFixed(1)} m  ·  speed ${s.vel.length().toFixed(1)} m/s`;
+        : `altitude ${Math.max(0, nearGF.r - nearGF.ground).toFixed(1)} m  ·  speed ${s.vel.length().toFixed(1)} m/s`;
     }
   };
 

@@ -103,10 +103,10 @@ function puffColour(p, cam, out) {
   for (let i = 0; i < 3; i++) {
     let c = sunCol[i] * diff * mixv(0.3, 1, hn) * phase * mixv(0.6, 0.85, gold) + amb[i] * (1 - 0.65 * diff * gold);
     c += sunCol[i] * mixv(1, [1, 0.72, 0.38][i], gold) * (cosSun ** 6 * 0.35 * (1 - 0.5 * hn) + gold * diff * 0.2);
-    const nightCol = [0.075, 0.085, 0.12][i] * (0.65 + 0.35 * hn) * (0.85 + 0.3 * diff);
+    const nightCol = [0.12, 0.14, 0.2][i] * (0.65 + 0.35 * hn) * (0.85 + 0.3 * diff);
     c = mixv(nightCol, c, nightK);
     c = mixv(c, mist[i], WEATHER.rain * 0.9);
-    const st = [0.07, 0.08, 0.1][i] * (0.6 + 0.8 * hn) * (0.75 + 0.6 * diff) * (0.25 + 0.75 * smooth(-0.1, 0.3, sunH));
+    const st = [0.07, 0.08, 0.1][i] * (0.6 + 0.8 * hn) * (0.75 + 0.6 * diff) * (0.45 + 0.55 * smooth(-0.1, 0.3, sunH));
     out[i] = mixv(c, st, storm * 0.85);
   }
   return out;
@@ -361,12 +361,12 @@ const fragmentShader = /* glsl */ `
     col += glowCol * (pow(cosSun, 6.0) * 0.35 * (1.0 - 0.5 * vHn) + gold * diff * 0.2);
     // Night: no sunlight, only a dim cool moonlit grey (paler at the tops), so the clouds stay
     // as soft shapes against the stars. Dusk blends one into the other.
-    vec3 nightCol = vec3(0.075, 0.085, 0.12) * (0.65 + 0.35 * vHn) * (0.85 + 0.3 * diff);
+    vec3 nightCol = vec3(0.12, 0.14, 0.2) * (0.65 + 0.35 * vHn) * (0.85 + 0.3 * diff);
     col = mix(nightCol, col, smoothstep(-0.06, 0.22, vSunH));
     // In the wandering rain (weather.js): heavy grey rain cloud; lightning lights them up.
     col = mix(col, uMist, uRain * 0.9);
     // Storm cloud over the rain: dark slate, a little lighter at the tops and on the sun's side.
-    vec3 storm = vec3(0.07, 0.08, 0.1) * (0.6 + 0.8 * vHn) * (0.75 + 0.6 * diff) * (0.25 + 0.75 * smoothstep(-0.1, 0.3, vSunH));
+    vec3 storm = vec3(0.07, 0.08, 0.1) * (0.6 + 0.8 * vHn) * (0.75 + 0.6 * diff) * (0.45 + 0.55 * smoothstep(-0.1, 0.3, vSunH));
     col = mix(col, storm, vStorm * 0.85);
     col += vec3(0.75, 0.8, 1.0) * uFlash * 1.5;
     gl_FragColor = vec4(col * a, a);

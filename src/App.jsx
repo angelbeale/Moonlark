@@ -9,6 +9,8 @@ import Player from './Player.jsx';
 import Effects from './Effects.jsx';
 import Rain from './Rain.jsx';
 import { TOUCH } from './touch.js';
+import { THREAT } from './threats.js';
+import { DIVE_KEYS, DIVE_LABEL, isDiveKey } from './diveKey.js';
 import Bench, { BENCH } from './Bench.jsx';
 
 const HINT_TIME = 10000; // ms the controls stay up at the start, unless used sooner
@@ -24,8 +26,28 @@ const HINTS = TOUCH.device
       { id: 'wasd', keys: ['KeyW', 'KeyA', 'KeyS', 'KeyD'], label: 'W A S D', text: 'move and glide' },
       { id: 'mouse', keys: [], label: 'Mouse', text: 'steer' },
       { id: 'space', keys: ['Space'], label: 'Spacebar', text: 'jump and fly' },
-      { id: 'dive', keys: ['ShiftLeft', 'ShiftRight'], label: 'Shift', text: 'nose dive and swim under' },
+      { id: 'dive', keys: DIVE_KEYS, label: DIVE_LABEL, text: 'nose dive and swim under' },
     ];
+
+/** The hawk coming from off the screen: a soft shadow along the edge it's on (it fades in and out, never flashes). */
+function ThreatEdge() {
+  const ref = useRef();
+  useEffect(() => {
+    let id;
+    const tick = () => {
+      id = requestAnimationFrame(tick);
+      const { x, y, a } = THREAT.hawkEdge;
+      const el = ref.current;
+      if (!el) return;
+      const o = a < 0.01 ? 0 : a * 0.7;
+      el.style.opacity = o.toFixed(3);
+      if (o) el.style.transform = `translate(-50%, -50%) translate(${(x * 62).toFixed(1)}vw, ${(-y * 62).toFixed(1)}vh)`;
+    };
+    tick();
+    return () => cancelAnimationFrame(id);
+  }, []);
+  return <div className="threat-edge" ref={ref} />;
+}
 
 /** The controls, shown when play begins: each one goes half a second after it's first used, all of them after 10 s. */
 function Hints({ started }) {
@@ -74,7 +96,7 @@ function Hints({ started }) {
 
 /**
  * The keyboard's answer to the touch guide's dive arrow: the first time the eagle gives chase, the
- * starting controls' line for Shift comes back, till Shift is pressed. (Not over the starting controls.)
+ * starting controls' line for the dive key comes back, till it's pressed. (Not over the starting controls.)
  */
 function ChaseHint({ started }) {
   const [state, setState] = useState('waiting'); // waiting → shown → gone
@@ -90,7 +112,7 @@ function ChaseHint({ started }) {
       if (left > 0) wait = setTimeout(show, left);
       else show();
     };
-    const down = (e) => { if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') setState((st) => (st === 'shown' ? 'gone' : st)); };
+    const down = (e) => { if (isDiveKey(e.code)) setState((st) => (st === 'shown' ? 'gone' : st)); };
     window.addEventListener('hawk-chase', chased, { once: true });
     window.addEventListener('keydown', down);
     return () => { clearTimeout(wait); window.removeEventListener('hawk-chase', chased); window.removeEventListener('keydown', down); };
@@ -99,7 +121,7 @@ function ChaseHint({ started }) {
   return (
     <div className="hints">
       <div className={`hint${state === 'gone' ? ' gone' : ''}`}>
-        <b>Shift</b> nose dive
+        <b>{DIVE_LABEL}</b> nose dive
       </div>
     </div>
   );
@@ -250,6 +272,7 @@ export default function App() {
         </div>
       )}
 
+      <ThreatEdge />
       <div className="hud" ref={hudRef} />
       <div className="warning" ref={warnRef} />
       <div className="charge" ref={chargeRef}>

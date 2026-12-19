@@ -63,7 +63,7 @@ const smoothstep = (a, b, x) => {
 /** Day factor for a location: 1 = full daylight, 0 = night. */
 const daylight = (up) => smoothstep(-0.25, 0.15, up.dot(SUN_DIR));
 
-const NIGHT_HAZE = new THREE.Color('#05070f');
+const NIGHT_HAZE = new THREE.Color('#141c33');
 const DAY_HAZE = new THREE.Color('#bfcdd6');
 const SUNSET_HAZE = new THREE.Color('#e8936a');
 const NIGHT_SKY_LIGHT = new THREE.Color('#2a3d6b'); // moonlit blue
@@ -75,6 +75,9 @@ const OVERCAST = new THREE.Color('#8b9298'); // rain cloud grey (the wandering r
 // without bleaching trees and hills white.
 const RAIN_MIST = new THREE.Color('#41484c');
 // Lightning in the rain: every 3–5 s a quick double flicker lights the sky, clouds, mist and ground.
+// OFF (user, 2026-12-19): players complained that the flicker affects people with epilepsy. Don't turn
+// it back on as it is: rapid flashes can trigger seizures.
+const LIGHTNING = false;
 const FLASH_SKY = new THREE.Color('#d8e0f0');
 const FLASH_LIGHT = new THREE.Color('#dfe6ff');
 const bolt = { wait: 3 + Math.random() * 2, age: Infinity };
@@ -268,8 +271,8 @@ function makeSkyMaterial() {
         float sunset = 1.0 - smoothstep(0.0, 0.4, abs(sunH + 0.05));
         float toward = max(dot(dir, uSun), 0.0);
 
-        vec3 zenith  = mix(vec3(0.01, 0.015, 0.05), vec3(0.16, 0.38, 0.80), day);
-        vec3 horizon = mix(vec3(0.04, 0.05, 0.10), vec3(0.66, 0.80, 0.95), day);
+        vec3 zenith  = mix(vec3(0.10, 0.145, 0.29), vec3(0.16, 0.38, 0.80), day);
+        vec3 horizon = mix(vec3(0.17, 0.23, 0.38), vec3(0.66, 0.80, 0.95), day);
         horizon = mix(horizon, vec3(1.0, 0.52, 0.22), sunset * (0.35 + 0.65 * pow(toward, 4.0)));
         float t = pow(clamp(1.0 - max(e, 0.0), 0.0, 1.0), 3.5);
         vec3 col = mix(zenith, horizon, t);
@@ -283,7 +286,7 @@ function makeSkyMaterial() {
         // Thin upper air reads as deep blue, not grey.
         col = mix(vec3(0.02, 0.07, 0.24) * (0.3 + 0.7 * day), col, smoothstep(0.0, 0.8, uDensity));
 
-        float alpha = uDensity * (0.12 + 0.88 * day);
+        float alpha = uDensity * (0.6 + 0.4 * day);
         // Authored as display colours; the post-processing pipeline expects linear light.
         gl_FragColor = vec4(pow(col, vec3(2.2)), alpha);
       }`,
@@ -336,7 +339,7 @@ export default function Sky() {
     // The wandering rain (weather.js): overcast, grey and thick with haze.
     const rain = (WEATHER.rain = rainAt(camera.position, WORLD_TIME.t));
     WEATHER.light = 0.25 + 0.75 * day;
-    if (rain > 0) haze.lerp(tmp.c.copy(RAIN_MIST).multiplyScalar(0.2 + 0.8 * day), rain * 0.9);
+    if (rain > 0) haze.lerp(tmp.c.copy(RAIN_MIST).multiplyScalar(0.4 + 0.6 * day), rain * 0.9);
     // Lightning (keeps its rhythm everywhere; only seen in the rain).
     bolt.wait -= Math.min(delta, 0.1);
     bolt.age += Math.min(delta, 0.1);
@@ -344,7 +347,7 @@ export default function Sky() {
       bolt.age = 0;
       bolt.wait = 3 + Math.random() * 2;
     }
-    const flash = (WEATHER.flash = boltGlow(bolt.age) * rain);
+    const flash = (WEATHER.flash = LIGHTNING ? boltGlow(bolt.age) * rain : 0);
     if (flash > 0) haze.lerp(FLASH_SKY, flash * 0.75);
     // The sky and clouds go the mist's own colour, so far trees and hills fade into it (the sky
     // shader works in display colours, the haze in linear light: convert).
@@ -357,7 +360,7 @@ export default function Sky() {
     // Under the sea surface (and above the seabed): murky blue water.
     const camR = camera.position.length();
     if (camR < PLANET_RADIUS + SEA && camR > PLANET_RADIUS + PLANET.height(up) - 0.5) {
-      fog.color.copy(UNDERWATER).multiplyScalar(0.35 + 0.65 * day);
+      fog.color.copy(UNDERWATER).multiplyScalar(0.6 + 0.4 * day);
       fog.density = 0.07;
     }
 
@@ -392,7 +395,7 @@ export default function Sky() {
     // Ambient light from the sky: bright by day; at night a dim blue starlight, lifted to a soft
     // moonlit glow when the moon is up, so the night side is dark but readable.
     const night = 1 - day;
-    hemi.current.intensity = THREE.MathUtils.lerp(0.06, 0.03 + 0.55 * day, density) + night * (0.03 + 0.1 * moonGlow); // (the night side's own moonlit glow is in planetShadow.js)
+    hemi.current.intensity = THREE.MathUtils.lerp(0.06, 0.03 + 0.55 * day, density) + night * (0.16 + 0.16 * moonGlow); // (the night side's own moonlit glow is in planetShadow.js)
     hemi.current.color.copy(NIGHT_SKY_LIGHT).lerp(MOON_SKY_LIGHT, moonGlow).lerp(haze, day).lerp(WHITE, 0.3 * day);
     // Point the sky light along the local up where the camera is (the planet is round),
     // with light bouncing up from the ground below.

@@ -53,7 +53,7 @@ THREE.ShaderChunk.lights_fragment_end =
   vec3 moonW = normalize( ( vec4( directionalLights[ 1 ].direction, 0.0 ) * viewMatrix ).xyz );
   float dark = 1.0 - smoothstep( -0.25, 0.15, dot( normalize( vPlanetWorld ), sunW ) );
   float phase = 0.5 * ( 1.0 - dot( moonW, sunW ) ); // 0 new moon … 1 full
-  irradiance += vec3( 0.42, 0.52, 0.8 ) * ( 0.55 + 0.6 * phase ) * dark;
+  irradiance += vec3( 0.42, 0.52, 0.8 ) * ( 1.25 + 0.95 * phase ) * dark; // (raised from 0.55 + 0.6: user, nights less dark)
 }
 #endif
 #if defined( RE_IndirectDiffuse )

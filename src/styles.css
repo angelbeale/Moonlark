@@ -110,3 +110,9 @@ body {
   font: 20px/1.4 system-ui, sans-serif;
   cursor: pointer;
 }
+
+/* The side the hawk is coming from (App.jsx ThreatEdge) */
+.threat-edge {
+  position: absolute; left: 50%; top: 50%; width: 90vmin; height: 90vmin; opacity: 0; pointer-events: none;
+  background: radial-gradient(closest-side, rgba(0, 0, 0, 0.95), rgba(0, 0, 0, 0.5) 45%, transparent);
+}

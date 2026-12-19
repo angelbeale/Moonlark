@@ -12,4 +12,5 @@ export const THREAT = {
   riding: null, // the crocodile the bird is standing on, if any (set by Player)
   paused: true, // the game is paused (set by Player each frame): the crocodiles hold still too
   hawkNear: 0, // 0–1: how close the hawk's chase has come (the screen's edges darken with it), set by the hawk
+  hawkEdge: { x: 0, y: 0, a: 0 }, // the hawk off the screen: the way to it across the screen (unit), and how much of a threat (0–1)
 };
