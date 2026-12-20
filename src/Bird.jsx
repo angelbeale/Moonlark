@@ -51,8 +51,10 @@ const WALK_SPEED = 0.26 * SCALE; // m/s the walk cycle covers at normal rate
 const SWIM_SPEED = 0.66 * SCALE;
 
 /** Cut one clip out of the take and pin it in place, at the height its kind is played at. */
-function makeClip(take, name, { from, to, kind }) {
-  const clip = THREE.AnimationUtils.subclip(take, name, from - 1, to, FPS);
+function makeClip(take, name, { from, to, kind, loop }) {
+  // (Frame `to` is already the next clip's: it must stay out, or it flashes by once each time round. Half a
+  // frame short, so that rounding can't let it in.)
+  const clip = THREE.AnimationUtils.subclip(take, name, loop ? from - 0.5 : from - 1, to - 0.5, FPS);
   const track = clip.tracks.find((t) => t.name === ROOT);
   if (track) {
     const v = track.values;

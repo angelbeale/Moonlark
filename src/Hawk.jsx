@@ -1558,12 +1558,16 @@ const ABOVE_CLOUD = 4; // m of cloud up there that counts
 const SKY_BEHIND = new THREE.Color();
 const UNDER_COL = new THREE.Color(0.55, 0.5, 0.52); // what the underside is painted: cloud or sky
 const open = { goal: 0, v: 0 }; // 1: open sky above it (eased)
-const FEATHER_DETAIL = 0.15; // ± the feathers' light and dark show through the cloud colour
+const FEATHER_DETAIL = 0.22; // ± the feathers' light and dark show through the cloud colour
 // Slight variation across the feathers: soft patches a little lighter or darker, a little warmer
 // or cooler (fixed to the texture, so they move with the feathers instead of swimming over them).
 const VARY_SCALE = 22; // patches across the texture (larger: smaller patches)
 const VARY_BRIGHT = 0.08; // ± brightness
 const VARY_HUE = 0.06; // ± warm (toward red) … cool (toward blue)
+// Feather by feather (user: so it doesn't look cut out of the sky): each a little lighter or darker, warmer
+// or cooler than the sky it matches.
+const EACH_BRIGHT = 0.2; // ±
+const EACH_HUE = 0.12; // ±
 const SHINE = 0.8; // the sun through the wings, against the light
 const SHINE_SHARP = 6; // how close to the sun you must look for it
 const RIM = 0.25; // the soft brighter rim
@@ -1589,6 +1593,20 @@ const EYE_SPAN = 80; // degrees
 const EYE_DAY = 1.1, EYE_NIGHT = 6;
 // The pupil in the eye's texture: its middle and radius.
 const PUPIL = [0.2, 0.301], PUPIL_R = 0.036;
+/** A number (0–1) for each feather: every separate piece of the mesh gets its own, its whole length. */
+function numberFeathers(geometry) {
+  const n = geometry.attributes.position.count, index = geometry.index;
+  const up = Int32Array.from({ length: n }, (_, i) => i);
+  const top = (i) => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
+  if (index) for (let i = 0; i < index.count; i += 3) {
+    const a = top(index.getX(i));
+    up[top(index.getX(i + 1))] = a;
+    up[top(index.getX(i + 2))] = a;
+  }
+  const g = geometry.clone();
+  g.setAttribute('aFeather', new THREE.BufferAttribute(Float32Array.from({ length: n }, (_, i) => { const x = Math.sin((top(i) + 1) * 12.9898) * 43758.5453; return x - Math.floor(x); }), 1));
+  return g;
+}
 const eagleEyes = [];
 function eagleMaterial(src, isWing, isEye) {
   const m = src.clone();
@@ -1616,7 +1634,8 @@ function eagleMaterial(src, isWing, isEye) {
   if (!isEye) {
     m.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, under);
-      shader.fragmentShader = 'uniform vec3 uDown; uniform vec3 uSunV; uniform vec3 uCloud; uniform vec3 uSunCol; uniform float uMatch; uniform float uOpen;\n' +
+      if (isWing) shader.vertexShader = 'attribute float aFeather;\nvarying float vFeather;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vFeather = aFeather;');
+      shader.fragmentShader = (isWing ? 'varying float vFeather;\n' : '') + 'uniform vec3 uDown; uniform vec3 uSunV; uniform vec3 uCloud; uniform vec3 uSunCol; uniform float uMatch; uniform float uOpen;\n' +
         'float eHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n' +
         'float eNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n' +
         '  return mix(mix(eHash(i), eHash(i + vec2(1, 0)), f.x), mix(eHash(i + vec2(0, 1)), eHash(i + vec2(1, 1)), f.x), f.y); }\n' + shader.fragmentShader
@@ -1633,6 +1652,12 @@ function eagleMaterial(src, isWing, isEye) {
         float vb = (eNoise(vu) * 0.65 + eNoise(vu * 2.7 + 17.0) * 0.35) * 2.0 - 1.0; // -1 … 1
         float vh = eNoise(vu * 0.8 + 41.0) * 2.0 - 1.0;
         look *= (1.0 + ${VARY_BRIGHT.toFixed(2)} * vb) * vec3(1.0 + ${VARY_HUE.toFixed(2)} * vh, 1.0, 1.0 - ${VARY_HUE.toFixed(2)} * vh);
+        {
+          // Each feather its own shade of it (on the body, small patches the size of feathers).
+          float eb = ${isWing ? 'fract(vFeather * 7.0)' : 'eNoise(vMapUv * vec2(64.0, 40.0))'} * 2.0 - 1.0;
+          float eh = ${isWing ? 'fract(vFeather * 23.0)' : 'eNoise(vMapUv * vec2(50.0, 34.0) + 73.0)'} * 2.0 - 1.0;
+          look *= (1.0 + ${EACH_BRIGHT.toFixed(2)} * eb) * vec3(1.0 + ${EACH_HUE.toFixed(2)} * eh, 1.0, 1.0 - ${EACH_HUE.toFixed(2)} * eh);
+        }
         look += uSunCol * pow(max(dot(-toEye, uSunV), 0.0), ${SHINE_SHARP.toFixed(1)}) * ${(isWing ? SHINE : SHINE * 0.4).toFixed(2)} * (1.0 - uOpen); // (the sky's own colour has the sun's glow in it)
         look *= 1.0 + ${RIM.toFixed(2)} * pow(1.0 - abs(dot(normal, toEye)), 3.0);
         gl_FragColor.rgb = mix(gl_FragColor.rgb, look, under);
@@ -1640,7 +1665,7 @@ function eagleMaterial(src, isWing, isEye) {
         // The sky has no haze over it: nor have feathers painted as sky.
         .replace('#include <fog_fragment>', '#include <fog_fragment>\n      gl_FragColor.rgb = mix(gl_FragColor.rgb, look, under * uOpen);');
     };
-    m.customProgramCacheKey = () => (isWing ? 'eagle-under-wing' : 'eagle-under');
+    m.customProgramCacheKey = () => (isWing ? 'eagle-each-wing' : 'eagle-each');
   }
   if (isWing) {
     m.alphaTest = 0.5; // the feather sheet's cut-out edges
@@ -1688,6 +1713,7 @@ function HawkModel() {
       if (!o.isMesh) return;
       o.frustumCulled = false;
       const eye = /Eye/.test(o.material.name);
+      if (/Feathers/.test(o.material.name)) o.geometry = numberFeathers(o.geometry);
       o.material = eagleMaterial(o.material, /Feathers/.test(o.material.name), eye);
       if (eye) {
         // Which of its vertices are eyes: those carried by the head (the rest are talons).
@@ -1728,7 +1754,7 @@ function HawkModel() {
   }, [scene, animations]);
 
   useEffect(() => {
-    if (new URLSearchParams(location.search).has('debug')) { window.hawk = HAWK; window.hawkStep = step; window.hawkInst = inst; window.hawkThreat = THREAT; window.cloudDepth = cloudDepth; window.cloudField = CLOUD_FIELD; window.hawkPlan = planRun; window.hawkShore = { findShore, clearSpot, landAt }; window.hawkGlow = { now: CLOUD_COL, goal: cloudGoal, sun: SUN_COL, match: under.uMatch, near: CLOUD_NEAR, sky: SKY_BEHIND, open, underCol: UNDER_COL }; window.worldTimeH = WORLD_TIME; window.sunDir = SUN_DIR; }
+    if (new URLSearchParams(location.search).has('debug')) { window.hawk = HAWK; window.hawkStep = step; window.hawkInst = inst; window.hawkThreat = THREAT; window.cloudDepth = cloudDepth; window.cloudField = CLOUD_FIELD; window.hawkPlan = planRun; window.hawkShore = { findShore, clearSpot, landAt }; window.hawkGlow = { uDown: under.uDown, uSunV: under.uSunV, now: CLOUD_COL, goal: cloudGoal, sun: SUN_COL, match: under.uMatch, near: CLOUD_NEAR, sky: SKY_BEHIND, open, underCol: UNDER_COL }; window.worldTimeH = WORLD_TIME; window.sunDir = SUN_DIR; }
     return () => {
       inst.mixer.stopAllAction();
       if (THREAT.mouth.owner === HAWK) THREAT.mouth.active = false;
