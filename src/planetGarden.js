@@ -77,7 +77,7 @@ function grow() {
   const a = GARDEN_WAY_FROM, n = new THREE.Vector3().crossVectors(a, start).normalize(), len = a.angleTo(start);
   const [sx, sz] = gardenXZ(start);
   // The planet's rocks near by: plants keep off them, as the moon's do off its boulder.
-  const rocks = FLORA.filter((t) => t.body === PLANET && /oulder|hard|ock/.test(t.species) && t.dir.angleTo(start) < 1)
+  const rocks = FLORA.filter((t) => t.body === PLANET && !t.scree && /oulder|hard|ock/.test(t.species) && t.dir.angleTo(start) < 1)
     .map((t) => { const [x, z] = gardenXZ(t.dir); return { x, z, r: Math.max(t.radius, 0.6 * t.scale.x) / S }; })
     .filter((b) => Math.hypot(b.x / 9, b.z / 6) < 1.5);
 

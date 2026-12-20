@@ -238,10 +238,10 @@ function dead(r) {
   return parts;
 }
 
-function bush(r, flowers = false) {
+function bush(r, flowers = false, bare = false) {
   const noise = makeNoise(r);
-  const light = col(flowers ? '#5d9a45' : '#6a9a3e').offsetHSL((r() - 0.5) * 0.08, 0, 0);
-  const dark = col('#1f3a18');
+  const light = col(flowers ? '#73845f' : '#7c8662').offsetHSL((r() - 0.5) * 0.08, 0, 0);
+  const dark = col('#2b3326');
   const parts = [];
   // A few thin stems under the leaves.
   for (let i = 0; i < 4; i++) {
@@ -261,7 +261,7 @@ function bush(r, flowers = false) {
   }
   parts.leaves = [{ geometry: leafCloud(clumps, { centre, radii, light, dark, cardSize: 0.5, perArea: 14, r }), texture: 'small' }];
   // Blossoms: every flowering bush, and (as on the island) some plain ones carry yellow clusters.
-  if (flowers || r() < 0.35) {
+  if (!bare && (flowers || r() < 0.35)) {
     const palette = flowers ? ['#e0b836', '#e8c64a', '#f2a7c9', '#f4f1ea', '#c79af2'] : ['#e0b836', '#e8c64a', '#d6a530'];
     const petal = col(palette[Math.floor(r() * palette.length)]);
     const blossoms = [];
@@ -408,6 +408,7 @@ const BUILDERS = {
   boulder: (r) => [rock(r, { angular: false, moss: false, base: col('#8a857c'), detailLevel: 2 })],
   shard: (r) => [rock(r, { angular: true, moss: false, base: col('#7a7672'), detailLevel: 2 })],
   desertBoulder: (r) => [rock(r, { angular: false, moss: false, base: col('#b0a08a'), detailLevel: 2 })],
+  cliffBush: (r) => bush(r, false, true),
   desertShard: (r) => [rock(r, { angular: true, moss: false, base: col('#a29482'), detailLevel: 2 })],
   moonRock: (r) => [facetedRock(r, { axes: V(0.8 + r() * 0.4, 0.6 + r() * 0.7, 0.7 + r() * 0.4), cleaves: 12, chips: 16, base: col('#6a6a6f') })],
   giant: (r) => ezTree('giant', r, buttressRoots),
@@ -474,6 +475,7 @@ const cullInverse = new THREE.Matrix4();
 const cullCam = new THREE.Vector3();
 const cullSphere = new THREE.Sphere();
 const cullDir = new THREE.Vector3();
+const ROCKY = /^desert/;
 function visibleItems(items, mesh, camera) {
   let c = CULL.get(items);
   if (!c) CULL.set(items, (c = { key: null, idx: new Int32Array(items.length), count: 0, frame: -1 }));
@@ -488,11 +490,20 @@ function visibleItems(items, mesh, camera) {
   cullCam.copy(camera.position).applyMatrix4(cullInverse.copy(mesh.matrixWorld).invert());
   cullFrustum.setFromProjectionMatrix(cullMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(mesh.matrixWorld));
   let n = 0;
+  const camR2 = cullCam.lengthSq();
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
     const reach = it.height + 6; // tall crowns and wide spreaders peek over the horizon
-    // Horizon: the camera must be above the plant's ground plane, lowered by the plant's height.
-    if (cullCam.dot(it.dir) < it.base.dot(it.dir) - reach) continue;
+    // Horizon: the camera must be above the plant's ground plane, lowered by the plant's height; or,
+    // for what stands higher than the camera (on a cliff or hilltop), the line between the two must
+    // clear the globe at sea level.
+    const up = cullCam.dot(it.dir);
+    if (up < it.base.dot(it.dir) - reach) {
+      const R = it.body.radius, top = it.base.dot(it.dir) + it.height;
+      if (camR2 > R * R && up * top < R * R - Math.sqrt((camR2 - R * R) * Math.max(0, top * top - R * R))) continue;
+    }
+    // Loose stones too far off to make out.
+    if (it.scree && !it.radius && ROCKY.test(it.species) && it.scale.x < 0.6 && it.base.distanceToSquared(cullCam) > (it.scale.x * 220) ** 2) continue;
     cullSphere.center.copy(it.base).addScaledVector(cullDir.copy(it.dir), it.height * 0.5);
     cullSphere.radius = reach + 2 + 0.12 * cullSphere.center.distanceTo(cullCam);
     if (!cullFrustum.intersectsSphere(cullSphere)) continue;
@@ -511,7 +522,9 @@ function SpeciesVariant({ geometry, material, items }) {
     const colors = new Float32Array(items.length * 3);
     items.forEach((it, i) => {
       instanceMatrix(it, m).toArray(matrices, i * 16);
-      c.setRGB(it.tint, it.tint, it.tint).offsetHSL(it.hue, 0, 0).toArray(colors, i * 3);
+      c.setRGB(it.tint, it.tint, it.tint).offsetHSL(it.hue, 0, 0);
+      if (it.scree && /^desert/.test(it.species)) { c.r *= 0.92; c.g *= 0.82; c.b *= 0.72; } // stained by the earth it fell from
+      c.toArray(colors, i * 3);
     });
     return { matrices, colors };
   }, [items]);

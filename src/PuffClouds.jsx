@@ -10,7 +10,7 @@
 import { useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { PLANET, SUN_DIR, VIEW, rng } from './world.js';
+import { PLANET, SEA, SUN_DIR, VIEW, rng } from './world.js';
 import { WEATHER, RAIN_CENTRE, RAIN_INNER, RAIN_OUTER } from './weather.js';
 
 if (typeof window !== 'undefined') window.sunDir = SUN_DIR; // (for tests)
@@ -312,6 +312,7 @@ const vertexShader = /* glsl */ `
   }`;
 
 const fragmentShader = /* glsl */ `
+  #define SEA_R2 ${((R + SEA) ** 2).toFixed(2)}
   uniform sampler2D uPuff;
   uniform vec3 uSun;
   uniform float uRain;
@@ -369,6 +370,17 @@ const fragmentShader = /* glsl */ `
     vec3 storm = vec3(0.07, 0.08, 0.1) * (0.6 + 0.8 * vHn) * (0.75 + 0.6 * diff) * (0.45 + 0.55 * smoothstep(-0.1, 0.3, vSunH));
     col = mix(col, storm, vStorm * 0.85);
     col += vec3(0.75, 0.8, 1.0) * uFlash * 1.5;
+    // Seen through the sea's edge, at the horizon: the more water in between, the fainter and the more
+    // the water's own colour (what is seen through it is bent in Shimmer.jsx).
+    {
+      vec3 ray = normalize(vWorld - cameraPosition);
+      float b = dot(cameraPosition, ray), disc = b * b - dot(cameraPosition, cameraPosition) + SEA_R2;
+      if (disc > 0.0 && b < 0.0 && dot(cameraPosition, cameraPosition) > SEA_R2 && distance(vWorld, cameraPosition) > -b) {
+        float through = 1.0 - exp(-2.0 * sqrt(disc) / 45.0);
+        col = mix(col, uMist * vec3(0.16, 0.34, 0.42), 0.25 + 0.6 * through);
+        a *= 0.9 - 0.45 * through;
+      }
+    }
     gl_FragColor = vec4(col * a, a);
   }`;
 

@@ -2,9 +2,10 @@
 // broadleaf/birch/pine forest in the lowlands (denser in forest patches), pines, birches and
 // dead snags higher up, bare rock on steep and alpine ground, and boulders on the moon.
 import * as THREE from 'three';
-import { PLANET, SEA, rng, randomUnit, shoreType, PLANET_RAW_HEIGHT } from './world.js';
+import { PLANET, SEA, rng, randomUnit, shoreType, PLANET_RAW_HEIGHT, startDirection } from './world.js';
 import { forestNoise, canopyMask, zones } from './canopy.js';
 import { gardenGreenAt } from './places.js';
+import { inMarsh } from './pool.js';
 
 /** variants: how many distinct shapes are generated; collide: trunk/rock radius at scale 1 (0 = walk through). */
 export const SPECIES = {
@@ -28,6 +29,7 @@ export const SPECIES = {
   stonePine: { variants: 5, collide: 0.42 }, // leaning rust-barked trunk, flat layered pads of needles
   desertBoulder: { variants: 4, collide: 0.8 }, // bare, sand-coloured stones (no moss)
   desertShard: { variants: 4, collide: 0.7 },
+  cliffBush: { variants: 3, collide: 0 }, // the cliffs' shrubs: leaves only, no flowers (last, so the others' shapes stay as they were)
 };
 
 const Y = new THREE.Vector3(0, 1, 0);
@@ -50,7 +52,7 @@ function slopeAt(body, d) {
 }
 
 
-const SINK = { spreader: 0.2, broadleaf: 0.15, birch: 0.12, pine: 0.15, palm: 0.1, kelp: 0.1, coral: 0.12, dead: 0.15, bush: 0.15, flowerBush: 0.15, boulder: 0.32, shard: 0.3, moonRock: 0.35, giant: 0.25, savanna: 0.15, twig: 0.1, tall: 0.22, desertBoulder: 0.32, desertShard: 0.3, stonePine: 0.2 };
+const SINK = { spreader: 0.2, broadleaf: 0.15, birch: 0.12, pine: 0.15, palm: 0.1, kelp: 0.1, coral: 0.12, dead: 0.15, bush: 0.15, flowerBush: 0.15, boulder: 0.32, shard: 0.3, moonRock: 0.35, giant: 0.25, savanna: 0.15, twig: 0.1, tall: 0.22, desertBoulder: 0.32, desertShard: 0.3, stonePine: 0.2, cliffBush: 0.15 };
 const TREE_HEIGHT = { broadleaf: 12, birch: 14, pine: 18, spreader: 15, giant: 28, savanna: 9, twig: 2, tall: 24, stonePine: 13 };
 const EZ_TREES = new Set(Object.keys(TREE_HEIGHT));
 const ROCKS = new Set(['boulder', 'shard', 'moonRock', 'desertBoulder', 'desertShard']);
@@ -198,7 +200,7 @@ function generatePlanet() {
     .map((item) => (TREES_ALL.has(item.species) && pine() < 0.1 ? makeItem('stonePine', PLANET, item.dir, pine, 0.85 + pine() * 0.35) : item));
 }
 
-const ISLAND_KINDS = new Set(['broadleaf', 'tall', 'savanna', 'twig', 'bush', 'flowerBush', 'boulder', 'shard', 'desertBoulder', 'desertShard', 'moonRock']);
+const ISLAND_KINDS = new Set(['cliffBush', 'broadleaf', 'tall', 'savanna', 'twig', 'bush', 'flowerBush', 'boulder', 'shard', 'desertBoulder', 'desertShard', 'moonRock']);
 const TREE_KINDS = new Set(['broadleaf', 'savanna']);
 const TREES_ALL = new Set(['broadleaf', 'tall', 'savanna']);
 const ZONE_TOP = 8;
@@ -298,6 +300,156 @@ function placedOnRawGround() {
 export const FLORA = placedOnRawGround() // the island moon's plants are its own (see IslandPlants.jsx)
   .filter((t) => !(t.body === PLANET && REMOVED.some((d) => d.angleTo(t.dir) < 1e-4)))
   .filter((t) => !(t.body === PLANET && /ush|twig/.test(t.species) && gardenGreenAt(t.dir) > 0.05));
+
+/*
+ * Loose rock at the foot of the steep, bare earth (Planet.jsx EARTH_GLSL), as if erosion had bared it
+ * and let it fall: from a spot on a steep face, downhill to where the ground levels out, and there a
+ * boulder or a spill of stones, the small ones nearest the face and the big ones rolled farthest. A
+ * few are still stuck in the face, half out of it. Added last, with random numbers of its own, so
+ * nothing else on the planet moves; marked scree, so the bird's start and the garden ignore it.
+ */
+const SCREE = { boulders: 950, stones: 11000, stuck: 260 };
+const SCREE_STEEP = 0.68, SCREE_LEVEL = 0.4; // rise over run: a bare face; its foot
+function generateScree(planted) {
+  const r = rng(9091);
+  const out = [];
+  const start = startDirection(planted);
+  const count = { boulders: 0, stones: 0, stuck: 0 };
+  // Trunks and rocks already there, in a grid of 4 m cells (only those near by are looked at).
+  const CELL = 0.04, grid = new Map();
+  const key = (x, y, z) => (x + 50) * 10000 + (y + 50) * 100 + z + 50;
+  for (const t of planted) {
+    if (t.body !== PLANET || t.radius <= 0.15) continue;
+    const k = key(Math.floor(t.dir.x / CELL), Math.floor(t.dir.y / CELL), Math.floor(t.dir.z / CELL));
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push(t);
+  }
+  const clear = (d, size) => {
+    const x = Math.floor(d.x / CELL), y = Math.floor(d.y / CELL), z = Math.floor(d.z / CELL);
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) {
+      for (const t of grid.get(key(x + i, y + j, z + k)) ?? []) if (t.dir.distanceTo(d) * PLANET.radius <= t.radius + size * 0.8) return false;
+    }
+    return true;
+  };
+  const free = (d, size) => d.angleTo(start) > 0.1 && gardenGreenAt(d) < 0.01 && !inMarsh(d) && clear(d, size);
+  const add = (d, scale, deep) => {
+    const it = makeItem(r() < 0.55 ? 'desertShard' : 'desertBoulder', PLANET, d, r, scale);
+    it.scree = true;
+    it.sink += deep * it.scale.y;
+    it.height = Math.max(0.1, it.height - deep * it.scale.y);
+    it.tint *= 0.62 + r() * 0.25; // (earthy: darker than the desert's)
+    if (scale < 0.5) it.radius = 0;
+    out.push(it);
+  };
+  const feet = []; // { p, away, side }: where the faces level out (coverFaces plants shrubs there)
+  const down = new THREE.Vector3();
+  const downhill = (d) => {
+    const [t1, t2] = tangents(d), e = 0.004, h = (t, s) => PLANET.height(d.clone().addScaledVector(t, s * e).normalize());
+    return down.copy(t1).multiplyScalar(h(t1, -1) - h(t1, 1)).addScaledVector(t2, h(t2, -1) - h(t2, 1)).normalize();
+  };
+  for (let i = 0; i < 60000 && (count.boulders < SCREE.boulders || count.stones < SCREE.stones); i++) {
+    const d = randomUnit(r);
+    const top = PLANET.height(d);
+    if (top < SEA + 1.2 || slopeAt(PLANET, d) < SCREE_STEEP) continue;
+    if (count.stuck < SCREE.stuck && r() < 0.3) {
+      const size = 0.3 + r() ** 2 * 1.1;
+      if (free(d, size)) { add(d.clone(), size, 0.25); count.stuck++; }
+    }
+    // Down to its foot.
+    const p = d.clone();
+    let level = false;
+    for (let k = 0; k < 40 && !level; k++) {
+      p.addScaledVector(downhill(p), 0.5 / PLANET.radius).normalize();
+      level = PLANET.height(p) < SEA + 0.15 || slopeAt(PLANET, p) < SCREE_LEVEL; // (or down to the water)
+    }
+    const foot = PLANET.height(p);
+    if (!level || top - foot < 0.8) continue;
+    const shore = foot < SEA + 0.4;
+    const away = downhill(p).clone(), side = new THREE.Vector3().crossVectors(p, away);
+    feet.push({ p: p.clone(), away, side });
+    const spot = (out1, across) => p.clone().addScaledVector(away, out1 / PLANET.radius).addScaledVector(side, across / PLANET.radius).normalize();
+    if (count.boulders < SCREE.boulders && r() < 0.6) {
+      const size = 0.7 + r() ** 1.8 * (shore ? 0.9 : 1.9), q = spot(0.3 + size * 0.5 + r() * 1.5, (r() - 0.5) * 2);
+      if (PLANET.height(q) > SEA - 0.9 && free(q, size)) { add(q, size, 0.12 + r() * 0.15); count.boulders++; }
+    }
+    for (let n = 4 + Math.floor(r() * 7); n > 0 && count.stones < SCREE.stones; n--) {
+      const size = 0.12 + r() ** 2.2 * 0.5, q = spot(-0.6 + r() * 1.2 + size * 2.5, (r() + r() - 1) * 3.5);
+      if (PLANET.height(q) > SEA - 0.5 && free(q, size)) { add(q, size, 0.08); count.stones++; }
+    }
+  }
+  coverFaces(planted, out, free, add, feet);
+  return out;
+}
+
+/*
+ * The faces themselves: half-buried boulders all over, thickest (with stones between) in rocky
+ * stretches; and big shrubs along the foot, where soil and water gather, with only a few on the face. (Shrubs are scree too, for the start and the garden.)
+ */
+const FACE = { steep: 0.58, samples: 75000, boulders: 5000, stones: 19000, shrubsUp: 0.03 };
+function coverFaces(planted, out, free, add, feet) {
+  const r = rng(7373);
+  const faces = [];
+  for (let i = 0; i < FACE.samples; i++) {
+    const d = randomUnit(r);
+    if (PLANET.height(d) > SEA + 0.9 && slopeAt(PLANET, d) > FACE.steep) faces.push(d);
+  }
+  const near = (d, dist) => {
+    const [t1, t2] = tangents(d), a = r() * Math.PI * 2, m = (Math.sqrt(r()) * dist) / PLANET.radius;
+    return d.clone().addScaledVector(t1, Math.cos(a) * m).addScaledVector(t2, Math.sin(a) * m).normalize();
+  };
+  const rocky = (d) => 0.5 + 0.28 * Math.sin(d.x * 41 + 2.1 * Math.sin(d.y * 29)) + 0.28 * Math.sin(d.z * 37 + 1.7 * Math.sin(d.x * 33) + 4) + (r() - 0.5) * 0.25;
+  let boulders = 0, stones = 0;
+  for (const d of faces) {
+    const thick = rocky(d) > 0.45;
+    for (let n = r() < (thick ? 0.25 : 0.1) ? 2 : 1; n > 0 && boulders < FACE.boulders; n--) {
+      if (r() > (thick ? 0.85 : 0.68)) continue;
+      const size = 0.65 + r() ** 1.8 * 1.9, q = n > 1 ? near(d, 2.2) : d.clone();
+      if (PLANET.height(q) > SEA + 0.2 && free(q, size)) { add(q, size, 0.2 + r() * 0.15); boulders++; }
+    }
+    for (let n = thick ? 3 + Math.floor(r() * 7) : 1 + Math.floor(r() * 3); n > 0 && stones < FACE.stones; n--) {
+      const size = 0.12 + r() ** 2.4 * 0.5, q = near(d, 1.6);
+      if (PLANET.height(q) > SEA + 0.2 && free(q, size)) { add(q, size, 0.12); stones++; }
+    }
+  }
+  // Shrubs: each keeps its own room from big rocks, trunks and the other shrubs.
+  const CELL = 0.04, grid = new Map();
+  const cell = (d, i = 0, j = 0, k = 0) => (Math.floor(d.x / CELL) + i + 50) * 10000 + (Math.floor(d.y / CELL) + j + 50) * 100 + Math.floor(d.z / CELL) + k + 50;
+  const put = (t) => {
+    const k = cell(t.dir);
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push({ dir: t.dir, room: ROCKS.has(t.species) ? t.scale.x * 0.45 : /ush|twig/.test(t.species) ? t.scale.x * 0.7 : 0.6 });
+  };
+  for (const t of planted) if (t.body === PLANET) put(t);
+  for (const t of out) if (t.scale.x > 1) put(t); // (shrubs grow in among the stones, and up against the boulders)
+  const roomy = (d, size) => {
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) {
+      for (const t of grid.get(cell(d, i, j, k)) ?? []) if (t.dir.distanceTo(d) * PLANET.radius < t.room + size * 0.5) return false;
+    }
+    return true;
+  };
+  const shrub = (d, size) => {
+    if (PLANET.height(d) < SEA + 0.5 || !roomy(d, size) || !free(d, 0.3)) return;
+    const it = makeItem((r(), 'cliffBush'), PLANET, d.clone(), r, size); // (r(): the same random numbers as before, so nothing moves)
+    it.scree = true;
+    it.sink += 0.22 * size; // (rooted on a slope: no gap under its lower side)
+    out.push(it);
+    put(it);
+  };
+  for (const { p, away, side } of feet) {
+    if (r() < 0.6) continue; // (in clumps, with the boulders showing between)
+    const up = PLANET.height(p) < SEA + 0.6 ? 2.8 : 1.4; // (a face that runs into the water: just above the waterline)
+    for (let n = 0; n < 4; n++) {
+      const d = p.clone().addScaledVector(away, (r() * 3.2 - up) / PLANET.radius).addScaledVector(side, ((r() - 0.5) * 7) / PLANET.radius).normalize();
+      shrub(d, 1.3 + r() ** 1.5 * 1.1);
+    }
+  }
+  for (const d of faces) if (r() < FACE.shrubsUp) shrub(d, 0.8 + r() * 0.6);
+}
+FLORA.push(...generateScree(FLORA));
+// Rocks on the faces are darker, like the damp earth round them; down at the foot they pale again.
+for (const t of FLORA) {
+  if (t.body === PLANET && ROCKS.has(t.species)) t.tint *= (t.scree ? 0.62 : 1) * (1 - 0.5 * THREE.MathUtils.smoothstep(slopeAt(PLANET, t.dir), 0.4, 0.7));
+}
 export { forestNoise, slopeAt };
 
 /** Things you bump into: tree trunks and sizeable rocks. */

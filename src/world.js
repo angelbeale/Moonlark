@@ -622,7 +622,7 @@ export function startDirection(avoid = []) {
   // Stones need a wide berth for their size (they block the view and the first steps); bushes a
   // few metres; trees room in proportion to their height. Only things near the search area count.
   const near = avoid
-    .filter((t) => t.body === PLANET && t.dir.angleTo(MOON_DIR) < 1.25)
+    .filter((t) => t.body === PLANET && !t.scree && t.dir.angleTo(MOON_DIR) < 1.25) // (the loose rocks keep clear of it instead: flora.js)
     .map((t) => ({ dir: t.dir, need: /oulder|hard|ock/.test(t.species) ? 2 + 4 * t.scale.x : /ush|twig/.test(t.species) ? 2.5 : 1.5 + (t.height || 0) * 0.5 }));
   let best = null;
   let bestRoom = -Infinity;

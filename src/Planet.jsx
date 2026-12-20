@@ -86,14 +86,45 @@ function planetColor(out, h, slope, d) {
 const MOON_MATERIAL = makeTerrainMaterial({ fog: false });
 
 /** Terrain material: vertex colours broken up with layered noise (patchy grass, grainy rock). */
-function makeTerrainMaterial(extra = {}) {
+/**
+ * Bare earth where the planet's ground is too steep for the fuzz (GroundFuzz.jsx fades out at the same
+ * steepness): clay and soil in uneven layers, streaked down the face where water has run.
+ */
+const glslColor = (hex) => { const c = new THREE.Color(hex); return `vec3( ${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)} )`; };
+const EARTH_GLSL = `
+      {
+        vec3 eUp = normalize( vTerrainPos );
+        float eC = clamp( dot( normalize( vTerrainNormal ), eUp ), 0.05, 1.0 );
+        float run = sqrt( 1.0 - eC * eC ) / eC; // rise over run
+        if ( run > 0.35 ) {
+          float eH = length( vTerrainPos ) - ${PLANET.radius.toFixed(1)};
+          float rough = fine; // (a ragged edge, not a contour line; the ground's own noise, used again: cheap)
+          float bare = smoothstep( 0.5, 0.64, run + ( rough - 0.47 ) * 0.5 ) * smoothstep( ${(SEA + 0.1).toFixed(2)}, ${(SEA + 0.9).toFixed(2)}, eH + rough - 0.5 );
+          if ( bare > 0.0 ) {
+            float at = eH + 3.4 * ( broad - 0.47 ) + 0.9 * ( fine - 0.47 ); // the layers, tilted and buckled a little
+            float layer = tLine( at * 2.1 ), thin = tLine( at * 7.3 + 40.0 );
+            float seen = smoothstep( 0.35, 0.6, broad ); // where the layers show; elsewhere soil has slumped over them
+            layer = mix( rough, layer, 0.45 + 0.5 * seen );
+            vec3 earth = mix( ${glslColor('#3b322a')}, ${glslColor('#5f5244')}, smoothstep( 0.25, 0.7, layer ) );
+            earth = mix( earth, ${glslColor('#7d7262')}, smoothstep( 0.66, 0.88, thin ) * 0.45 * seen ); // thin pale seams
+            float gully = tNoise( eUp * ${(PLANET.radius * 3.4).toFixed(1)} + eH * 0.15 );
+            earth *= 0.66 + 0.62 * smoothstep( 0.2, 0.8, gully );
+            earth *= 0.86 + 0.28 * grain; // grit
+            diffuseColor.rgb = mix( diffuseColor.rgb, earth, bare );
+          }
+        }
+      }`;
+
+function makeTerrainMaterial(extra = {}, earth = false) {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, ...extra });
+  mat.customProgramCacheKey = () => (earth ? 'terrain-earth' : 'terrain');
   mat.onBeforeCompile = (shader) => {
-    shader.vertexShader = 'varying vec3 vTerrainPos;\n' + shader.vertexShader.replace(
+    shader.vertexShader = 'varying vec3 vTerrainPos;\nvarying vec3 vTerrainNormal;\n' + shader.vertexShader.replace(
       '#include <begin_vertex>',
-      '#include <begin_vertex>\n  vTerrainPos = position;',
+      '#include <begin_vertex>\n  vTerrainPos = position;\n  vTerrainNormal = normal;',
     );
     shader.fragmentShader = /* glsl */ `varying vec3 vTerrainPos;
+varying vec3 vTerrainNormal;
 float tHash( vec3 p ) { return fract( sin( dot( p, vec3( 127.1, 311.7, 74.7 ) ) ) * 43758.5453 ); }
 float tNoise( vec3 p ) {
   vec3 i = floor( p ), f = fract( p );
@@ -101,6 +132,7 @@ float tNoise( vec3 p ) {
   return mix( mix( mix( tHash( i ), tHash( i + vec3( 1, 0, 0 ) ), f.x ), mix( tHash( i + vec3( 0, 1, 0 ) ), tHash( i + vec3( 1, 1, 0 ) ), f.x ), f.y ),
               mix( mix( tHash( i + vec3( 0, 0, 1 ) ), tHash( i + vec3( 1, 0, 1 ) ), f.x ), mix( tHash( i + vec3( 0, 1, 1 ) ), tHash( i + vec3( 1, 1, 1 ) ), f.x ), f.y ), f.z );
 }
+float tLine( float x ) { float i = floor( x ), f = x - i; f = f * f * ( 3.0 - 2.0 * f ); return mix( tHash( vec3( i, 3.7, 9.1 ) ), tHash( vec3( i + 1.0, 3.7, 9.1 ) ), f ); } // noise along a line
 float tFbm( vec3 p ) { return 0.5 * tNoise( p ) + 0.25 * tNoise( p * 2.03 ) + 0.125 * tNoise( p * 4.07 ) + 0.0625 * tNoise( p * 8.13 ); }
 ` + shader.fragmentShader.replace(
       '#include <color_fragment>',
@@ -111,12 +143,13 @@ float tFbm( vec3 p ) { return 0.5 * tNoise( p ) + 0.25 * tNoise( p * 2.03 ) + 0.
         float grain = tNoise( vTerrainPos * 9.0 );
         diffuseColor.rgb *= 0.72 + 0.42 * broad + 0.18 * ( fine - 0.5 ) + 0.08 * ( grain - 0.5 );
         diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 1.06, 1.0, 0.88 ), smoothstep( 0.55, 0.8, broad ) ); // sun-bleached patches
+        ${earth ? EARTH_GLSL : ''}
       }`,
     );
   };
   return mat;
 }
-const TERRAIN_MATERIAL = makeTerrainMaterial();
+const TERRAIN_MATERIAL = makeTerrainMaterial({}, true);
 
 /** Smooth-shaded terrain for a body: a displaced, vertex-coloured icosphere. */
 /** The planet's terrain geometry, for craters to dent. */
@@ -187,10 +220,20 @@ uniform sampler2D uDeepen; // the giant's pond, deepened (world.js): by latitude
 ${WAKE_GLSL}
 ${CROC_WAKE_GLSL}
 ` + shader.fragmentShader.replace('#include <lights_pars_begin>', `#include <lights_pars_begin>
+// The ripples: three sizes of smooth noise, drawn out into crests lying across the wind, and running
+// with it: round the planet about the same axis as the clouds (PuffClouds.jsx WIND_AXIS). Each size
+// lies a little askew of the others and runs at its own pace, so no pattern repeats or lines up.
+const mat3 W_TURN = mat3( 0.0, 0.8, 0.6, -0.8, 0.36, -0.48, -0.6, -0.48, 0.64 );
+vec3 wCrest( vec3 p, vec3 axis, float metres ) {
+  float a = metres / ${PLANET.radius.toFixed(1)}, c = cos( a ), s = sin( a );
+  float along = dot( axis, p );
+  p = p * c - cross( axis, p ) * s + axis * along * ( 1.0 - c );
+  return W_TURN * ( p - axis * along * 0.62 );
+}
 float wRipple( vec3 p ) {
-  return cnpNoise( p * 0.55 + vec3( uTime * 0.25, 0.0, uTime * 0.18 ) ) * 0.6
-       + cnpNoise( p * 1.7 - vec3( uTime * 0.3, uTime * 0.21, 0.0 ) ) * 0.3
-       + cnpNoise( p * 4.3 + vec3( 0.0, uTime * 0.5, uTime * 0.4 ) ) * 0.1;
+  return cnpNoise( wCrest( p, vec3( 0.2822, 0.9407, 0.1881 ), uTime * 0.55 ) * 0.95 + uTime * 0.05 ) * 0.5
+       + cnpNoise( wCrest( p, vec3( 0.5147, 0.8578, 0.0 ), uTime * 0.4 ) * 2.3 - uTime * 0.12 ) * 0.34
+       + cnpNoise( wCrest( p, vec3( 0.0, 0.9285, 0.3714 ), uTime * 0.3 ) * 4.9 + uTime * 0.3 ) * 0.16;
 }
 `)
       .replace(
@@ -233,14 +276,19 @@ float wRipple( vec3 p ) {
           // Ripples: tilt the surface normal by the slope of the ripple field.
           vec3 t1 = normalize( cross( wUp, abs( wUp.y ) < 0.9 ? vec3( 0, 1, 0 ) : vec3( 1, 0, 0 ) ) );
           vec3 t2 = cross( wUp, t1 );
-          float e = 0.12;
-          float h0 = wRipple( vPlanetWorld );
-          float gx = ( wRipple( vPlanetWorld + t1 * e ) - h0 ) / e;
-          float gy = ( wRipple( vPlanetWorld + t2 * e ) - h0 ) / e;
+          float e = 0.08;
+          // (Nudged a little by broad, slow lumps, so the crests aren't ruler straight; and by the same
+          // lumps rougher here and calmer there, like gusts on the water.)
+          float w1 = cnpNoise( vPlanetWorld * 0.13 + 7.0 + uTime * 0.02 ), w2 = cnpNoise( vPlanetWorld.zxy * 0.19 + 31.0 - uTime * 0.015 );
+          vec3 wp = vPlanetWorld + vec3( w1 - 0.5, w2 - 0.5, w1 - w2 ) * 1.2;
+          float h0 = wRipple( wp );
+          float gx = ( wRipple( wp + t1 * e ) - h0 ) / e;
+          float gy = ( wRipple( wp + t2 * e ) - h0 ) / e;
+          gx *= 0.5 + w1; gy *= 0.5 + w1;
           // Calmer with distance: far off, the ripples are smaller than a pixel and their pattern
           // would show as a regular weave.
           float wFar = 1.0 - 0.85 * smoothstep( 30.0, 140.0, length( vViewPosition ) );
-          vec3 nW = normalize( wUp - ( t1 * gx + t2 * gy ) * 0.22 * wFar );
+          vec3 nW = normalize( wUp - ( t1 * gx + t2 * gy ) * 0.17 * wFar );
           normal = normalize( ( viewMatrix * vec4( nW, 0.0 ) ).xyz ) * faceDirection;
         }`,
       )
@@ -253,7 +301,13 @@ float wRipple( vec3 p ) {
           // Also from the surface's own slope (not just the ripples), so grazing views always mirror.
           float graze = pow( 1.0 - clamp( wCosV, 0.0, 1.0 ), 5.0 );
           fres = max( fres, graze );
-          outgoingLight = mix( outgoingLight, uSky, clamp( 0.04 + 0.96 * fres, 0.0, 1.0 ) * 0.75 * above );
+          // The horizon: waves seen edge on mirror the darker sky higher up, so the sea darkens toward its
+          // edge and stands out against the sky, and it ends in a thin line (wEdge: pixels from the edge).
+          float wRim = wCosV * wCosV, wEdge = wRim / max( fwidth( wRim ), 1e-6 );
+          float rim = 1.0 - smoothstep( 0.0, 0.07, wRim );
+          vec3 mirrored = uSky * mix( vec3( 1.0 ), vec3( 0.34, 0.5, 0.66 ), rim );
+          mirrored *= mix( 0.45, 1.0, smoothstep( 1.0, 3.0, wEdge ) );
+          outgoingLight = mix( outgoingLight, mirrored, clamp( 0.04 + 0.96 * fres, 0.0, 1.0 ) * 0.75 * above );
           diffuseColor.a = mix( diffuseColor.a, 1.0, fres * above );
         }
         #include <opaque_fragment>`,
