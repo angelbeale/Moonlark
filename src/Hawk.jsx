@@ -181,6 +181,7 @@ const MOCK_OVER = 1.8;
 const MOCK_TURNS = [3, 4];
 const MOCK_FIRST = 1.5; // s in the water before the first
 const LAND_SEEN = 100; // m: a bird on the ground catches its eye nearer than this
+const CHASE_SEEN = 80; // m: behind the bird and on the screen, nearer than this: a chase the player can see
 const LAND_BORED = 40; // s of circling with no clear way in before it gives up
 // A bird in the water it circles over, high up, waiting (user: it no longer lands on the shore to wait;
 // true brings that back: see 'shore' and 'perch').
@@ -250,7 +251,7 @@ export const HAWK = {
   soar: 'rise', soarT: 0, beating: false, beatT: 0,
   misses: 0, dodge: 0, pressure: 0, tired: 0, line0: V(),
   mock: { wetT: 0, dryT: 9, turns: 0, next: 0, planT: 0 }, // (the bluffs: how long the bird has been in the water, or out; times round since the last)
-  run: { mock: false, goal: V(), F: V(), aim: V(), off: V(), offV: V(), from: 60, out: 0.3, m: 0, lined: false, planT: 0 }, skim: 0, lift: 0, // (the swoop at a bird on the ground; just over the ground, pulling up: 1 … 0)
+  run: { mock: false, goal: V(), F: V(), aim: V(), off: V(), offV: V(), from: 60, out: 0.3, m: 0, lined: false, planT: 0 }, skim: 0, lift: 0, chaseT: 0, // (the swoop at a bird on the ground; just over the ground, pulling up: 1 … 0)
   hoverFor: 0, coverT: 0, coverLimit: 30, openT: 9, inT: 0, treeAge: 1, blocked: false, crownAhead: false, way2: V(),
   reel: { power: 0, side: 0, tip: 0, tipV: 0, nose: 0, right: -1 }, crumple: [0, 0], hitCool: 0, blows: 0, blowT: 0, // (see DIVEBOMB)
   covered: false, coverAge: 1, // the bird is under tree cover (checked every COVER_LOOK)
@@ -758,10 +759,8 @@ function divebombed(g, inst, dt) {
 }
 
 function setMode(m, cool) {
-  // A hunt begins, however it came to (the guide shows how to dive, the first time).
   if (m === 'stalk') {
     const first = !HUNTING.has(H.mode) && H.mode !== 'leave';
-    if (first && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('hawk-chase'));
     H.stalkFor = THREE.MathUtils.lerp(STALK_MIN, STALK_MAX, H.pressure) + H.r() * 4;
     if (first && !H.misses) H.stalkFor = Math.max(H.stalkFor, STALK_FIRST + H.r() * 3);
     H.ring = STALK_R[0] + H.r() * (STALK_R[1] - STALK_R[0]);
@@ -1715,6 +1714,8 @@ function HawkModel() {
       const eye = /Eye/.test(o.material.name);
       if (/Feathers/.test(o.material.name)) o.geometry = numberFeathers(o.geometry);
       o.material = eagleMaterial(o.material, /Feathers/.test(o.material.name), eye);
+      // (The file leaves this out, which means solid metal: with nothing to reflect, it went black at night.)
+      if (!eye) o.material.metalness = 0;
       if (eye) {
         // Which of its vertices are eyes: those carried by the head (the rest are talons).
         const si = o.geometry.attributes.skinIndex, sw = o.geometry.attributes.skinWeight;
@@ -1853,6 +1854,15 @@ function HawkModel() {
     const view = t.c.copy(H.pos).applyMatrix4(camera.matrixWorldInverse);
     const tanV = Math.tan((camera.fov * Math.PI) / 360);
     const off = view.z > 0 || Math.abs(view.x) > -view.z * tanV * camera.aspect || Math.abs(view.y) > -view.z * tanV;
+    // In the picture, behind the bird in flight and after it: now the guide may say to dive (App.jsx, the
+    // first time; user: not before).
+    const B = THREAT.player;
+    const chasing = !!B && !B.ground && !B.under && !B.caught && !B.broken && (H.mode === 'position' || H.mode === 'stoop' || (H.mode === 'strike' && !H.hit))
+      && view.z < 0 && Math.abs(view.x) < -view.z * tanV * camera.aspect * 0.9 && Math.abs(view.y) < -view.z * tanV * 0.9
+      && B.vel.length() > 4 && H.pos.distanceTo(B.pos) < CHASE_SEEN
+      && t.a.copy(H.pos).sub(B.pos).normalize().dot(B.vel) < -0.5 * B.vel.length() && H.vel.dot(B.vel) > 0;
+    H.chaseT = chasing ? H.chaseT + dt : 0;
+    if (H.chaseT > 0.15) window.dispatchEvent(new CustomEvent('hawk-chase'));
     const edge = THREAT.hawkEdge;
     edge.a += ((off ? near : 0) - edge.a) * (1 - Math.exp(-2.5 * dt));
     const len = Math.hypot(view.x, view.y) || 1;

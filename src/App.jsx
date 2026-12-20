@@ -95,7 +95,8 @@ function Hints({ started }) {
 }
 
 /**
- * The keyboard's answer to the touch guide's dive arrow: the first time the eagle gives chase, the
+ * The keyboard's answer to the touch guide's dive arrow: the first time the hawk is seen coming after the
+ * bird from behind ('hawk-chase', sent by Hawk.jsx as long as it's so), the
  * starting controls' line for the dive key comes back, till it's pressed. (Not over the starting controls.)
  */
 function ChaseHint({ started }) {
@@ -105,17 +106,14 @@ function ChaseHint({ started }) {
     if (started && !since.current) since.current = performance.now();
   }, [started]);
   useEffect(() => {
-    let wait = null;
     const chased = () => {
-      const left = HINT_TIME - (performance.now() - since.current);
-      const show = () => setState((st) => (st === 'waiting' ? 'shown' : st));
-      if (left > 0) wait = setTimeout(show, left);
-      else show();
+      if (!since.current || performance.now() - since.current < HINT_TIME) return; // (the starting controls are still up)
+      setState((st) => (st === 'waiting' ? 'shown' : st));
     };
     const down = (e) => { if (isDiveKey(e.code)) setState((st) => (st === 'shown' ? 'gone' : st)); };
-    window.addEventListener('hawk-chase', chased, { once: true });
+    window.addEventListener('hawk-chase', chased);
     window.addEventListener('keydown', down);
-    return () => { clearTimeout(wait); window.removeEventListener('hawk-chase', chased); window.removeEventListener('keydown', down); };
+    return () => { window.removeEventListener('hawk-chase', chased); window.removeEventListener('keydown', down); };
   }, []);
   if (!started || state === 'waiting') return null;
   return (
@@ -130,7 +128,7 @@ function ChaseHint({ started }) {
 /**
  * Touch screens get a first-flight guide instead of written instructions: a blinking arrow to
  * swipe up, then (once the bird is 15 m up) a blinking line to hold a finger down and glide. The first
- * time the eagle gives chase, the same arrow pointing down, to dive (until a swipe down, or DIVE_GUIDE_TIME).
+ * time the hawk is seen coming after the bird from behind, the same arrow pointing down, to dive (until a swipe down, or DIVE_GUIDE_TIME).
  */
 const DIVE_GUIDE_TIME = 8; // s
 function FlightGuide({ started, paused }) {

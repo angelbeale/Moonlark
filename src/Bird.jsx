@@ -232,6 +232,8 @@ function Model({ refs }) {
     scene.traverse((o) => {
       if (!o.isMesh) return;
       o.frustumCulled = false; // the skinned pose reaches well outside the rest pose's bounds
+      // The file leaves this out, which means solid metal: with nothing to reflect, its feathers went black.
+      for (const m of [].concat(o.material)) m.metalness = 0;
       if (/Wings/.test(o.material.name)) {
         o.material.alphaTest = 0.5; // feather tips are cut out of the texture
         o.material.side = THREE.DoubleSide;
