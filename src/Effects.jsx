@@ -5,6 +5,7 @@ import { EffectComposer, Bloom, ToneMapping, HueSaturation, BrightnessContrast, 
 import { BlendFunction, ToneMappingMode } from 'postprocessing';
 import { useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
+import { CleanFrame } from './CleanFrame.jsx';
 import { Shimmer } from './Shimmer.jsx';
 import { THREAT } from './threats.js';
 
@@ -21,6 +22,7 @@ export default function Effects() {
   });
   return (
     <EffectComposer multisampling={2} ref={composer}>
+      <CleanFrame />
       <Shimmer />
       <Bloom mipmapBlur luminanceThreshold={1.05} luminanceSmoothing={0.3} intensity={0.9} radius={0.8} />
       <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />

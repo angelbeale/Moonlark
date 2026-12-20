@@ -1376,6 +1376,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     s.cameraPlaced = true;
     if (!held) {
       camera.up.copy(up);
+      // The hawk's catch: the camera turns to watch it carry the bird off.
+      if (s.ghost && THREAT.mouth.active) target.lerp(THREAT.mouth.pos, THREE.MathUtils.smoothstep(s.broken, 0.1, 1.6));
       camera.lookAt(target);
     }
     leafFocus.value.copy(s.pos).addScaledVector(up, 0.5); // (the bird's body: leaves between it and the camera clear away, leafSway.js)

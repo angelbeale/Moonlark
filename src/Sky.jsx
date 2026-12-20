@@ -206,6 +206,7 @@ function makeGalaxyMaterial(opacity) {
       uniform float uOpacity;
       uniform vec3 uPole, uCore;
       varying vec3 vDir;
+      float sq(float x) { return x * x; } // (pow of a negative isn't defined)
       float hash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
       float noise(vec3 p) {
         vec3 i = floor(p), f = fract(p);
@@ -221,17 +222,19 @@ function makeGalaxyMaterial(opacity) {
       void main() {
         vec3 d = normalize(vDir);
         float lat = dot(d, uPole);
-        float toCore = dot(d, uCore) * 0.5 + 0.5;          // 1 toward the core, 0 opposite
+        // 1 toward the core, 0 opposite. (Held to 0…1: right opposite, rounding took it a hair below 0, and pow
+        // of a negative is not a number: one such pixel, spread by the bloom, blacked out the screen.)
+        float toCore = clamp(dot(d, uCore) * 0.5 + 0.5, 0.0, 1.0);
         float coreGlow = pow(toCore, 6.0);
         // Wavy band edges, wider around the core.
         float wobble = (fbm(d * 3.0) - 0.5) * 0.12;
         float width = 0.09 + 0.12 * coreGlow;
-        float band = exp(-pow((lat + wobble) / width, 2.0));
+        float band = exp(-sq((lat + wobble) / width));
         float clouds = fbm(d * 7.0 + 3.1) * 0.72 + fbm(d * 19.0 - 2.3) * 0.38; // big star clouds, fine wisps
         float glow = band * (0.2 + 1.1 * clouds * clouds) * (1.0 + 1.6 * coreGlow);
-        glow += exp(-pow(lat / 0.07, 2.0)) * pow(toCore, 30.0) * 1.2; // the bright bulge
+        glow += exp(-sq(lat / 0.07)) * pow(toCore, 30.0) * 1.2; // the bright bulge
         // Dark dust lanes along the middle of the band.
-        float dust = smoothstep(0.42, 0.62, fbm(d * 11.0 + 7.7) + 0.25 * (fbm(d * 27.0 + 1.3) - 0.5)) * exp(-pow((lat - 0.015 + wobble * 0.5) / (width * 0.5), 2.0));
+        float dust = smoothstep(0.42, 0.62, fbm(d * 11.0 + 7.7) + 0.25 * (fbm(d * 27.0 + 1.3) - 0.5)) * exp(-sq((lat - 0.015 + wobble * 0.5) / (width * 0.5)));
         glow *= 1.0 - 0.94 * dust;
         vec3 col = mix(vec3(0.72, 0.8, 1.0), vec3(1.0, 0.78, 0.55), coreGlow) * glow;
         // Glowing gas: rosy knots and faint blue star clouds strung along the band.
@@ -239,7 +242,7 @@ function makeGalaxyMaterial(opacity) {
         float blue = smoothstep(0.55, 0.75, fbm(d * 5.0 - 9.1)) * band * (1.0 - coreGlow);
         col += vec3(1.0, 0.32, 0.42) * rose * 0.55 + vec3(0.35, 0.55, 1.0) * blue * 0.35;
         col *= 0.34 * uOpacity;
-        gl_FragColor = vec4(pow(col, vec3(2.2)) * 3.0, 1.0);
+        gl_FragColor = vec4(pow(max(col, 0.0), vec3(2.2)) * 3.0, 1.0);
       }`,
   });
 }

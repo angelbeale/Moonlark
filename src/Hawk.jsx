@@ -20,10 +20,9 @@
 //   (the landing's flare, timed by the closing distance), talons reaching for the bird;
 // - the talons have to really meet the bird (and even then one strike in five misses); a late
 //   swerve can dodge it, since it can only turn so fast;
-// - tumble: caught, the two fall together, spiralling and tumbling: they keep the hawk's speed
-//   at the catch and fall under gravity toward the planet (the camera, though, carries on along the bird's own
-//   path, as if it had let go of the controls: Player.jsx). Just short of the ground the hawk rights itself and flies off with the bird in
-//   its talons. (The bird respawns as after a crash.)
+// - carry: caught, the sudden weight drags it down and slows it; then it labours up and away on heavy
+//   wingbeats, each one lifting it a little, the bird hanging from its talons. (The camera carries on
+//   along the bird's own path and turns to watch: Player.jsx. The bird respawns as after a crash.)
 // Missed, it flaps away and climbs back up to prowl again a little later.
 import { Suspense, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
@@ -161,14 +160,14 @@ const BODY_MIN = 2.7; // m: its origin never lower than this over the ground, ev
 const COOL_MISS = 9; // s after a miss before it hunts again
 const COOL_CATCH = 30; // s after a catch
 
-// Caught: the tumble, then away with the catch.
-const FALL_G = 9.8; // m/s²: the fall is a plain fall (with a little drag)
-const FALL_DRAG = 0.12; // /s
-const SPIRAL_R = 3; // m: the spiral round the line of the fall
-const SPIRAL_RATE = 0.25; // turns a second (the bodies roll round with it)
-const TUMBLE_RATE = 0.12; // turns a second, head over heels
-const PULL_OUT = 9; // m over the ground: it rights itself and flies off
-const CARRY_SPEED = 14.4;
+// Caught: away with the catch, labouring (user: no tumbling together, it didn't look real).
+const CARRY_SAG = 0.7; // s: the weight comes on, and it sinks…
+const CARRY_SINK = -3.5; // …m/s…
+const CARRY_CLIMB = 5; // m/s: …then climbs, on average (it gains on each downstroke, and loses some between)
+const CARRY_HEAVE = 3; // m/s: ± with each wingbeat
+const CARRY_SPEED = 10; // m/s along: slow, so heavily laden
+const CARRY_TOP = 95; // m above the planet's radius: it climbs no higher
+const CARRY_REAR = 0.35; // how far its body rears up, hauling
 const LEAVE_TIME = 6; // s flying on and round after a miss
 
 const ATTACK_REACH = 0.55; // s into the attack clip: wings swept back, legs thrown forward, talons open
@@ -179,7 +178,7 @@ const t = { c2: V(), c3: V(), c4: V(), bu: V(), setup: V(), ax: V(), pm2: V(), g
 
 /** Everything about the hawk (exposed as window.hawk with ?debug). */
 export const HAWK = {
-  mode: 'prowl', // prowl | stalk | position | stoop | strike | tumble | carry | leave | wait (high over a bird on land) | shore (coming down by a bird in the water) | perch (on the shore) | takeoff
+  mode: 'prowl', // prowl | stalk | position | stoop | strike | carry | leave | wait (high over a bird on land) | shore (coming down by a bird in the water) | perch (on the shore) | takeoff
   cam: V(), camRight: new THREE.Vector3(1, 0, 0), // the camera, and its right (which ear hears the call)
   shore: null, // the spots on the shore it can stand on ({ dir, k }), the one it is going to or on (spot), the next walk (walkTo), how long it has been there (perchT), the idle left (idleT)
   after: 'prowl', // where it goes once the takeoff is done
@@ -198,7 +197,7 @@ export const HAWK = {
   seen: V(), seenVel: V(), seenAxis: new THREE.Vector3(0, 0, 1), unseen: 0, // where it last saw the bird (its middle), how it was moving, how long ago
   strikeP: 0, // how far into the flare (0…1)
   hit: null, // { dist, missed } once the talons reach the bird (for tests)
-  prey: null, spin: 0, roll: 0, turn: 0, flapping: false,
+  prey: null, rise: 0, along: 0, heave: 0, wingH: null, roll: 0, turn: 0, flapping: false,
   talonOff: new THREE.Vector3(0, -FEET, 0), // from its origin to its talons (from the bones, every frame)
   lastX: new THREE.Vector3(1, 0, 0), prevF: V(), hasPrev: false,
   r: rng(77),
@@ -693,50 +692,30 @@ function step(dt) {
         H.aware = false;
         H.misses = 0;
         H.pressure = 1;
-        setMode('tumble');
-        // They carry on as the hawk was going; a bird taken off the ground is snatched up first.
-        H.vel.copy(H.dir).multiplyScalar(H.speed);
-        if (H.prey.ground) H.vel.copy(flatten(H.vel, up)).addScaledVector(up, 8);
-        H.fallC = (H.fallC ?? V()).copy(H.pos);
-        H.phase = 0;
-        H.spin = 0;
+        // It carries on as it was going; a bird taken off the ground is snatched up.
+        H.rise = H.prey.ground ? 6 : THREE.MathUtils.clamp(H.dir.dot(up) * H.speed, -12, 6);
+        H.along = Math.max(8, flatten(t.c.copy(H.dir), up).length() * H.speed);
+        setMode('carry');
         return;
       }
     }
     const passed = gap.dot(H.dir) < 0 && (dist < 6 || H.timer > 0.4);
     if (H.timer > STRIKE_TIME || passed || (H.hit && H.timer > 0.3)) missed();
-  } else if (H.mode === 'tumble') {
-    // Falling together: the line of the fall is a plain fall from the catch (its speed kept, gravity
-    // pulling it down); round it they spiral, rolling with the spiral and tumbling head over heels.
-    H.vel.multiplyScalar(Math.exp(-FALL_DRAG * dt)).addScaledVector(up, -FALL_G * dt);
-    H.fallC.addScaledVector(H.vel, dt);
-    H.phase += SPIRAL_RATE * Math.PI * 2 * dt;
-    H.spin += TUMBLE_RATE * Math.PI * 2 * dt;
-    const rad = SPIRAL_R * Math.min(1, H.timer / 0.6); // (the spiral opens out from the catch)
-    const ax = t.f.copy(H.vel).normalize();
-    t.x.crossVectors(ax, up);
-    if (t.x.lengthSq() < 1e-6) t.x.copy(H.lastX);
-    t.x.normalize();
-    t.y.crossVectors(ax, t.x);
-    H.pos.copy(H.fallC).addScaledVector(t.x, Math.cos(H.phase) * rad).addScaledVector(t.y, Math.sin(H.phase) * rad);
-    H.flapping = true;
-    const low = radius(H.fallC) - groundR(upAt(H.fallC, t.c));
-    if ((H.timer > 0.4 && H.vel.dot(up) < 0 && low < PULL_OUT) || H.timer > 20) {
-      H.spin = 0;
-      H.phase = 0;
-      H.dir.copy(flatten(t.c.copy(H.vel), up)).normalize();
-      if (!(H.dir.lengthSq() > 0.5)) H.dir.crossVectors(up, H.lastX).normalize();
-      H.speed = Math.max(6, H.vel.length());
-      setMode('carry');
-    }
-    keepAbove(up);
-    return;
   } else if (H.mode === 'carry') {
-    // Off with the catch, climbing, until the bird respawns.
-    want.copy(flatten(t.c.copy(H.dir), up)).normalize().addScaledVector(up, r < PLANET.radius + PROWL_ALT ? 0.4 : 0).normalize();
-    turnRate = 0.4;
+    // Off with the catch, until the bird respawns: sagging under the weight, then up, beat by beat.
+    const low = r - groundR(up);
+    const goal = H.timer < CARRY_SAG && low > 8 ? CARRY_SINK : r > PLANET.radius + CARRY_TOP ? 0 : CARRY_CLIMB + (low < 10 ? 3 : 0);
+    H.rise += (goal - H.rise) * (1 - Math.exp(-2.2 * dt));
+    H.along += (CARRY_SPEED - H.along) * (1 - Math.exp(-1.1 * dt));
+    const rise = H.rise + (H.timer > CARRY_SAG ? CARRY_HEAVE * H.heave : 0);
+    const ahead = flatten(t.c.copy(H.dir), up);
+    if (ahead.lengthSq() < 1e-4) ahead.crossVectors(up, H.lastX);
+    ahead.normalize().applyAxisAngle(up, 0.12 * H.way * dt); // (a slow curve away)
+    want.copy(ahead).multiplyScalar(H.along).addScaledVector(up, rise);
+    H.speed = want.length();
+    want.normalize();
+    turnRate = 4;
     H.flapping = true;
-    H.speed += (CARRY_SPEED - H.speed) * (1 - Math.exp(-1.5 * dt));
     if (THREAT.player !== H.prey) {
       H.prey = null;
       setMode('prowl', COOL_CATCH);
@@ -1151,7 +1130,7 @@ function HawkModel() {
     actions.stoop = mixer.clipAction(makeStoop(animations));
     actions.glide.play();
     const bone = (n) => model.getObjectByName(n);
-    return { model, mixer, actions, current: 'glide', toes: [bone('eagle_l_Toe_bone'), bone('eagle_r_Toe_bone')] };
+    return { model, mixer, actions, current: 'glide', wing: bone('eagle_l_Aula_bone'), toes: [bone('eagle_l_Toe_bone'), bone('eagle_r_Toe_bone')] };
   }, [scene, animations]);
 
   useEffect(() => {
@@ -1178,7 +1157,11 @@ function HawkModel() {
 
     // Facing: along its flight (levelled out in the flare), banked into its turns.
     const up = upAt(H.pos, t.up);
-    const f = t.f.copy(H.mode === 'tumble' ? H.vel : H.dir).normalize();
+    const f = t.f.copy(H.dir).normalize();
+    if (H.mode === 'carry') {
+      // Rearing up to haul the weight, its body steady while its path heaves.
+      flatten(f, up).normalize().addScaledVector(up, CARRY_REAR * THREE.MathUtils.smoothstep(H.timer, 0.2, 1.4)).normalize();
+    }
     const grounded = H.mode === 'perch' || (H.mode === 'takeoff' && H.timer < TAKEOFF_LIFT);
     if (H.mode === 'strike' || (H.mode === 'shore' && H.strikeP > 0)) {
       const v = f.dot(up);
@@ -1197,13 +1180,9 @@ function HawkModel() {
     H.prevF.copy(f);
     H.hasPrev = true;
     H.turn += (THREE.MathUtils.clamp(turn, -4, 4) - H.turn) * (1 - Math.exp(-6 * dt));
-    const rollGoal = H.mode === 'stoop' || H.mode === 'tumble' || grounded ? 0 : THREE.MathUtils.clamp(-Math.atan((H.speed * H.turn) / 9.8), -0.9, 0.9);
+    const rollGoal = H.mode === 'stoop' || grounded ? 0 : THREE.MathUtils.clamp(-Math.atan((H.speed * H.turn) / 9.8), -0.9, 0.9);
     H.roll += (rollGoal - H.roll) * (1 - Math.exp(-5 * dt));
     t.q.multiply(t.q2.setFromAxisAngle(t.c.set(0, 0, 1), H.roll));
-    if (H.mode === 'tumble') {
-      t.q.multiply(t.q2.setFromAxisAngle(t.c.set(0, 0, 1), H.phase)); // rolling round with the spiral
-      t.q.multiply(t.q2.setFromAxisAngle(t.c.set(1, 0, 0), H.spin)); // and head over heels
-    }
     g.quaternion.copy(t.q);
     g.position.copy(H.pos);
     under.uDown.value.set(0, -1, 0).applyQuaternion(t.q).transformDirection(camera.matrixWorldInverse);
@@ -1250,15 +1229,15 @@ function HawkModel() {
     edge.y += (view.y / len - edge.y) * follow;
 
     // Its wings: gliding, beating, folded in the stoop, flared with the feet forward in the strike,
-    // beating wildly in the tumble.
+    // beating heavily with a catch.
     let want = 'glide', rate = 1, fade = 0.4;
     if (H.mode === 'stoop' && H.timer > TELL_TIME * 0.4) { want = 'stoop'; fade = 0.35; }
     else if (H.mode === 'strike') { want = 'strike'; rate = 0; fade = 0.15; }
-    else if (H.mode === 'tumble') { want = 'flap'; rate = 1.5; fade = 0.1; }
+    else if (H.mode === 'carry') { want = 'flap'; rate = THREE.MathUtils.lerp(1.7, 1.25, THREE.MathUtils.smoothstep(H.timer, 0.5, 3)); fade = 0.15; } // (frantic at first, then a hard steady beat)
     else if (H.mode === 'shore' && H.strikeP > 0) { want = 'landing'; rate = 0; fade = 0.3; }
     else if (H.mode === 'perch') { if (H.speed > 0.1) { want = 'walk'; rate = Math.max(H.speed / WALK_SPEED, H.shore && H.shore.stepping && !H.shore.walkTo ? 0.45 : 0); fade = 0.3; } else { want = 'idle'; fade = 0.4; } }
     else if (H.mode === 'takeoff') { want = 'takeoff'; fade = 0.2; }
-    else if (H.flapping) { want = 'flap'; rate = H.mode === 'carry' ? 1.1 : H.mode === 'shore' && H.shore?.dropping ? 1.4 : 0.9; fade = 0.3; }
+    else if (H.flapping) { want = 'flap'; rate = H.mode === 'shore' && H.shore?.dropping ? 1.4 : 0.9; fade = 0.3; }
     const a = inst.actions[want];
     a.setEffectiveTimeScale(rate);
     if (inst.current !== want) {
@@ -1272,6 +1251,12 @@ function HawkModel() {
 
     // Where its talons are now (for the strike, and to hold the catch).
     g.updateMatrixWorld(true);
+    // How hard its wings are pushing down (-1 … 1): a laden hawk rises on each downstroke.
+    if (inst.wing && dt > 1e-4) {
+      const h = inst.wing.getWorldPosition(t.a).sub(H.pos).dot(t.y);
+      if (H.wingH != null) H.heave += (THREE.MathUtils.clamp((H.wingH - h) / dt / 25, -1, 1) - H.heave) * (1 - Math.exp(-12 * dt));
+      H.wingH = h;
+    }
     const [l, r] = inst.toes;
     if (l && r) {
       l.getWorldPosition(t.a);
@@ -1283,7 +1268,7 @@ function HawkModel() {
 
     // The catch, held in its talons, hanging just below them (the player places the bird there).
     const mouth = THREAT.mouth;
-    if ((H.mode === 'tumble' || H.mode === 'carry') && H.prey && THREAT.player === H.prey) {
+    if (H.mode === 'carry' && H.prey && THREAT.player === H.prey) {
       mouth.pos ??= new THREE.Vector3();
       mouth.quat ??= new THREE.Quaternion();
       mouth.pos.copy(H.pos).add(H.talonOff).addScaledVector(t.y, -0.7);
