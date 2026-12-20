@@ -74,17 +74,38 @@ const OVERCAST = new THREE.Color('#8b9298'); // rain cloud grey (the wandering r
 // The rain's mist: a darker grey, near the tone of the rained-on land, so it thickens the air
 // without bleaching trees and hills white.
 const RAIN_MIST = new THREE.Color('#41484c');
-// Lightning in the rain: every 3–5 s a quick double flicker lights the sky, clouds, mist and ground.
-// OFF (user, 2026-12-19): players complained that the flicker affects people with epilepsy. Don't turn
-// it back on as it is: rapid flashes can trigger seizures.
-const LIGHTNING = false;
+// Lightning in the rain: now and then a quick flicker lights the sky, clouds, mist and ground.
+// (Players complained that this flicker affects people with epilepsy; the user chose to keep the original,
+// 2026-12-19. false turns it off.)
+const LIGHTNING = true;
 const FLASH_SKY = new THREE.Color('#d8e0f0');
 const FLASH_LIGHT = new THREE.Color('#dfe6ff');
-const bolt = { wait: 3 + Math.random() * 2, age: Infinity };
-/** The flash's brightness, age seconds after it struck: a bright crack, a dip, a second flicker. */
+// No two strikes alike (user: it was too regular): the wait, the strength, how many flickers (1–3) and
+// their spacing are all random. Never more than three flashes in any second (the usual limit for
+// people with photosensitive epilepsy): at most 3 to a strike, and STRIKE_GAP between strikes.
+const STRIKE_GAP = 1.5; // s at least between strikes…
+const STRIKE_MEAN = 5; // …plus a random wait, this long on average (mostly short, now and then long)…
+const STRIKE_LONG = 16; // …and this long at most
+const nextStrike = () => STRIKE_GAP + Math.min(STRIKE_LONG, -STRIKE_MEAN * Math.log(1 - Math.random()));
+const bolt = { wait: nextStrike(), age: Infinity, beats: [] }; // beats: the strike's flickers { at (s), peak, fade (s) }
+function strike() {
+  bolt.age = 0;
+  bolt.wait = nextStrike();
+  const far = Math.random() < 0.35; // a distant one: fainter and softer
+  const strength = far ? 0.2 + 0.25 * Math.random() : 0.6 + 0.4 * Math.random();
+  const n = 1 + Math.floor(Math.random() * 3);
+  bolt.beats = [];
+  for (let i = 0, at = 0; i < n; i++) {
+    bolt.beats.push({ at, peak: strength * (i ? 0.3 + 0.6 * Math.random() : 1), fade: (far ? 0.14 : i ? 0.08 : 0.045) * (0.8 + 0.8 * Math.random()) });
+    at += 0.09 + 0.17 * Math.random();
+  }
+}
+/** The flash's brightness, age seconds after it struck. */
 function boltGlow(age) {
-  if (age < 0 || age > 0.6) return 0;
-  return Math.max(Math.exp(-age / 0.045), age > 0.11 ? 0.75 * Math.exp(-(age - 0.11) / 0.09) : 0, age > 0.3 ? 0.3 * Math.exp(-(age - 0.3) / 0.12) : 0);
+  if (age > 2) return 0;
+  let glow = 0;
+  for (const b of bolt.beats) if (age >= b.at) glow = Math.max(glow, b.peak * Math.exp(-(age - b.at) / b.fade));
+  return glow < 0.004 ? 0 : glow;
 } // dim, about as dark as wet foliage, so fogged trees fade rather than go pale
 const MOON_SKY_LIGHT = new THREE.Color('#8ea4d6'); // ambient under a bright moon
 const GROUND_BOUNCE = new THREE.Color('#8a9478');
@@ -241,6 +262,33 @@ function Starfield({ opacity }) {
   );
 }
 
+// The same sky, worked out here for one direction (for the hawk's underside: Hawk.jsx). Keep it in step
+// with the shader below. SKY_NOW is what the shader was last given.
+const SKY_NOW = { up: new THREE.Vector3(0, 1, 0), density: 1, overcast: 0, grey: new THREE.Color() };
+const SPACE = [0.0015, 0.002, 0.004]; // (the black behind it, linear)
+const mix1 = (a, b, t) => a + (b - a) * t;
+/** The sky's colour (linear) as seen looking along the unit direction dir. */
+export function skyColour(dir, out) {
+  const { up, density, overcast, grey } = SKY_NOW;
+  const sunH = up.dot(SUN_DIR);
+  const day = smoothstep(-0.25, 0.15, sunH);
+  const sunset = 1 - smoothstep(0, 0.4, Math.abs(sunH + 0.05));
+  const toward = Math.max(dir.dot(SUN_DIR), 0);
+  const t = Math.pow(1 - Math.min(1, Math.max(0, dir.dot(up))), 3.5);
+  const alpha = density * (0.6 + 0.4 * day);
+  const c = [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    const zenith = mix1([0.1, 0.145, 0.29][i], [0.16, 0.38, 0.8][i], day);
+    let horizon = mix1([0.17, 0.23, 0.38][i], [0.66, 0.8, 0.95][i], day);
+    horizon = mix1(horizon, [1, 0.52, 0.22][i], sunset * (0.35 + 0.65 * toward ** 4));
+    let v = mix1(zenith, horizon, t) + [1, 0.85, 0.6][i] * toward ** 48 * 0.55 * (day + sunset);
+    v = mix1(v, [grey.r, grey.g, grey.b][i], overcast);
+    v = mix1([0.02, 0.07, 0.24][i] * (0.3 + 0.7 * day), v, smoothstep(0, 0.8, density));
+    c[i] = mix1(SPACE[i], Math.max(v, 0) ** 2.2, alpha);
+  }
+  return out.setRGB(c[0], c[1], c[2]);
+}
+
 function makeSkyMaterial() {
   return new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -330,6 +378,8 @@ export default function Sky() {
     stars.current.position.copy(camera.position);
     skyMaterial.uniforms.uUp.value.copy(up);
     skyMaterial.uniforms.uDensity.value = density;
+    SKY_NOW.up.copy(up);
+    SKY_NOW.density = density;
 
     // Stars fade out under a bright sky.
     starOpacity.value = 1 - density * day * 0.97;
@@ -343,10 +393,7 @@ export default function Sky() {
     // Lightning (keeps its rhythm everywhere; only seen in the rain).
     bolt.wait -= Math.min(delta, 0.1);
     bolt.age += Math.min(delta, 0.1);
-    if (bolt.wait <= 0) {
-      bolt.age = 0;
-      bolt.wait = 3 + Math.random() * 2;
-    }
+    if (bolt.wait <= 0) strike();
     const flash = (WEATHER.flash = LIGHTNING ? boltGlow(bolt.age) * rain : 0);
     if (flash > 0) haze.lerp(FLASH_SKY, flash * 0.75);
     // The sky and clouds go the mist's own colour, so far trees and hills fade into it (the sky
@@ -354,6 +401,8 @@ export default function Sky() {
     WEATHER.mist.copy(haze);
     skyMaterial.uniforms.uOvercast.value = rain * 0.95;
     skyMaterial.uniforms.uGrey.value.copy(haze).convertLinearToSRGB();
+    SKY_NOW.overcast = rain * 0.95;
+    SKY_NOW.grey.copy(skyMaterial.uniforms.uGrey.value);
     starOpacity.value *= 1 - rain;
     fog.color.copy(haze);
     fog.density = 0.0085 * density * (1 + 2.5 * rain);

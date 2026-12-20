@@ -34,13 +34,14 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 // clip, built into eagle.glb from the pack in Blender (the .blend's model and materials, the in-place
 // animations, web-sized textures).
 const MODEL_URL = `${import.meta.env.BASE_URL}models/eagle.glb`;
-import { PLANET, SEA, SUN_DIR, rng, inMoonBeam, nearestMoon } from './world.js';
+import { PLANET, SEA, SUN_DIR, WORLD_TIME, rng, inMoonBeam, nearestMoon } from './world.js';
 import { GLOW } from './glow.js';
 import { THREAT } from './threats.js';
 import { COLLIDERS } from './flora.js';
 import { canopyMask, CANOPY_BOTTOM } from './canopy.js';
 import { LoadedMark } from './loaded.js';
 import { hawkCall } from './hawkCall.js';
+import { skyColour } from './Sky.jsx';
 import { cloudDepth, cloudColourNear, CLOUD_FIELD, CLOUD_NEAR } from './PuffClouds.jsx';
 
 const SCALE = 7.8; // the eagle model is life size (3.4 m across its spread wings): ×7.8 is six times the bird (the cormorant ×3)
@@ -999,6 +1000,13 @@ const MATCH = 1; // 0 the eagle's own colours … 1 the underside fully cloud-ma
 // own colours again beyond MATCH_FAR (easing along with the colour).
 const MATCH_NEAR = 15; // m
 const MATCH_FAR = 60; // m
+// With no cloud above it (user), the underside takes the sky's colour instead: the very sky behind it as
+// the camera sees it, with the same variation across the feathers.
+const ABOVE_LOOK = 150; // m up it looks for cloud
+const ABOVE_CLOUD = 4; // m of cloud up there that counts
+const SKY_BEHIND = new THREE.Color();
+const UNDER_COL = new THREE.Color(0.55, 0.5, 0.52); // what the underside is painted: cloud or sky
+const open = { goal: 0, v: 0 }; // 1: open sky above it (eased)
 const FEATHER_DETAIL = 0.15; // ± the feathers' light and dark show through the cloud colour
 // Slight variation across the feathers: soft patches a little lighter or darker, a little warmer
 // or cooler (fixed to the texture, so they move with the feathers instead of swimming over them).
@@ -1017,8 +1025,9 @@ const SUN_COL = new THREE.Color(); // the sunlight coming through the wings (set
 const under = {
   uDown: { value: new THREE.Vector3(0, -1, 0) }, // the body's down, in view space
   uSunV: { value: new THREE.Vector3(0, 1, 0) }, // toward the sun, in view space
-  uCloud: { value: CLOUD_COL },
+  uCloud: { value: UNDER_COL },
   uSunCol: { value: SUN_COL },
+  uOpen: { value: 0 }, // painted as sky (1) or cloud (0), eased
   uMatch: { value: 0 }, // how near the clouds it is (eased): 0 far … 1 among them
 };
 const matchGoal = { v: 0 };
@@ -1042,25 +1051,29 @@ function eagleMaterial(src, isWing, isEye) {
   if (!isEye) {
     m.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, under);
-      shader.fragmentShader = 'uniform vec3 uDown; uniform vec3 uSunV; uniform vec3 uCloud; uniform vec3 uSunCol; uniform float uMatch;\n' +
+      shader.fragmentShader = 'uniform vec3 uDown; uniform vec3 uSunV; uniform vec3 uCloud; uniform vec3 uSunCol; uniform float uMatch; uniform float uOpen;\n' +
         'float eHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n' +
         'float eNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n' +
         '  return mix(mix(eHash(i), eHash(i + vec2(1, 0)), f.x), mix(eHash(i + vec2(0, 1)), eHash(i + vec2(1, 1)), f.x), f.y); }\n' + shader.fragmentShader
         .replace('#include <map_fragment>', `#include <map_fragment>
       float featherL = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)); // the feathers' light and dark`)
         .replace('#include <opaque_fragment>', `#include <opaque_fragment>
+      float under;
+      vec3 look;
       {
-        float under = smoothstep(-0.05, 0.6, dot(normal, uDown)) * uMatch * ${MATCH.toFixed(2)};
+        under = smoothstep(-0.05, 0.6, dot(normal, uDown)) * uMatch * ${MATCH.toFixed(2)};
         vec3 toEye = normalize(vViewPosition);
-        vec3 look = uCloud * (1.0 + ${FEATHER_DETAIL.toFixed(2)} * (2.0 * smoothstep(0.03, 0.45, featherL) - 1.0));
+        look = uCloud * (1.0 + ${FEATHER_DETAIL.toFixed(2)} * (2.0 * smoothstep(0.03, 0.45, featherL) - 1.0));
         vec2 vu = vMapUv * ${VARY_SCALE.toFixed(1)};
         float vb = (eNoise(vu) * 0.65 + eNoise(vu * 2.7 + 17.0) * 0.35) * 2.0 - 1.0; // -1 … 1
         float vh = eNoise(vu * 0.8 + 41.0) * 2.0 - 1.0;
         look *= (1.0 + ${VARY_BRIGHT.toFixed(2)} * vb) * vec3(1.0 + ${VARY_HUE.toFixed(2)} * vh, 1.0, 1.0 - ${VARY_HUE.toFixed(2)} * vh);
-        look += uSunCol * pow(max(dot(-toEye, uSunV), 0.0), ${SHINE_SHARP.toFixed(1)}) * ${(isWing ? SHINE : SHINE * 0.4).toFixed(2)};
+        look += uSunCol * pow(max(dot(-toEye, uSunV), 0.0), ${SHINE_SHARP.toFixed(1)}) * ${(isWing ? SHINE : SHINE * 0.4).toFixed(2)} * (1.0 - uOpen); // (the sky's own colour has the sun's glow in it)
         look *= 1.0 + ${RIM.toFixed(2)} * pow(1.0 - abs(dot(normal, toEye)), 3.0);
         gl_FragColor.rgb = mix(gl_FragColor.rgb, look, under);
-      }`);
+      }`)
+        // The sky has no haze over it: nor have feathers painted as sky.
+        .replace('#include <fog_fragment>', '#include <fog_fragment>\n      gl_FragColor.rgb = mix(gl_FragColor.rgb, look, under * uOpen);');
     };
     m.customProgramCacheKey = () => (isWing ? 'eagle-under-wing' : 'eagle-under');
   }
@@ -1142,7 +1155,7 @@ function HawkModel() {
   }, [scene, animations]);
 
   useEffect(() => {
-    if (new URLSearchParams(location.search).has('debug')) { window.hawk = HAWK; window.hawkStep = step; window.hawkThreat = THREAT; window.cloudDepth = cloudDepth; window.cloudField = CLOUD_FIELD; window.hawkShore = { findShore, clearSpot, landAt }; window.hawkGlow = { now: CLOUD_COL, goal: cloudGoal, sun: SUN_COL, match: under.uMatch, near: CLOUD_NEAR }; }
+    if (new URLSearchParams(location.search).has('debug')) { window.hawk = HAWK; window.hawkStep = step; window.hawkThreat = THREAT; window.cloudDepth = cloudDepth; window.cloudField = CLOUD_FIELD; window.hawkShore = { findShore, clearSpot, landAt }; window.hawkGlow = { now: CLOUD_COL, goal: cloudGoal, sun: SUN_COL, match: under.uMatch, near: CLOUD_NEAR, sky: SKY_BEHIND, open, underCol: UNDER_COL }; window.worldTimeH = WORLD_TIME; window.sunDir = SUN_DIR; }
     return () => {
       inst.mixer.stopAllAction();
       if (THREAT.mouth.owner === HAWK) THREAT.mouth.active = false;
@@ -1207,9 +1220,13 @@ function HawkModel() {
     if (cloudAt.t >= CLOUD_LOOK && cloudColourNear(H.pos, camera.position, t.col)) {
       cloudAt.t = 0;
       cloudGoal.copy(t.col);
-      matchGoal.v = 1 - THREE.MathUtils.smoothstep(CLOUD_NEAR.dist, MATCH_NEAR, MATCH_FAR);
+      open.goal = cloudDepth(H.pos, t.c.copy(H.pos).addScaledVector(up, ABOVE_LOOK)) < ABOVE_CLOUD ? 1 : 0;
+      matchGoal.v = open.goal || 1 - THREE.MathUtils.smoothstep(CLOUD_NEAR.dist, MATCH_NEAR, MATCH_FAR);
     }
     CLOUD_COL.lerp(cloudGoal, 1 - Math.exp(-dt / CLOUD_BLEND));
+    open.v += (open.goal - open.v) * (1 - Math.exp(-dt / CLOUD_BLEND));
+    under.uOpen.value = open.v;
+    UNDER_COL.copy(CLOUD_COL).lerp(skyColour(t.c.copy(H.pos).sub(camera.position).normalize(), SKY_BEHIND), open.v);
     under.uMatch.value += (matchGoal.v - under.uMatch.value) * (1 - Math.exp(-dt / CLOUD_BLEND));
     H.quat.copy(t.q);
     for (const m of eagleEyes) m.emissiveIntensity = EYE_GLOW * THREE.MathUtils.smoothstep(GLOW.night, 0.2, 0.9);
