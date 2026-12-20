@@ -800,7 +800,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       s.inSpace = false;
       // Letting go doesn't dive at once: the bird glides on for DIVE_DELAY first (a swipe down, or the dive key held, dives now).
       s.handsOff = hasInput || space ? 0 : (s.handsOff || 0) + dt;
-      s.diving = !s.limp && !s.under && (s.inSpace || (air > 1e-4 && (s.touchDive || diveKey || s.handsOff >= DIVE_DELAY)));
+      s.knocked = Math.max(0, (s.knocked || 0) - dt); // (just bounced off the hawk: thrown out of its dive, Hawk.jsx)
+      s.diving = !s.limp && !s.under && !s.knocked && (s.inSpace || (air > 1e-4 && (s.touchDive || diveKey || s.handsOff >= DIVE_DELAY)));
       // The change between gliding and diving is eased: the wings fold over DIVE_EASE seconds and
       // open again in DIVE_OPEN.
       const free = !s.limp && !s.under;

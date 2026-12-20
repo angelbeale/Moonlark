@@ -37,7 +37,9 @@ import { PLANET, SEA, SUN_DIR, WORLD_TIME, rng, inMoonBeam, nearestMoon } from '
 import { GLOW } from './glow.js';
 import { THREAT } from './threats.js';
 import { COLLIDERS } from './flora.js';
-import { canopyMask, CANOPY_BOTTOM } from './canopy.js';
+import { canopyMask } from './canopy.js';
+import { crownBetween } from './crowns.js';
+import { emitImpact } from './Feathers.jsx';
 import { LoadedMark } from './loaded.js';
 import { hawkCall } from './hawkCall.js';
 import { skyColour } from './Sky.jsx';
@@ -49,6 +51,12 @@ const SCALE = 7.8; // the eagle model is life size (3.4 m across its spread wing
 const PROWL_ALT = 60; // m above sea level
 const PROWL_SPEED = 15.6; // m/s
 const CIRCLE_R = 36; // m
+// It soars, as eagles do: round in rising air with still wings till it's SOAR_UP over its usual height,
+// then a long straight glide, sinking, to the next. It beats its wings only when it has to.
+const SOAR_R = 28; // m: its circles in rising air
+const SOAR_UP = 16, SOAR_DOWN = 10; // m over and under PROWL_ALT: where it leaves one, and looks for the next
+const SOAR_RISE = 1.7; // m/s
+const GLIDE_SINK = 1.3; // m/s
 // A bird on land: it waits high up among the clouds, in wide circles over where it last saw it.
 const WAIT_ALT = 75; // m above sea level
 const WAIT_ABOVE = 30; // m above the bird at least
@@ -92,15 +100,23 @@ const TAKEOFF_LIFT = 0.35; // s into the takeoff clip: the feet leave the ground
 const TAKEOFF_TIME = 1.6; // s of takeoff before it flies on
 const PERCH_MIN = 30, PERCH_MAX = 40; // s on the shore before it loses interest (if the bird stays in the water)
 const BORED_COOL = 25; // s after giving up before it looks for the bird again
-// Tree cover: under the forest canopy, or in among trees, the bird can't be got at. The hawk holds
-// back and circles over it (36 m round, at its prowling height) until it comes out.
-const COVER_CANOPY = 0.4; // the canopy at least this thick overhead…
-const COVER_UNDER = CANOPY_BOTTOM + 3; // …and the bird no higher than this over the ground (m)
+// Tree cover: under a tree's crown, or in among trees, the bird can't be got at. If the hawk is over it
+// when it gets in there, it hovers a while, looking down; then it circles over it, till the bird comes
+// out or it gets bored and goes (user).
+const COVER_SKY = 45; // m straight up from the bird: a crown in that is cover
+const COVER_IN = 1.6; // s under cover before it counts as hiding there (flying by under a tree doesn't)
+const COVER_OUT = 1.2; // s in the open before it counts as out
+const HOVER_FROM = 38; // m across the ground from the bird, at most, to hover (and it must be above it)
+const HOVER_TIME = [4, 7]; // s
+const HOVER_HIGH = 24; // m above the bird
+const COVER_BORED = [25, 45]; // s over a bird in cover, hovering and circling, before it gives up
+const PATH_CLEAR = 3; // m: its wings' room: a crown this near its way to the bird is in the way
+const TREE_LOOK = 0.1; // s between looks for trees in the way
+const AVOID_AHEAD = 1.3; // s of flight ahead that it looks for crowns, to climb over them
 const COVER_TRUNKS = 3; // or at least this many tree trunks…
 const COVER_REACH = 8; // …within this many metres across the ground…
 const COVER_HIGH = 12; // …and the bird no higher than this over the ground (m)
 const COVER_LOOK = 0.2; // s between checks
-const WANDER = 4; // m/s the circle wanders
 const START_COOL = 45; // s before it first hunts (the start is quiet)
 
 // Hunting.
@@ -125,6 +141,18 @@ const STALK_LAG = 1.6; // s
 // The approaches: [along the bird's line from it (m, + ahead), m above it]. All along its line, never
 // from the side.
 const APPROACH = { behind: [-34, 18], above: [-12, 38], ahead: [75, 20] };
+// Two more, when they offer themselves: out of the sun (its light in the bird's eyes), where the sun
+// stands over the bird's line; and from inside a cloud the bird is coming up to, where it lies in wait.
+const SUN_OFF = 48; // m from the bird, toward the sun
+const SUN_HIGH = 0.3; // the sun at least this high (sine) over the bird's horizon
+const SUN_WAIT = 6; // s more it will circle, waiting for the bird to turn into (or away from) the sun
+const CLOUD_AHEAD = [50, 130], CLOUD_WIDE = 14, CLOUD_OVER = [8, 36]; // m: where such a cloud may be: along the bird's line, off it, above the bird
+const CLOUD_SIZE = 7; // m: puffs at least this big hide it
+const SUN_LIKING = 5, CLOUD_LIKING = 3; // (next to 1 for the plain ones)
+// Its head: it turns to keep its eyes on the bird, held level while its body banks.
+const GAZE_MAX = THREE.MathUtils.degToRad(85); // off straight ahead, at most
+const GAZE_LEVEL = THREE.MathUtils.degToRad(55); // of bank it can take out
+const GAZE_RATE = 7; // /s
 const REPLAN = 0.9; // s between looks at where that is (between them it flies on to where it reckoned)
 const POSITION_LONG = 7, POSITION_MAX = 11; // s: after the first it takes any fair chance; after the second it stalks again
 const LINE_IN = Math.sin(THREE.MathUtils.degToRad(25)); // within this of the bird's line (seen from above) to attack
@@ -172,6 +200,23 @@ const LEAVE_TIME = 6; // s flying on and round after a miss
 
 const ATTACK_REACH = 0.55; // s into the attack clip: wings swept back, legs thrown forward, talons open
 
+// Divebombed (user; the reaction larger than life): the bird hitting it knocks it off balance and it falls.
+// A struck wing crumples and it goes over to that side, slipping round that way; struck on the body, it
+// pitches over. Then it rights itself, wobbling, beating hard, and breaks off.
+const HIT_WIDE = 2.6, HIT_FLAT = 3; // m from a wing's midline the bird touches it, and how many times less through its thickness
+const HIT_BODY = 1.9; // m from its spine
+const HIT_AGAIN = 0.8; // s before it can be hit again
+const DIVEBOMB = 0.5; // a blow this hard (0–1; any dive) breaks off its attack and counts toward BLOWS
+const FALL_TIME = [0.4, 2.2]; // s it falls, from a bump to the hardest blow
+const FALL_PULL = 11; // m/s²
+const FALL_TIP = 2.1; // rad: how far over it goes
+const FALL_SLIP = 8; // m/s² toward the struck wing
+const FALL_SPIN = 1.6; // rad/s round to that side
+const RIGHT_PULL = 24; // m/s²: pulling out
+const TREES_HIGH = 22; // m: over land it pulls out above this
+const BLOWS = 3; // in BLOWS_IN s: driven off, for DRIVEN_OFF s
+const BLOWS_IN = 60, DRIVEN_OFF = 120;
+
 const V = () => new THREE.Vector3();
 const hu = { pos: V(), vel: V(), ax: V(), w: V(), w2: V() }; // (the hunt's own scratch)
 const t = { c2: V(), c3: V(), c4: V(), bu: V(), setup: V(), ax: V(), pm2: V(), guess: V(), up: V(), a: V(), b: V(), c: V(), aim: V(), gap: V(), axis: V(), x: V(), y: V(), f: V(), m: new THREE.Matrix4(), q: new THREE.Quaternion(), q2: new THREE.Quaternion(), pm: V(), col: new THREE.Color() };
@@ -185,8 +230,11 @@ export const HAWK = {
   // The hunt: the circle's middle and how it drifts; the place it makes for; which approach; how often each
   // is picked; misses in a row; which way the bird dodges (-1 … 1); how hard it has pressed (0 … 1).
   stalkC: V(), stalkV: V(), stalkFor: 0, ring: 45, way: 1, sunward: false,
-  spot: V(), spotV: V(), planT: 0, approach: 'behind', liking: { behind: 1, above: 1, ahead: 0.8 },
+  spot: V(), spotV: V(), planT: 0, approach: 'behind', liking: { behind: 1, above: 1, ahead: 0.8, sun: 1, cloud: 1 }, cloud: null, patient: false,
+  soar: 'rise', soarT: 0, beating: false, beatT: 0, gaze: new THREE.Vector3(0, 0, 1), scan: new THREE.Vector3(0, -0.4, 1).normalize(), scanT: 0,
   misses: 0, dodge: 0, pressure: 0, tired: 0, line0: V(),
+  hoverFor: 0, coverT: 0, coverLimit: 30, openT: 9, inT: 0, treeAge: 1, blocked: false, crownAhead: false, way2: V(),
+  reel: { power: 0, side: 0, tip: 0, tipV: 0, nose: 0, right: -1 }, crumple: [0, 0], hitCool: 0, blows: 0, blowT: 0, // (see DIVEBOMB)
   covered: false, coverAge: 1, // the bird is under tree cover (checked every COVER_LOOK)
   low: false, // circling low over the cover (not high over open ground)
   standOff: 0.4, // m from the ground up to its origin's level… (its toes' height over its origin, from the bones)
@@ -197,7 +245,7 @@ export const HAWK = {
   seen: V(), seenVel: V(), seenAxis: new THREE.Vector3(0, 0, 1), unseen: 0, // where it last saw the bird (its middle), how it was moving, how long ago
   strikeP: 0, // how far into the flare (0…1)
   hit: null, // { dist, missed } once the talons reach the bird (for tests)
-  prey: null, rise: 0, along: 0, heave: 0, wingH: null, roll: 0, turn: 0, flapping: false,
+  prey: null, rise: 0, rear: 0, along: 0, heave: 0, wingH: null, roll: 0, turn: 0, flapping: false,
   talonOff: new THREE.Vector3(0, -FEET, 0), // from its origin to its talons (from the bones, every frame)
   lastX: new THREE.Vector3(1, 0, 0), prevF: V(), hasPrev: false,
   r: rng(77),
@@ -216,6 +264,8 @@ function turnToward(dir, goal, maxA) {
   if (a < 1e-6) return dir;
   if (a <= maxA) return dir.copy(goal);
   t.axis.crossVectors(dir, goal);
+  // (Nearly right round: a level turn, not a loop over the top.)
+  if (a > 2.4 && Math.abs(dir.dot(t.up)) < 0.8) { const way = t.axis.dot(t.up) < 0 ? -1 : 1; t.axis.copy(t.up).multiplyScalar(way); }
   if (t.axis.lengthSq() < 1e-12) t.axis.set(dir.y, -dir.x, 0.3).cross(dir);
   return dir.applyAxisAngle(t.axis.normalize(), maxA);
 }
@@ -279,6 +329,7 @@ function place(p) {
   H.pos.copy(H.centre).multiplyScalar(PLANET.radius + PROWL_ALT + (near ? 10 : 0)).add(PLANET.center).addScaledVector(side, CIRCLE_R);
   H.dir.crossVectors(H.centre, side).normalize();
   H.vel.copy(H.dir).multiplyScalar(PROWL_SPEED);
+  H.way = -1; // (the way round it's already going)
   if (near) H.cool = 2;
   H.placed = true;
 }
@@ -367,7 +418,7 @@ function nextWalk() {
 function underCover(q) {
   const d = upAt(q.pos, sh.w);
   const h = radius(q.pos) - groundR(d);
-  if (h < COVER_UNDER && canopyMask(d) > COVER_CANOPY) return true;
+  if (crownBetween(q.pos, sh.e1.copy(q.pos).addScaledVector(d, COVER_SKY))) return true;
   if (h >= COVER_HIGH) return false;
   let n = 0;
   for (const o of obstacles()) {
@@ -414,6 +465,60 @@ function lineOf(bu) {
   if (hu.ax.lengthSq() < 9) hu.ax.copy(H.seenAxis);
   return flatten(hu.ax, bu).normalize();
 }
+/** The bird is nose-diving, its wings folded. */
+const diving = (q) => !!q && !q.ground && !q.under && (q.diveMix || 0) > 0.5;
+const NO_AVOID = new Set(['shore', 'perch', 'takeoff', 'wait']);
+/** The bird is in among the trees: over it, hovering first if it's well placed to. */
+function waitOver(up) {
+  if (H.coverT <= 0.5) H.coverLimit = COVER_BORED[0] + H.r() * (COVER_BORED[1] - COVER_BORED[0]);
+  const over = radius(H.pos) - radius(H.seen);
+  const across = flatten(t.gap.copy(H.seen).sub(H.pos), up).length();
+  setMode('wait');
+  H.low = true;
+  H.hoverFor = over > 6 && across < HOVER_FROM ? HOVER_TIME[0] + H.r() * (HOVER_TIME[1] - HOVER_TIME[0]) : 0;
+}
+/** Wingbeats as the work asks for them: none to speak of (0), in bursts between glides, steady (1). */
+function beats(work, dt) {
+  H.beatT -= dt;
+  if (work > 0.8) { H.beating = true; H.beatT = 0.6; }
+  else if (H.beatT <= 0) {
+    H.beating = !H.beating && work > 0.15;
+    H.beatT = H.beating ? 0.9 + H.r() * 0.8 : THREE.MathUtils.lerp(7, 1.2, work) * (0.7 + 0.6 * H.r());
+  }
+  return H.beating;
+}
+/** The sun stands over the bird's line (as it believes it: hu), high enough to come out of. */
+function sunOnLine(bu, ax, most) {
+  return bu.dot(SUN_DIR) > SUN_HIGH && Math.abs(SUN_DIR.dot(hu.w2.crossVectors(bu, ax).normalize())) < most;
+}
+/** A cloud the bird is coming up to, to wait in (a puff), or null. */
+function cloudAhead(bu, ax) {
+  const F = CLOUD_FIELD;
+  if (!F.puffs) return null;
+  let best = null, score = -Infinity;
+  for (const c of F.puffs) {
+    if (c.size < CLOUD_SIZE) continue;
+    const d = hu.w.copy(c.pos).applyQuaternion(F.turn).sub(hu.pos);
+    const on = d.dot(ax), over = d.dot(bu);
+    if (on < CLOUD_AHEAD[0] || on > CLOUD_AHEAD[1] || over < CLOUD_OVER[0] || over > CLOUD_OVER[1]) continue;
+    const wide = Math.abs(d.dot(hu.w2.crossVectors(bu, ax).normalize()));
+    if (wide > CLOUD_WIDE) continue;
+    const k = c.size - 0.06 * on - 0.3 * wide;
+    if (k > score) { score = k; best = c; }
+  }
+  return best;
+}
+/** Which way to come at the bird: by what has worked, and what the sun and the clouds offer. */
+function chooseApproach() {
+  const bu = upAt(hu.pos, t.bu), ax = lineOf(bu);
+  H.cloud = cloudAhead(bu, ax);
+  const w = { ...H.liking };
+  w.sun *= sunOnLine(bu, ax, LINE_IN * 0.85) ? SUN_LIKING : 0;
+  w.cloud *= H.cloud ? CLOUD_LIKING : 0;
+  let pick = H.r() * Object.values(w).reduce((x, y) => x + y, 0);
+  for (const k in w) if (w[k] > 0) { H.approach = k; if ((pick -= w[k]) <= 0) break; }
+  H.planT = 0;
+}
 /** The attack missed: it remembers what didn't work, and which way the bird went. */
 function missed() {
   H.misses++;
@@ -427,6 +532,146 @@ function missed() {
   setMode('leave', COOL_MISS);
 }
 
+/** Struck by the bird: how hard (0–1), on which side (1 its left wing, -1 its right, 0 its body). */
+function struck(power, side) {
+  const R = H.reel;
+  R.power = power;
+  R.side = side || (H.r() < 0.5 ? -0.3 : 0.3);
+  R.body = !side;
+  R.right = -1;
+  R.tipV += R.side * 5 * power;
+  if (power >= DIVEBOMB) { H.blows = H.blowT > BLOWS_IN ? 1 : H.blows + 1; H.blowT = 0; }
+  setMode('reel');
+  hawkCall(H.pos, H.cam, H.camRight);
+}
+/** Falling off balance, then righting itself. (It moves by its own velocity here, not along its nose.) */
+function reel(dt, up, r) {
+  const R = H.reel;
+  const side = Math.sign(R.side);
+  const flat = flatten(t.c.copy(H.dir), up);
+  if (flat.lengthSq() < 1e-4) flat.crossVectors(H.lastX, up);
+  flat.normalize();
+  turnToward(H.dir, flat, 2.5 * dt);
+  H.flapping = true;
+  const down = -H.vel.dot(up);
+  if (R.right < 0) {
+    H.vel.addScaledVector(up, -FALL_PULL * dt).multiplyScalar(Math.exp(-0.2 * dt));
+    H.vel.addScaledVector(t.a.crossVectors(up, H.dir).normalize(), R.side * R.power * FALL_SLIP * dt);
+    H.dir.applyAxisAngle(up, R.side * R.power * FALL_SPIN * dt);
+    const ground = groundR(up);
+    const room = r - ground - (ground > PLANET.radius + SEA + 0.1 ? TREES_HIGH : 5);
+    if (H.timer > THREE.MathUtils.lerp(FALL_TIME[0], FALL_TIME[1], R.power) || room < (down > 0 ? (down * down) / (2 * RIGHT_PULL) : 0) + 4) R.right = 0;
+  } else {
+    R.right += dt;
+    const go = t.a.copy(H.dir).multiplyScalar(PROWL_SPEED).addScaledVector(up, 2).sub(H.vel);
+    const need = go.length();
+    H.vel.addScaledVector(go, Math.min(1, (RIGHT_PULL * dt) / Math.max(need, 1e-3)));
+    if ((R.right > 1.3 && H.vel.angleTo(H.dir) < 0.2) || R.right > 4) {
+      H.speed = H.vel.length();
+      H.dir.copy(H.vel).normalize();
+      if (H.blows >= BLOWS) {
+        H.blows = 0;
+        H.misses = 0;
+        H.aware = false;
+        H.tired = DRIVEN_OFF;
+        return setMode('prowl', DRIVEN_OFF);
+      }
+      if (R.power >= DIVEBOMB) return setMode('leave', COOL_MISS);
+      return setMode(H.aware ? 'stalk' : 'prowl');
+    }
+  }
+  H.speed = H.vel.length();
+  H.pos.addScaledVector(H.vel, dt);
+  keepAbove(up);
+}
+/** How far over it is, and how crumpled its wings are: springing back, past level and back again. */
+function balance(dt) {
+  const R = H.reel;
+  const falling = H.mode === 'reel' && R.right < 0;
+  const n = Math.max(1, Math.ceil(dt * 60)), h = dt / n;
+  for (let i = 0; i < n; i++) {
+    const goal = falling ? R.side * R.power * (FALL_TIP + 0.25 * Math.sin(H.timer * 9)) : 0;
+    R.tipV += ((goal - R.tip) * (falling ? 14 : 18) - R.tipV * (falling ? 4.5 : 3.2)) * h;
+    R.tip += R.tipV * h;
+  }
+  const nose = falling ? R.power * (R.body ? 1 : 0.5) : H.mode === 'reel' ? -0.3 * R.power : 0;
+  R.nose += (nose - R.nose) * (1 - Math.exp(-(falling ? 6 : 2.5) * dt));
+  for (let k = 0; k < 2; k++) {
+    const mine = R.body ? 0.45 : Math.sign(R.side) === (k ? -1 : 1) ? 0.85 : 0;
+    const goal = falling ? mine * Math.min(1, R.power * 1.2) : 0;
+    H.crumple[k] += (goal - H.crumple[k]) * (1 - Math.exp(-(falling ? 14 : 4) * dt));
+  }
+}
+
+const hb = { inv: new THREE.Matrix4(), was: new THREE.Matrix4(), hasWas: false, birdWas: V(), a: V(), b: V(), p: V(), n: V(), best: V(), v: V(), at: V(), pts: Array.from({ length: 10 }, V) };
+/** Squared distance from p to the line a–b; the way out from it in n. */
+function offLine(p, a, b, n) {
+  n.subVectors(b, a);
+  const k = THREE.MathUtils.clamp(hb.v.subVectors(p, a).dot(n) / Math.max(n.lengthSq(), 1e-6), 0, 1);
+  n.multiplyScalar(k).add(a).sub(p).negate();
+  return n.lengthSq();
+}
+/** Has the bird flown into it since the last frame? (Its own body and wings, where its bones are now.) */
+function divebombed(g, inst, dt) {
+  const P = THREAT.player;
+  H.hitCool -= dt;
+  H.blowT += dt;
+  hb.inv.copy(g.matrixWorld).invert();
+  const now = P ? middleOf(P, hb.at) : null;
+  const swept = hb.hasWas && now && hb.birdWas.distanceTo(now) < 12;
+  if (swept && H.hitCool <= 0 && H.mode !== 'carry' && !P.broken && !(P.limp > 0) && !P.caught && !P.ground && !P.under
+    && (diving(P) || (H.mode !== 'strike' && H.mode !== 'stoop' && !(H.mode === 'leave' && H.timer < 1.5))) // (sweeping past the bird isn't the bird's blow)
+     && now.distanceTo(H.pos) < 24) {
+    // Everything in the hawk's own frame: the wings, each from the shoulder to the tip along the middle of its breadth.
+    const at = (i, name, other) => {
+      inst.hitBones[name].getWorldPosition(hb.pts[i]);
+      if (other) hb.pts[i].lerp(inst.hitBones[other].getWorldPosition(hb.v), 0.5);
+      return hb.pts[i].applyMatrix4(hb.inv);
+    };
+    ['l', 'r'].forEach((c, k) => { at(k * 4, c + '_Humerus', c + '_SF2-nub'); at(k * 4 + 1, c + '_Ulna', c + '_SF3-nub'); at(k * 4 + 2, c + '_Aula-nub', c + '_PF2-nub'); at(k * 4 + 3, c + '_Pollex-nub', c + '_PF2-nub'); });
+    at(8, 'Tail-nub'); at(9, 'Beak-nub');
+    hb.a.copy(hb.birdWas).applyMatrix4(hb.was);
+    hb.b.copy(now).applyMatrix4(hb.inv);
+    const steps = Math.max(1, Math.ceil(hb.a.distanceTo(hb.b) / 0.4));
+    let side = null;
+    for (let i = 0; i <= steps && side === null; i++) {
+      hb.p.lerpVectors(hb.a, hb.b, i / steps);
+      if (offLine(hb.p, hb.pts[8], hb.pts[9], hb.n) < HIT_BODY * HIT_BODY) { side = 0; hb.best.copy(hb.n); break; }
+      for (let j = 0; j < 7 && side === null; j++) {
+        if (j === 3) continue;
+        // (Thin through, wide across: measured with its height stretched.)
+        const A = t.x.copy(hb.pts[j]), B = t.y.copy(hb.pts[j + 1]), C = t.a.copy(hb.p);
+        const mid = (A.y + B.y) / 2;
+        A.y = (A.y - mid) * HIT_FLAT; B.y = (B.y - mid) * HIT_FLAT; C.y = (C.y - mid) * HIT_FLAT;
+        if (offLine(C, A, B, hb.n) < HIT_WIDE * HIT_WIDE) { side = Math.abs(hb.p.x) < 1.6 ? 0 : hb.p.x > 0 ? 1 : -1; // (between the shoulders: its back)
+          hb.best.set(0, hb.a.y >= mid ? 1 : -1, 0); }
+      }
+    }
+    if (side !== null) {
+      const n = hb.best.normalize().transformDirection(g.matrixWorld); // away from the hawk
+      const rel = hb.v.copy(P.vel).sub(H.vel);
+      const closing = rel.length();
+      const into = Math.min(0, rel.dot(n));
+      const hard = THREE.MathUtils.smoothstep(closing, 6, 28);
+      const power = diving(P) ? DIVEBOMB + (1 - DIVEBOMB) * hard : 0.1 + 0.35 * hard;
+      const up = upAt(now, t.c4);
+      emitImpact(closing, now, n, H.vel, { light: 4, full: 26 });
+      // Shoved by the blow (far more than a bird this size could), and the bird bounces off.
+      H.vel.addScaledVector(rel, 0.25 * power).addScaledVector(n, into * 0.2 * power);
+      P.vel.addScaledVector(n, -1.6 * into).multiplyScalar(0.75).addScaledVector(up, 3 + 4 * power);
+      P.knocked = 0.5;
+      P.diveMix = 0;
+      H.hitCool = HIT_AGAIN;
+      H.struckLog = { side, power, closing }; // (for tests)
+      if (H.mode === 'perch' || H.mode === 'takeoff' || H.mode === 'shore') { if (H.mode === 'perch') takeOff('prowl', COOL_MISS); }
+      else struck(power, side);
+    }
+  }
+  if (now) hb.birdWas.copy(now);
+  hb.was.copy(hb.inv);
+  hb.hasWas = !!now;
+}
+
 function setMode(m, cool) {
   // A hunt begins, however it came to (the guide shows how to dive, the first time).
   if (m === 'stalk') {
@@ -436,15 +681,17 @@ function setMode(m, cool) {
     if (first && !H.misses) H.stalkFor = Math.max(H.stalkFor, STALK_FIRST + H.r() * 3);
     H.ring = STALK_R[0] + H.r() * (STALK_R[1] - STALK_R[0]);
     H.way = H.r() < 0.5 ? -1 : 1;
-    H.sunward = H.r() < 0.35;
+    H.sunward = H.r() < 0.6;
+    H.patient = H.r() < 0.7; // (it will wait for the sun to be right)
     H.stalkC.copy(H.seen);
     H.stalkV.copy(H.seenVel);
+  } else if (m === 'prowl') {
+    // Gliding off the way it's going, till it finds rising air.
+    H.soar = 'glide';
+    H.soarT = 0;
+    H.wander = (H.wander ?? V()).copy(H.dir);
   } else if (m === 'position') {
-    let sum = 0;
-    for (const k in H.liking) sum += H.liking[k];
-    let pick = H.r() * sum;
-    for (const k in H.liking) { H.approach = k; if ((pick -= H.liking[k]) <= 0) break; }
-    H.planT = 0;
+    chooseApproach();
   } else if (m === 'stoop') {
     H.line0.copy(H.seenVel);
     H.pressure = Math.min(1, H.pressure + 0.3);
@@ -535,34 +782,73 @@ function step(dt) {
   const landed = !!q && (!!q.ground || q.under);
   const wet = inWater(q);
   H.coverAge += dt;
-  if (H.coverAge >= COVER_LOOK) { H.coverAge = 0; H.covered = !!q && !q.under && underCover(q); }
+  if (H.coverAge >= COVER_LOOK) {
+    H.openT = !!q && !q.under && underCover(q) ? 0 : H.openT + H.coverAge;
+    H.inT = H.openT === 0 ? H.inT + H.coverAge : H.openT < COVER_OUT ? H.inT : 0;
+    H.covered = !!q && !q.under && H.openT < COVER_OUT && (landed || H.inT >= COVER_IN); // (landed there, it's hiding at once)
+    H.coverAge = 0;
+  }
+  // The time it has spent over a bird in cover (forgotten slowly while it's out).
+  if (H.mode === 'wait' && H.low) H.coverT += dt;
+  else H.coverT = Math.max(0, H.coverT - 0.4 * dt);
+  // Trees: between it and the bird, and on its own way ahead.
+  H.treeAge += dt;
+  if (H.treeAge >= TREE_LOOK) {
+    H.treeAge = 0;
+    H.blocked = !!q && H.aware && HUNTING.has(H.mode) && crownBetween(H.pos, t.pm2, PATH_CLEAR);
+    H.crownAhead = !NO_AVOID.has(H.mode) && r < PLANET.radius + 60 && crownBetween(H.pos, H.way2.copy(H.pos).addScaledVector(H.dir, Math.max(10, H.speed * AVOID_AHEAD)), PATH_CLEAR);
+  }
+  // Its attack stopped by the trees: it pulls out, up and over.
+  if (H.blocked && (H.mode === 'stoop' || (H.mode === 'strike' && !H.hit))) {
+    H.blocked = false;
+    H.crownAhead = true;
+    setMode('leave', 0);
+  }
+  // A diving bird can't be caught (user): it shoots past.
+  else if (diving(q) && ((H.mode === 'stoop' && H.timer > TELL_TIME) || (H.mode === 'strike' && !H.hit))) missed();
   // Under tree cover: never at it, whatever it is doing; circling over it, waiting.
-  if (H.aware && H.covered && !wet && ((HUNTING.has(H.mode) && !(H.mode === 'strike' && H.hit)) || H.mode === 'shore')) {
-    H.low = true;
-    setMode('wait');
+  if (H.aware && H.covered && !wet && ((HUNTING.has(H.mode) && !(H.mode === 'strike' && H.hit)) || H.mode === 'shore' || (H.mode === 'wait' && !H.low))) {
+    waitOver(up);
   }
   else if (H.aware && landed && HUNTING.has(H.mode) && !(H.mode === 'strike' && H.hit)) {
     H.shore = wet ? findShore(q.pos) : null;
     H.low = false;
+    H.hoverFor = 0;
     setMode(H.shore ? 'shore' : 'wait');
   }
 
+  if (H.mode === 'reel') return reel(dt, up, r);
   if (H.mode === 'prowl') {
-    // The circle wanders: along a heading that turns about at random.
+    // Soaring (see SOAR_R): H.centre is the rising air it circles in, H.wander the way it glides.
     H.wander ??= new THREE.Vector3().crossVectors(H.centre, t.c.set(0.2, 1, 0.1)).normalize();
-    H.wander.applyAxisAngle(H.centre, (H.r() - 0.5) * 1.2 * dt);
-    H.wander.addScaledVector(H.centre, -H.wander.dot(H.centre)).normalize();
-    t.axis.crossVectors(H.centre, H.wander).normalize();
-    H.centre.applyAxisAngle(t.axis, (WANDER / (PLANET.radius + PROWL_ALT)) * dt).normalize();
-    const C = t.c.copy(H.centre).multiplyScalar(PLANET.radius + PROWL_ALT).add(PLANET.center).sub(H.pos);
-    flatten(C, up);
-    const d = C.length();
-    C.divideScalar(Math.max(d, 1e-3));
-    want.crossVectors(up, C).addScaledVector(C, THREE.MathUtils.clamp((d - CIRCLE_R) / CIRCLE_R, -1, 1) * 1.2).normalize();
-    const goalR = PLANET.radius + PROWL_ALT;
-    const climb = THREE.MathUtils.clamp((goalR - r) * 0.4, -4, 5);
+    const over = r - PLANET.radius - PROWL_ALT;
+    let climb;
+    H.soarT += dt;
+    if (H.soar === 'glide') {
+      want.copy(flatten(H.wander, up).normalize());
+      climb = over < -SOAR_DOWN - 4 ? 4 : -GLIDE_SINK;
+      if (over < -SOAR_DOWN || H.soarT > 22) {
+        // Into rising air: round it, to one side of its way.
+        H.soar = 'rise';
+        H.soarT = 0;
+        H.way = H.r() < 0.5 ? -1 : 1;
+        H.centre.copy(upAt(t.c.copy(H.pos).addScaledVector(t.c2.crossVectors(up, want), -SOAR_R * H.way), t.c3));
+      }
+    } else {
+      const C = t.c.copy(H.centre).multiplyScalar(r).add(PLANET.center).sub(H.pos);
+      flatten(C, up);
+      const d = C.length();
+      C.divideScalar(Math.max(d, 1e-3));
+      want.crossVectors(up, C).multiplyScalar(H.way).addScaledVector(C, THREE.MathUtils.clamp((d - SOAR_R) / SOAR_R, -1, 1) * 1.2).normalize();
+      climb = over < -SOAR_DOWN - 4 ? 4 : SOAR_RISE;
+      if (over > SOAR_UP && H.soarT > 8) {
+        H.soar = 'glide';
+        H.soarT = 0;
+        H.wander.copy(flatten(t.c.copy(H.dir), up)).normalize().applyAxisAngle(up, (H.r() - 0.5) * 1.5);
+      }
+    }
     want.multiplyScalar(PROWL_SPEED).addScaledVector(up, climb).normalize();
-    H.flapping = climb > 1.5;
+    H.flapping = beats(climb > 2 ? 0.9 : H.soar === 'glide' ? 0.2 : 0, dt);
     H.speed += (PROWL_SPEED - H.speed) * (1 - Math.exp(-1.5 * dt));
     // Spotted: only a bird in flight catches its eye.
     if (H.aware) setMode('stalk');
@@ -599,18 +885,33 @@ function step(dt) {
     want.addScaledVector(up, climb).normalize();
     turnRate = 1;
     const goal = THREE.MathUtils.clamp(level, 13, CHASE_MAX);
-    H.flapping = climb > 1.5 || goal > H.speed + 2 || goal > 26;
+    // (Gliding round where it can; beating in bursts to climb or keep up.)
+    H.flapping = beats(Math.max(0, climb) / 7 + Math.max(0, goal - H.speed - 1) / 8 + Math.max(0, goal - 24) / 18, dt);
     H.speed += (goal - H.speed) * (1 - Math.exp(-1.2 * dt));
-    if (H.timer > H.stalkFor && p && d < 110) setMode('position');
+    if (H.timer > H.stalkFor && p && d < 110) {
+      // With the sun up but not over the bird's line, it may hold on a little for the bird to turn.
+      const bu = upAt(hu.pos, t.bu);
+      const hold = H.patient && H.timer < H.stalkFor + SUN_WAIT && bu.dot(SUN_DIR) > SUN_HIGH && !sunOnLine(bu, lineOf(bu), LINE_IN * 0.85);
+      if (!hold && !H.blocked) setMode('position');
+    }
   } else if (H.mode === 'position') {
     // To where its approach starts. It looks again every REPLAN, and flies on by that till the next look.
     if (!H.aware) return setMode('prowl', 3);
-    const [off, high] = APPROACH[H.approach];
     believe(REACT, guess, !!p);
     const bu = upAt(hu.pos, t.bu);
     const ax = lineOf(bu);
+    // The sun no longer over its line, or past the cloud: another way.
+    if ((H.approach === 'sun' && !sunOnLine(bu, ax, LINE_LONG))
+      || (H.approach === 'cloud' && hu.w.copy(H.cloud.pos).applyQuaternion(CLOUD_FIELD.turn).sub(hu.pos).dot(ax) < 18)) chooseApproach();
+    const [off, high] = APPROACH[H.approach] ?? [0, 0];
     H.planT -= dt;
-    if (H.planT <= 0) {
+    if (H.approach === 'cloud') {
+      H.spot.copy(H.cloud.pos).applyQuaternion(CLOUD_FIELD.turn);
+      H.spotV.set(0, 0, 0);
+    } else if (H.approach === 'sun') {
+      if (H.planT <= 0) { H.planT = REPLAN; H.spotV.copy(hu.vel); H.spot.copy(hu.pos).addScaledVector(SUN_DIR, SUN_OFF); }
+      else H.spot.addScaledVector(H.spotV, dt);
+    } else if (H.planT <= 0) {
       H.planT = REPLAN;
       H.spot.copy(hu.pos).addScaledVector(ax, off);
       upAt(H.spot, hu.w);
@@ -625,7 +926,8 @@ function step(dt) {
     flatten(want, up).normalize().multiplyScalar(Math.max(H.speed, 12)).addScaledVector(up, rise).normalize();
     turnRate = 1.5;
     H.flapping = true;
-    const goal = THREE.MathUtils.clamp(hu.vel.length() + Math.min(16, gap * 0.5), CHASE_SPEED, CHASE_MAX);
+    const lying = H.approach === 'cloud' && gap < 20; // (in its cloud, waiting: round and round, slowly)
+    const goal = lying ? 14 : THREE.MathUtils.clamp(hu.vel.length() + Math.min(16, gap * 0.5), CHASE_SPEED, CHASE_MAX);
     H.speed += (goal - H.speed) * (1 - Math.exp(-1.8 * dt));
     // Ready: over the bird, near its line, where the approach wants it.
     const rel = hu.w.copy(H.pos).sub(hu.pos);
@@ -634,8 +936,10 @@ function step(dt) {
     const across = flatten(rel, bu).length();
     const side = sideOn(H.pos, hu.pos, ax);
     const long = H.timer > POSITION_LONG;
-    const there = H.approach === 'ahead' ? ahead > 45 : H.approach === 'above' ? above > 26 && across < 30 : ahead < 5 && across < 48;
-    if (p && above > 8 && H.timer > 1 && ((there && side < LINE_IN) || (long && across < 55 && side < LINE_LONG))) setMode('stoop');
+    const there = H.approach === 'sun' ? across < 52 && t.c2.copy(H.pos).sub(hu.pos).angleTo(SUN_DIR) < 0.28
+      : H.approach === 'cloud' ? gap < 24 && ahead > 12 && across < 48
+      : H.approach === 'ahead' ? ahead > 45 : H.approach === 'above' ? above > 26 && across < 30 : ahead < 5 && across < 48;
+    if (p && !H.blocked && !diving(p) && above > 8 && H.timer > 1 && ((there && side < LINE_IN) || (long && across < 55 && side < LINE_LONG))) setMode('stoop');
     else if (H.timer > POSITION_MAX) setMode('stalk');
   } else if (H.mode === 'stoop') {
     // The attack: the warning (it steadies, calls, folds its wings), then down on the bird, committed.
@@ -684,7 +988,7 @@ function step(dt) {
     const goal = Math.max(who.vel.length() + STRIKE_CLOSE, 9);
     H.speed += (goal - H.speed) * (1 - Math.exp(-2.5 * dt));
     H.closest = Math.min(H.closest ?? Infinity, dist); // (for tests)
-    if (!H.hit && p && dist < TALON_REACH) {
+    if (!H.hit && p && dist < TALON_REACH && !diving(p) && !H.blocked) {
       const slipped = H.r() < MISS;
       H.hit = { dist, missed: slipped };
       if (!slipped && THREAT.eat && THREAT.eat(up.clone(), true)) {
@@ -732,6 +1036,29 @@ function step(dt) {
       H.timer = 0;
     }
     const bu = upAt(H.seen, t.bu);
+    // Bored of waiting for a bird in cover: off, and not back for a while.
+    if (H.low && H.coverT > H.coverLimit) {
+      H.coverT = 0;
+      H.hoverFor = 0;
+      H.misses = 0;
+      H.aware = false;
+      H.tired = TIRED;
+      return setMode('prowl', BORED_COOL);
+    }
+    if (H.low && H.timer < H.hoverFor) {
+      // Hovering over it, beating hard, facing the way it was and swinging slowly about.
+      const at = t.setup.copy(bu).multiplyScalar(radius(H.seen) + HOVER_HIGH + 1.2 * Math.sin(H.timer * 1.7)).add(PLANET.center).sub(H.pos);
+      const go = at.length();
+      at.multiplyScalar(Math.min(7, go * 0.8) / Math.max(go, 1e-3));
+      H.vel.lerp(at, 1 - Math.exp(-1.6 * dt));
+      H.pos.addScaledVector(H.vel, dt);
+      flatten(want.copy(H.dir), up).normalize().applyAxisAngle(up, 0.25 * H.way * dt);
+      turnToward(H.dir, want, 1.2 * dt);
+      H.speed = H.vel.length();
+      H.flapping = true;
+      return keepAbove(up);
+    }
+    if (H.hoverFor) { H.hoverFor = 0; H.speed = Math.max(H.speed, 6); }
     const goalR = Math.max(radius(H.seen) + WAIT_ABOVE, PLANET.radius + (H.low ? PROWL_ALT : WAIT_ALT));
     const ring = H.low ? CIRCLE_R : WAIT_R;
     const C = t.c.copy(bu).multiplyScalar(goalR).add(PLANET.center).sub(H.pos);
@@ -742,7 +1069,7 @@ function step(dt) {
     const climb = THREE.MathUtils.clamp((goalR - r) * 0.4, -4, 6);
     want.multiplyScalar(PROWL_SPEED).addScaledVector(up, climb).normalize();
     turnRate = 1;
-    H.flapping = climb > 1.5;
+    H.flapping = beats(Math.max(0, climb) / 5, dt);
     H.speed += (PROWL_SPEED - H.speed) * (1 - Math.exp(-1.5 * dt));
   } else if (H.mode === 'shore') {
     // Down to its spot on the shore: in over it, then the drop (see DROP_HEIGHT).
@@ -895,7 +1222,7 @@ function step(dt) {
     const climb = THREE.MathUtils.clamp((goalR - r) * 0.4, -4, 6);
     want.multiplyScalar(PROWL_SPEED).addScaledVector(up, climb).normalize();
     turnRate = 1;
-    H.flapping = climb > 1.5;
+    H.flapping = beats(Math.max(0, climb) / 5, dt);
     H.speed += (PROWL_SPEED - H.speed) * (1 - Math.exp(-1.5 * dt));
   } else if (H.mode === 'takeoff') {
     // Off the ground: a few steps of the takeoff, then up and away.
@@ -932,7 +1259,7 @@ function step(dt) {
     }
     if (H.timer > LEAVE_TIME) {
       if (!H.aware) setMode('prowl');
-      else if (H.covered) { H.low = true; setMode('wait'); }
+      else if (H.covered) waitOver(up);
       else if (!landed) setMode('stalk');
       else {
         H.shore = wet ? findShore(q.pos) : null;
@@ -941,6 +1268,12 @@ function step(dt) {
     }
   }
 
+  if (H.crownAhead) {
+    // Up and over the trees in its way.
+    want.addScaledVector(up, 1.1 - Math.min(0, want.dot(up))).normalize();
+    turnRate = Math.max(turnRate, 2.2);
+    H.flapping = H.mode !== 'stoop' && H.mode !== 'strike';
+  }
   turnToward(H.dir, want, turnRate * dt);
   H.vel.copy(H.dir).multiplyScalar(H.speed);
   H.pos.addScaledVector(H.vel, dt);
@@ -1091,6 +1424,64 @@ function makeStoop(animations) {
   return new THREE.AnimationClip('stoop', glide.duration, tracks);
 }
 
+const gz = { f0: V(), f1: V(), u: V(), v: V(), h: V(), q: new THREE.Quaternion(), q2: new THREE.Quaternion(), third: new THREE.Quaternion(), pw: new THREE.Quaternion(), inv: new THREE.Quaternion() };
+const FORWARD = new THREE.Vector3(0, 0, 1);
+/** Turn its head to what it's watching: the bird, once it knows of it; else here and there over the land below. */
+function look(inst, up, dt) {
+  if (!inst.beak || inst.neck.some((b) => !b)) return;
+  inst.neckWas ??= inst.neck.map(() => new THREE.Quaternion());
+  inst.neck.forEach((b, i) => inst.neckWas[i].copy(b.quaternion));
+  const head = inst.neck[2];
+  head.getWorldPosition(gz.h);
+  const P = THREAT.player;
+  const watching = !!P && !P.caught && (H.aware || H.mode === 'moon') && H.mode !== 'carry';
+  gz.inv.copy(H.quat).invert();
+  if (watching) {
+    if (H.unseen > 0.5 && H.mode !== 'moon') gz.f1.copy(H.seen);
+    else middleOf(P, gz.f1);
+    gz.f1.sub(gz.h).normalize().applyQuaternion(gz.inv);
+  } else {
+    // A glance, held a moment, then another.
+    H.scanT -= dt;
+    if (H.scanT <= 0) {
+      H.scanT = 0.8 + Math.random() * 2.2;
+      const a = (Math.random() - 0.5) * 2, e = -0.1 - Math.random() * 0.5;
+      H.scan.set(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e));
+    }
+    gz.f1.copy(H.scan);
+  }
+  // No farther round than its neck goes.
+  const off = gz.f1.angleTo(FORWARD);
+  if (off > GAZE_MAX) {
+    gz.v.crossVectors(FORWARD, gz.f1);
+    if (gz.v.lengthSq() < 1e-8) gz.v.set(0, 1, 0);
+    gz.f1.copy(FORWARD).applyAxisAngle(gz.v.normalize(), GAZE_MAX);
+  }
+  H.gaze.lerp(gz.f1, 1 - Math.exp(-GAZE_RATE * dt));
+  if (H.gaze.lengthSq() < 0.05) H.gaze.copy(FORWARD);
+  H.gaze.normalize();
+  gz.f1.copy(H.gaze).applyQuaternion(H.quat);
+  inst.beak.getWorldPosition(gz.f0).sub(gz.h).normalize();
+  gz.q.setFromUnitVectors(gz.f0, gz.f1);
+  // And level: its crown toward the sky, as far as the neck can undo the body's bank.
+  gz.u.set(0, 1, 0).applyQuaternion(H.quat).applyQuaternion(gz.q);
+  flatten(gz.u, gz.f1);
+  flatten(gz.v.copy(up), gz.f1);
+  if (gz.u.lengthSq() > 0.02 && gz.v.lengthSq() > 0.02) {
+    const roll = Math.atan2(gz.h.crossVectors(gz.u, gz.v).dot(gz.f1), gz.u.dot(gz.v));
+    gz.q.premultiply(gz.q2.setFromAxisAngle(gz.f1, THREE.MathUtils.clamp(roll, -GAZE_LEVEL, GAZE_LEVEL)));
+  }
+  // Shared along the neck, a third of the turn at each joint.
+  gz.third.identity().slerp(gz.q, 1 / 3);
+  for (const b of inst.neck) {
+    b.parent.getWorldQuaternion(gz.pw);
+    b.quaternion.premultiply(gz.pw).premultiply(gz.third).premultiply(gz.pw.invert());
+    b.updateWorldMatrix(false, true);
+  }
+}
+
+const BODY_AT = new THREE.Vector3(0, 3.1, 1); // the middle of its body, from its origin
+
 function HawkModel() {
   const { scene, animations } = useGLTF(MODEL_URL);
   const group = useRef();
@@ -1130,11 +1521,17 @@ function HawkModel() {
     actions.stoop = mixer.clipAction(makeStoop(animations));
     actions.glide.play();
     const bone = (n) => model.getObjectByName(n);
-    return { model, mixer, actions, current: 'glide', wing: bone('eagle_l_Aula_bone'), toes: [bone('eagle_l_Toe_bone'), bone('eagle_r_Toe_bone')] };
+    const hitBones = {};
+    for (const c of ['l', 'r']) for (const n of ['Humerus', 'Ulna', 'Aula-nub', 'Pollex-nub', 'PF2-nub', 'SF2-nub', 'SF3-nub']) hitBones[c + '_' + n] = bone(`eagle_${c}_${n}_bone`);
+    for (const n of ['Tail-nub', 'Beak-nub']) hitBones[n] = bone(`eagle_${n}_bone`);
+    // Each wing bone, as it is when folded.
+    const wings = actions.stoop.getClip().tracks.filter((tr) => WING_BONE.test(tr.name) && tr.name.endsWith('.quaternion'))
+      .map((tr) => ({ bone: bone(tr.name.slice(0, -11)), k: /_l_/.test(tr.name) ? 0 : 1, folded: new THREE.Quaternion().fromArray(tr.values), was: new THREE.Quaternion() })).filter((w) => w.bone);
+    return { hitBones, wings, crumpled: false, model, mixer, actions, current: 'glide', wing: bone('eagle_l_Aula_bone'), neck: ['eagle_NeckBase_bone', 'eagle_Neck_bone', 'eagle_Head_bone'].map(bone), beak: bone('eagle_Beak_bone'), neckWas: null, toes: [bone('eagle_l_Toe_bone'), bone('eagle_r_Toe_bone')] };
   }, [scene, animations]);
 
   useEffect(() => {
-    if (new URLSearchParams(location.search).has('debug')) { window.hawk = HAWK; window.hawkStep = step; window.hawkThreat = THREAT; window.cloudDepth = cloudDepth; window.cloudField = CLOUD_FIELD; window.hawkShore = { findShore, clearSpot, landAt }; window.hawkGlow = { now: CLOUD_COL, goal: cloudGoal, sun: SUN_COL, match: under.uMatch, near: CLOUD_NEAR, sky: SKY_BEHIND, open, underCol: UNDER_COL }; window.worldTimeH = WORLD_TIME; window.sunDir = SUN_DIR; }
+    if (new URLSearchParams(location.search).has('debug')) { window.hawk = HAWK; window.hawkStep = step; window.hawkInst = inst; window.hawkThreat = THREAT; window.cloudDepth = cloudDepth; window.cloudField = CLOUD_FIELD; window.hawkShore = { findShore, clearSpot, landAt }; window.hawkGlow = { now: CLOUD_COL, goal: cloudGoal, sun: SUN_COL, match: under.uMatch, near: CLOUD_NEAR, sky: SKY_BEHIND, open, underCol: UNDER_COL }; window.worldTimeH = WORLD_TIME; window.sunDir = SUN_DIR; }
     return () => {
       inst.mixer.stopAllAction();
       if (THREAT.mouth.owner === HAWK) THREAT.mouth.active = false;
@@ -1158,6 +1555,9 @@ function HawkModel() {
     // Facing: along its flight (levelled out in the flare), banked into its turns.
     const up = upAt(H.pos, t.up);
     const f = t.f.copy(H.dir).normalize();
+    const hovering = H.mode === 'wait' && H.low && H.timer < H.hoverFor;
+    H.rear += ((hovering ? 0.6 : 0) - H.rear) * (1 - Math.exp(-3 * dt));
+    if (H.rear > 0.01) f.addScaledVector(up, H.rear).normalize(); // (hovering: reared up, beating against its own weight)
     if (H.mode === 'carry') {
       // Rearing up to haul the weight, its body steady while its path heaves.
       flatten(f, up).normalize().addScaledVector(up, CARRY_REAR * THREE.MathUtils.smoothstep(H.timer, 0.2, 1.4)).normalize();
@@ -1180,11 +1580,18 @@ function HawkModel() {
     H.prevF.copy(f);
     H.hasPrev = true;
     H.turn += (THREE.MathUtils.clamp(turn, -4, 4) - H.turn) * (1 - Math.exp(-6 * dt));
-    const rollGoal = H.mode === 'stoop' || grounded ? 0 : THREE.MathUtils.clamp(-Math.atan((H.speed * H.turn) / 9.8), -0.9, 0.9);
+    const rollGoal = H.mode === 'stoop' || H.mode === 'reel' || grounded ? 0 : THREE.MathUtils.clamp(-Math.atan((H.speed * H.turn) / 9.8), -0.9, 0.9);
     H.roll += (rollGoal - H.roll) * (1 - Math.exp(-5 * dt));
     t.q.multiply(t.q2.setFromAxisAngle(t.c.set(0, 0, 1), H.roll));
-    g.quaternion.copy(t.q);
     g.position.copy(H.pos);
+    balance(dt);
+    if (Math.abs(H.reel.tip) + Math.abs(H.reel.nose) > 1e-3) {
+      // Off balance: over about the middle of its body, not its feet.
+      g.position.add(t.c.copy(BODY_AT).applyQuaternion(t.q));
+      t.q.multiply(t.q2.setFromAxisAngle(t.c.set(1, 0, 0), H.reel.nose)).multiply(t.q2.setFromAxisAngle(t.c.set(0, 0, 1), -H.reel.tip));
+      g.position.sub(t.c.copy(BODY_AT).applyQuaternion(t.q));
+    }
+    g.quaternion.copy(t.q);
     under.uDown.value.set(0, -1, 0).applyQuaternion(t.q).transformDirection(camera.matrixWorldInverse);
     under.uSunV.value.copy(SUN_DIR).transformDirection(camera.matrixWorldInverse);
     if (HAWK_DEBUG) window.camera = camera; // (for tests)
@@ -1237,7 +1644,8 @@ function HawkModel() {
     else if (H.mode === 'shore' && H.strikeP > 0) { want = 'landing'; rate = 0; fade = 0.3; }
     else if (H.mode === 'perch') { if (H.speed > 0.1) { want = 'walk'; rate = Math.max(H.speed / WALK_SPEED, H.shore && H.shore.stepping && !H.shore.walkTo ? 0.45 : 0); fade = 0.3; } else { want = 'idle'; fade = 0.4; } }
     else if (H.mode === 'takeoff') { want = 'takeoff'; fade = 0.2; }
-    else if (H.flapping) { want = 'flap'; rate = H.mode === 'shore' && H.shore?.dropping ? 1.4 : 0.9; fade = 0.3; }
+    else if (H.mode === 'reel') { want = 'flap'; rate = H.reel.right < 0 ? 2.1 : 1.6; fade = 0.12; } // (frantic)
+    else if (H.flapping) { want = 'flap'; rate = H.mode === 'shore' && H.shore?.dropping ? 1.4 : hovering ? 1.35 : 0.9; fade = 0.3; }
     const a = inst.actions[want];
     a.setEffectiveTimeScale(rate);
     if (inst.current !== want) {
@@ -1247,10 +1655,18 @@ function HawkModel() {
     }
     if (want === 'strike') a.time = H.strikeP * ATTACK_REACH;
     if (want === 'landing') a.time = Math.max(a.time, H.strikeP * LAND_TOUCH);
+    // (The neck back as the clips had it: they only write what changes, and the look is added on top.)
+    if (inst.neckWas) inst.neck.forEach((b, i) => b.quaternion.copy(inst.neckWas[i]));
+    if (inst.crumpled) inst.wings.forEach((w) => w.bone.quaternion.copy(w.was));
     inst.mixer.update(dt);
+    // A struck wing, folding up.
+    inst.crumpled = H.crumple[0] > 0.01 || H.crumple[1] > 0.01;
+    if (inst.crumpled) inst.wings.forEach((w) => { w.was.copy(w.bone.quaternion); w.bone.quaternion.slerp(w.folded, H.crumple[w.k]); });
 
     // Where its talons are now (for the strike, and to hold the catch).
     g.updateMatrixWorld(true);
+    look(inst, up, dt);
+    divebombed(g, inst, dt);
     // How hard its wings are pushing down (-1 … 1): a laden hawk rises on each downstroke.
     if (inst.wing && dt > 1e-4) {
       const h = inst.wing.getWorldPosition(t.a).sub(H.pos).dot(t.y);
