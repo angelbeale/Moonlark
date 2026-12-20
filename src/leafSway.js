@@ -79,6 +79,46 @@ export function carryGrassTrail(step, spin, centre) {
   }
 }
 
+/*
+ * Enemies press the planet's grass aside too (user): a crocodile on land along its whole body, the hawk
+ * under it as it swoops low (its wings' wind). Each is a line from its front to its back, and a
+ * wake from there that rises back over about GRASS_RECOVER. Only the nearest ENEMY_N to the camera count.
+ */
+const ENEMY_N = 3;
+const ENEMY_LEAN = 1.2; // rad: how far over the grass is laid, under the middle of it
+const ENEMY_FAR = 60; // m from the camera: no further (there's no grass drawn)
+const enemies = new Map(); // key → { a: front, b: back, c: the wake's end, r, k: how hard it presses, to }
+const zeros = () => ({ value: Array.from({ length: ENEMY_N }, () => new THREE.Vector4(0, 0, 0, 0)) });
+export const enemyA = zeros(), enemyB = zeros(), enemyC = zeros(); // xyz: the points; w: reach (m), how hard (0–1), the bound's radius round b
+/** Each frame, from an enemy: where its front and back are (on the ground, world), how far to the side it reaches (m), how hard it presses (0–1; 0: off the ground). */
+export function pressGrass(key, front, back, reach, hard) {
+  let e = enemies.get(key);
+  if (!e) enemies.set(key, (e = { a: new THREE.Vector3(), b: new THREE.Vector3(), c: new THREE.Vector3(), r: 1, k: 0, to: 0 }));
+  if (hard > 0) {
+    if (e.k <= 0.001 || e.b.distanceTo(back) > 15) e.c.copy(back); // (a fresh start)
+    e.a.copy(front); e.b.copy(back); e.r = reach;
+  }
+  e.to = hard;
+}
+const nearestEnemies = [];
+/** Each frame (Grass.jsx): ease them, and hand the nearest ones to the grass. */
+export function updateGrassEnemies(dt, camera) {
+  nearestEnemies.length = 0;
+  for (const e of enemies.values()) {
+    e.k = e.to > e.k ? e.k + (e.to - e.k) * (1 - Math.exp(-10 * dt)) : Math.max(e.to, e.k - dt / GRASS_RECOVER);
+    e.c.lerp(e.b, 1 - Math.exp((-1.5 * dt) / GRASS_RECOVER));
+    if (e.k > 0.001 && (e.near = e.b.distanceTo(camera)) < ENEMY_FAR) nearestEnemies.push(e);
+  }
+  nearestEnemies.sort((p, q) => p.near - q.near);
+  for (let i = 0; i < ENEMY_N; i++) {
+    const e = nearestEnemies[i];
+    if (!e) { enemyC.value[i].w = -1; continue; }
+    enemyA.value[i].set(e.a.x, e.a.y, e.a.z, e.r);
+    enemyB.value[i].set(e.b.x, e.b.y, e.b.z, e.k);
+    enemyC.value[i].set(e.c.x, e.c.y, e.c.z, Math.max(e.a.distanceTo(e.b), e.c.distanceTo(e.b)) + e.r + 1);
+  }
+}
+
 /**
  * GLSL for the tunnel, shared by the leaves (they dissolve) and the grass (it leans aside):
  * seeThrough(w), 0 outside it … 1 in the thick of it, for a spot w (world, metres); and
@@ -89,6 +129,9 @@ uniform vec3 uLeafFocus;
 uniform vec4 uGrassTrail[ ${TRAIL_N} ];
 uniform vec4 uTrailBound;
 uniform float uGrassOn;
+uniform vec4 uEnemyA[ ${ENEMY_N} ];
+uniform vec4 uEnemyB[ ${ENEMY_N} ];
+uniform vec4 uEnemyC[ ${ENEMY_N} ];
 float seeThrough( vec3 w ) {
   vec3 seg = uLeafFocus - cameraPosition;
   float L = length( seg );
@@ -147,14 +190,29 @@ export const GRASS_PART_GLSL = `
       if ( kt > partK ) { partK = kt; partDir = normalize( hd + partUp.yzx * 1e-4 ); }
     }
   }
-  if ( partK > 0.001 ) {
+  float partAng = partK * ${GRASS_LEAN.toFixed(2)};
+  // The enemies: away from the line of the body, or of the wake behind it (weaker toward its end).
+  for ( int i = 0; i < ${ENEMY_N}; i++ ) {
+    vec4 ec = uEnemyC[ i ];
+    vec3 eb = uEnemyB[ i ].xyz, rel = partRoot - eb;
+    if ( ec.w <= 0.0 || dot( rel, rel ) > ec.w * ec.w ) continue;
+    vec3 ba = uEnemyA[ i ].xyz - eb, bc = ec.xyz - eb;
+    vec3 da = rel - ba * clamp( dot( rel, ba ) / max( dot( ba, ba ), 1e-4 ), 0.0, 1.0 );
+    float tc = clamp( dot( rel, bc ) / max( dot( bc, bc ), 1e-4 ), 0.0, 1.0 );
+    vec3 dc = rel - bc * tc;
+    float r = uEnemyA[ i ].w;
+    float ka = 1.0 - smoothstep( r * 0.45, r, length( da ) ), kc = ( 1.0 - tc ) * ( 1.0 - smoothstep( r * 0.45, r, length( dc ) ) );
+    float ang = max( ka, kc ) * uEnemyB[ i ].w * ${ENEMY_LEAN.toFixed(2)};
+    if ( ang > partAng ) { partAng = ang; partDir = ( ka >= kc ? da : dc ) + normalize( partRoot ).yzx * 1e-3; }
+  }
+  if ( partAng > 0.001 ) {
     mat3 m3 = mat3( partM );
     vec3 la = transpose( m3 ) * partDir; // (into the tuft's own frame: its up is y)
     la.y = 0.0;
     la = normalize( la + vec3( 1e-5, 0.0, 0.0 ) );
-    float ang = partK * ${GRASS_LEAN.toFixed(2)}, h = transformed.y;
-    transformed.y = h * cos( ang );
-    transformed.xz += la.xz * h * sin( ang );
+    float h = transformed.y;
+    transformed.y = h * cos( partAng );
+    transformed.xz += la.xz * h * sin( partAng );
   }
 }
 `;
@@ -165,6 +223,9 @@ export function addTunnel(shader, stage = 'vertexShader') {
   shader.uniforms.uGrassTrail = grassTrail;
   shader.uniforms.uTrailBound = trailBound;
   shader.uniforms.uGrassOn = grassOn;
+  shader.uniforms.uEnemyA = enemyA;
+  shader.uniforms.uEnemyB = enemyB;
+  shader.uniforms.uEnemyC = enemyC;
   shader[stage] = shader[stage].replace('#include <common>', '#include <common>\n' + TUNNEL_GLSL);
 }
 

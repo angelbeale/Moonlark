@@ -11,14 +11,14 @@
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { PLANET, SEA } from './world.js';
+import { PLANET, SEA, rng } from './world.js';
 import { PLANET_TERRAIN } from './Planet.jsx';
 import { grassChance } from './Grass.jsx';
 
-const LAYERS = 8;
-const HEIGHT = 0.12; // m: the fuzz's full height
+const LAYERS = 14;
+const HEIGHT = 0.24; // m: the fuzz's full height
 const CELLS = 9; // ground patches: the planet cut into a CELLS³ grid of direction cells (~11 m across)
-const FADE_START = 12; // m from the camera: upper layers start to drop away
+const FADE_START = 7; // m from the camera: upper layers start to drop away
 const FADE_END = 30; // m: no fuzz beyond this
 const NO_FUZZ = new URLSearchParams(location.search).has('nofuzz'); // for measuring its cost
 
@@ -44,15 +44,70 @@ function fuzzWeights(geo) {
   return w;
 }
 
+/**
+ * The strands, worked out once into a picture that repeats every TILE cells, so that the shader only
+ * looks them up. Each strand stands anywhere in its cell and reaches over into the ones round it
+ * (none is cut off at a cell's edge, which showed as a grid), with its own height and thickness.
+ * Red: how high up (0–1) there's still strand at that spot; green: that strand's own shade; blue:
+ * soft lumps, for taller and shorter clumps.
+ */
+const TILE = 72; // cells
+const CELL = 1 / 32; // m
+const TEXELS = 512;
+let strandsTexture = null;
+function strands() {
+  if (strandsTexture) return strandsTexture;
+  const r = rng(411);
+  const data = new Uint8Array(TEXELS * TEXELS * 4);
+  const per = TEXELS / TILE;
+  for (let j = 0; j < TILE; j++) for (let i = 0; i < TILE; i++) {
+    const x = (i + r()) * per, y = (j + r()) * per, tall = 0.4 + 0.6 * r(), thick = (0.4 + 0.16 * r()) * per, shade = r() * 255;
+    const m = Math.ceil(thick);
+    for (let b = Math.floor(y) - m; b <= y + m; b++) for (let a = Math.floor(x) - m; a <= x + m; a++) {
+      const d = Math.hypot(a + 0.5 - x, b + 0.5 - y) / thick;
+      if (d >= 1) continue;
+      // (Its thickness at t of its height is 1 - 0.8 t²: so it reaches this far up, this far out.)
+      const top = Math.min(1, Math.sqrt((1 - d) / 0.8)) * tall * 255;
+      const k = (((b + TEXELS) % TEXELS) * TEXELS + ((a + TEXELS) % TEXELS)) * 4;
+      if (top > data[k]) { data[k] = top; data[k + 1] = shade; }
+    }
+  }
+  // The lumps: smooth noise, 9 and 23 to the picture.
+  const layer = (n) => {
+    const g = Float32Array.from({ length: n * n }, () => r()), s = (t) => t * t * (3 - 2 * t);
+    return (x, y) => {
+      const u = (x / TEXELS) * n, v = (y / TEXELS) * n, i = Math.floor(u), j = Math.floor(v), f = s(u - i), h = s(v - j);
+      const at = (a, b) => g[((j + b) % n) * n + ((i + a) % n)];
+      return (at(0, 0) * (1 - f) + at(1, 0) * f) * (1 - h) + (at(0, 1) * (1 - f) + at(1, 1) * f) * h;
+    };
+  };
+  const big = layer(9), small = layer(23);
+  for (let y = 0; y < TEXELS; y++) for (let x = 0; x < TEXELS; x++) {
+    const k = (y * TEXELS + x) * 4;
+    data[k + 2] = 255 * THREE.MathUtils.smoothstep(0.6 * big(x, y) + 0.4 * small(x, y), 0.2, 0.8);
+    data[k + 3] = 255;
+  }
+  const t = new THREE.DataTexture(data, TEXELS, TEXELS);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.anisotropy = 2;
+  t.needsUpdate = true;
+  return (strandsTexture = t);
+}
+
 function makeMaterial(extra = {}) {
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true, ...extra });
-  const uniforms = { uTime: { value: 0 } };
+  const uniforms = { uTime: { value: 0 }, uStrands: { value: strands() } };
   mat.userData.uniforms = uniforms;
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = /* glsl */ `attribute float fuzz;
+attribute float aLayer;
 uniform float uTime;
 varying vec3 vFzBase;
+varying vec3 vFzNormal;
 varying float vFzLayer;
 varying float vFzWeight;
 varying float vFzDist;
@@ -60,8 +115,9 @@ varying float vFzDist;
       '#include <begin_vertex>',
       /* glsl */ `#include <begin_vertex>
       {
-        float layer = ( float( gl_InstanceID ) + 1.0 ) / ${LAYERS.toFixed(1)};
+        float layer = aLayer;
         vFzBase = position;
+        vFzNormal = normal;
         vFzLayer = layer;
         vFzWeight = fuzz;
         transformed += normal * ( ${HEIGHT} * layer * fuzz );
@@ -69,34 +125,37 @@ varying float vFzDist;
         float gust = sin( uTime * 1.3 + position.x * 0.21 + position.z * 0.17 ) * 0.6
                    + sin( uTime * 2.7 + position.y * 0.43 + position.x * 0.11 ) * 0.3;
         vec3 side = normalize( cross( normal, vec3( 0.31, 0.95, 0.17 ) ) );
-        transformed += side * gust * 0.03 * layer * layer * fuzz;
+        transformed += side * gust * 0.06 * layer * layer * fuzz;
         vFzDist = distance( ( modelMatrix * vec4( transformed, 1.0 ) ).xyz, cameraPosition );
       }`,
     );
     shader.fragmentShader = /* glsl */ `varying vec3 vFzBase;
+varying vec3 vFzNormal;
 varying float vFzLayer;
 varying float vFzWeight;
 varying float vFzDist;
-float fzHash( vec3 p ) { return fract( sin( dot( p, vec3( 127.1, 311.7, 74.7 ) ) ) * 43758.5453 ); }
+uniform sampler2D uStrands;
 ` + shader.fragmentShader.replace(
       '#include <color_fragment>',
       /* glsl */ `#include <color_fragment>
       {
         // Upper layers drop away with distance, and the whole fur where there's little of it.
+        // (With a fine grain, so it thins out to nothing instead of ending at a line.)
         float reach = vFzWeight * ( 1.0 - smoothstep( ${FADE_START.toFixed(1)}, ${FADE_END.toFixed(1)}, vFzDist ) );
+        reach -= ( 1.0 - reach ) * 0.35 * fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
         if ( vFzLayer > reach ) discard;
-        // One strand per small cell of the ground (about 3 cm): a random spot in the cell, a random
-        // height and thickness; each layer keeps the strand's cross-section, thinner further up.
-        vec3 q = vFzBase * 32.0;
-        vec3 cell = floor( q );
-        vec3 spot = vec3( fzHash( cell ), fzHash( cell + 17.1 ), fzHash( cell + 31.7 ) ) * 0.6 + 0.2;
-        float tall = 0.45 + 0.55 * fzHash( cell + 5.3 );
-        float t = vFzLayer / tall;
-        if ( t > 1.0 ) discard;
-        float radius = ( 0.42 + 0.25 * fzHash( cell + 9.7 ) ) * ( 1.0 - 0.8 * t * t );
-        if ( length( fract( q ) - spot ) > radius ) discard;
+        // The strands (see strands()), on the ground laid flat along whichever axis it faces most; in
+        // clumps, taller and shorter, read from the same picture much larger and turned, so that its
+        // repeats never line up.
+        vec3 fa = abs( vFzNormal );
+        vec2 q = fa.y >= fa.x && fa.y >= fa.z ? vFzBase.xz : ( fa.x >= fa.z ? vFzBase.yz : vFzBase.xy );
+        q *= ${(1 / (TILE * CELL)).toFixed(5)};
+        vec4 strand = texture2D( uStrands, q );
+        float clump = 0.5 + 0.5 * texture2D( uStrands, mat2( 0.29, 0.17, -0.17, 0.29 ) * q ).b;
+        float top = strand.r * clump;
+        if ( vFzLayer > top ) discard;
+        float t = vFzLayer / max( top, 1e-3 ), shade = strand.g;
         // A little darker down in the fur, paler and straw-coloured at the tips; each strand its own shade.
-        float shade = fzHash( cell + 2.9 );
         diffuseColor.rgb *= mix( 0.82, 1.15, vFzLayer ) * ( 0.9 + 0.2 * shade );
         diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 1.1, 1.07, 0.85 ), t * shade );
       }`,
@@ -129,7 +188,8 @@ function makePatches(geo, fuzz, keyOf) {
     g.setAttribute('color', geo.attributes.color);
     g.setAttribute('fuzz', fuzz);
     g.setIndex(tri);
-    g.instanceCount = LAYERS;
+    g.setAttribute('aLayer', new THREE.InstancedBufferAttribute(new Float32Array(LAYERS), 1));
+    setLayers(g, LAYERS);
     // Bounds of this patch alone (the shared attribute covers the whole mesh).
     const centre = new THREE.Vector3();
     for (const i of tri) centre.add(v.fromBufferAttribute(pos, i));
@@ -140,6 +200,15 @@ function makePatches(geo, fuzz, keyOf) {
     out.push(g);
   }
   return out;
+}
+
+/** Draw a patch's lowest n layers, the top one first: what it hides of those below needn't be drawn. */
+function setLayers(g, n) {
+  if (g.instanceCount === n) return;
+  g.instanceCount = n;
+  const a = g.attributes.aLayer;
+  for (let i = 0; i < n; i++) a.array[i] = (n - i) / LAYERS;
+  a.needsUpdate = true;
 }
 
 /** Draw patches (makePatches) of fur, only those near the camera. */
@@ -154,7 +223,10 @@ function FuzzPatches({ patches, material }) {
       const s = patches[i].boundingSphere;
       // (The patch's centre in the world: a moon's fur moves with its moon.)
       c.copy(s.center).applyMatrix4(mesh.matrixWorld);
-      mesh.visible = camera.position.distanceTo(c) - s.radius < FADE_END;
+      // (Only the layers that reach that high at its nearest point: the rest would be thrown away in the shader.)
+      const near = 1 - sm(camera.position.distanceTo(c) - s.radius, FADE_START, FADE_END);
+      mesh.visible = near > 0;
+      if (near > 0) setLayers(patches[i], Math.ceil(LAYERS * near));
     }
   });
   return patches.map((g, i) => <mesh key={i} ref={(m) => (refs.current[i] = m)} geometry={g} material={material} raycast={() => null} />);

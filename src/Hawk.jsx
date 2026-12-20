@@ -39,6 +39,7 @@ import { THREAT } from './threats.js';
 import { COLLIDERS } from './flora.js';
 import { canopyMask } from './canopy.js';
 import { crownBetween } from './crowns.js';
+import { pressGrass } from './leafSway.js';
 import { emitImpact } from './Feathers.jsx';
 import { LoadedMark } from './loaded.js';
 import { hawkCall } from './hawkCall.js';
@@ -181,6 +182,8 @@ const MOCK_OVER = 1.8;
 const MOCK_TURNS = [3, 4];
 const MOCK_FIRST = 1.5; // s in the water before the first
 const LAND_SEEN = 100; // m: a bird on the ground catches its eye nearer than this
+const GRASS_WIND = [3, 8]; // m above the ground: the grass under it fully laid over, and not at all
+const GRASS_REACH = 5; // m to either side
 const CHASE_SEEN = 80; // m: behind the bird and on the screen, nearer than this: a chase the player can see
 const LAND_BORED = 40; // s of circling with no clear way in before it gives up
 // A bird in the water it circles over, high up, waiting (user: it no longer lands on the shore to wait;
@@ -1840,6 +1843,18 @@ function HawkModel() {
     UNDER_COL.copy(CLOUD_COL).lerp(skyColour(t.c.copy(H.pos).sub(camera.position).normalize(), SKY_BEHIND), open.v);
     under.uMatch.value += (matchGoal.v - under.uMatch.value) * (1 - Math.exp(-dt / CLOUD_BLEND));
     H.quat.copy(t.q);
+    // Low over the land, its wings' wind lays the grass aside under it (leafSway.js).
+    {
+      upAt(H.pos, t.c);
+      const ground = groundR(t.c), low = radius(H.pos) - ground;
+      const hard = low < GRASS_WIND[1] ? 1 - THREE.MathUtils.smoothstep(low, GRASS_WIND[0], GRASS_WIND[1]) : 0;
+      if (hard > 0) {
+        t.c.multiplyScalar(ground).add(PLANET.center);
+        t.a.copy(t.c).addScaledVector(H.dir, 3);
+        t.c.addScaledVector(H.dir, -3);
+      }
+      pressGrass('hawk', t.a, t.c, GRASS_REACH, hard);
+    }
     for (const m of eagleEyes) m.emissiveIntensity = THREE.MathUtils.lerp(EYE_DAY, EYE_NIGHT, THREE.MathUtils.smoothstep(GLOW.night, 0.2, 0.9));
 
     // How close the chase has come (the screen's edges darken with it).

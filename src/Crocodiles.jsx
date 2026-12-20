@@ -35,6 +35,7 @@ import { HUNTER_START, GUARD_POSTS, GUARD_RANGE } from './places.js'; // (chosen
 import { emitSplash } from './Feathers.jsx';
 import { crocBody, CROC_BODY_N } from './wake.js';
 import { GLOW } from './glow.js';
+import { pressGrass } from './leafSway.js';
 
 const BASE = import.meta.env.BASE_URL;
 const MODEL_URL = `${BASE}models/crocodile.glb`;
@@ -817,6 +818,11 @@ function Croc({ croc }) {
     // Its body, for the bird to bump into or stand on (see Player).
     const back = (THREAT.backs[c.index] ??= { croc: c, secs: inst.sections.map((sec) => ({ p: new THREE.Vector3(), prev: null, hw: sec.hw, hh: sec.hh })) });
     back.secs.forEach((b, i) => { const sec = inst.sections[i]; b.prev = (b.prev ?? new THREE.Vector3()).copy(b.p); b.p.copy(sec.mid).applyMatrix4(sec.bone.matrixWorld); if (!b.seen) { b.prev.copy(b.p); b.seen = true; } });
+    // On land it lays the grass aside, snout to tail (leafSway.js).
+    {
+      const s = back.secs, onGround = (p, out) => { out.copy(p).sub(PLANET.center).normalize(); return out.multiplyScalar(PLANET.radius + PLANET.height(out)).add(PLANET.center); };
+      pressGrass(c, onGround(s[0].p, fa), onGround(s[s.length - 1].p, fb), 1.5 * k, swimming ? 0 : 1);
+    }
     for (let i = 0; i < CROC_BODY_N; i++) {
       const sec = inst.sections[i];
       const mid = fa.copy(sec.mid).applyMatrix4(sec.bone.matrixWorld).sub(PLANET.center);
