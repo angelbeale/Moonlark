@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { PLANET, SEA, CRATERS, rng, randomUnit } from './world.js';
 import { slopeAt, forestNoise } from './flora.js';
 import { zones } from './canopy.js';
+import { planetColor } from './Planet.jsx';
 
 // Cheap: as on the moons, the grass thins with distance from the camera, every tuft within
 // GRASS_FULL metres, falling to GRASS_MIN of them by GRASS_THIN, and none by GRASS_GONE. No tuft
@@ -53,6 +54,7 @@ function grassHeight(d, h, chance) {
 }
 // Island-style tufts (from the floating-island scene): dark at the base, pale straw at the tips.
 const BASE = new THREE.Color('#6e5530');
+const ROOT = 0.55; // how far up a blade (of 1) the ground's colour reaches
 const TIP = new THREE.Color('#f2dfa6');
 const GRASS_DRY = ['#ffffff', '#f3e9d6', '#e9dcc0', '#fff4dc'].map((h) => new THREE.Color(h));
 const GRASS_GREEN = ['#b7c48a', '#a4b47a', '#c5c98e'].map((h) => new THREE.Color(h));
@@ -184,7 +186,19 @@ export function makeMaterial({ fade = false } = {}) {
         transformed *= smoothstep( aRank, aRank + ${GRASS_FADE.toFixed(3)}, dens * ${(1 + GRASS_FADE).toFixed(3)} );
       }` : '') + GRASS_PART_GLSL,
     );
-    if (fade) shader.vertexShader = 'attribute float aRank;\n' + shader.vertexShader;
+    if (fade) {
+      // Rooted in the ground: each blade starts in the colour of the ground under it (aGround), lit as
+      // the ground is (facing up), and turns to its own colour and its own angle a little way up.
+      shader.vertexShader = 'attribute float aRank;\nattribute vec3 aGround;\nvarying vec3 vGround;\nvarying float vBladeY;\n' + shader.vertexShader
+        .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+	objectNormal = normalize( mix( vec3( 0.0, 1.0, 0.0 ), objectNormal, smoothstep( 0.0, ${ROOT.toFixed(2)}, position.y ) ) );`)
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvGround = aGround;\n\tvBladeY = position.y;');
+      shader.fragmentShader = 'varying vec3 vGround;\nvarying float vBladeY;\n' + shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+	diffuseColor.rgb = mix( vGround, diffuseColor.rgb, smoothstep( 0.0, ${ROOT.toFixed(2)}, vBladeY ) );`,
+      );
+    }
   };
   return mat;
 }
@@ -217,11 +231,18 @@ function GrassPatch({ near, far, material, tufts, patchRef }) {
   // Each tuft's rank: its place in the (random) list. Both shapes (the blades themselves are shared by every patch).
   const shapes = useMemo(() => {
     const rank = new THREE.InstancedBufferAttribute(Float32Array.from(tufts, (_, i) => i / tufts.length), 1);
+    // The ground's colour under each tuft (as the terrain has it, at its texture's average shade).
+    const ground = new Float32Array(tufts.length * 3), c = new THREE.Color();
+    // (Flat ground as far as its colour goes: grass grows only where the slope is too gentle to
+    // show rock, so there's no need to measure it.)
+    tufts.forEach((t, i) => planetColor(c, t.h, 0, t.d).multiplyScalar(0.92).toArray(ground, i * 3));
+    const groundAttr = new THREE.InstancedBufferAttribute(ground, 3);
     return [near, far].map((base) => {
       const g = new THREE.BufferGeometry();
       for (const [name, a] of Object.entries(base.attributes)) g.setAttribute(name, a);
       g.setIndex(base.index);
       g.setAttribute('aRank', rank);
+      g.setAttribute('aGround', groundAttr);
       return g;
     });
   }, [near, far, tufts]);

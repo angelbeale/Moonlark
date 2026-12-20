@@ -367,6 +367,21 @@ function makeIsland(spec) {
   }
 
   /* ---------- The mesh: the cross-sections joined up, painted like the study's island ---------- */
+  /** The colour of the island's top at (x, z) (study units); v: how far out to the rim (0–1; left out, worked out). */
+  function topColor(x, z, v, c) {
+    if (v == null) { const [t, rr] = T.unplan(x, z); v = Math.min(1, rr / T.radius(t)); }
+    const pd = T.pondD(x, z);
+    const n = T.fbm(x * 0.35, z * 0.35, 3);
+    c.copy(STRAW).lerp(STRAW_LIGHT, 0.5 + 0.5 * n);
+    c.lerp(DIRT, smooth(0.25, 0.55, T.fbm(x * 0.2 + 9, z * 0.2, 3)) * 0.7);
+    c.lerp(MEADOW, T.green(x, z) * 0.85);
+    c.lerp(CLEARING, T.clearing(x, z) * 0.9);
+    c.lerp(RIM, smooth(0.965, 1, v) * 0.6);
+    // A pond: a dark, wet shore, then mud down its sides.
+    if (pd < 1.25) c.lerp(WET, smooth(1.25, 1.0, pd) * 0.7).lerp(MUD, smooth(1.0, 0.85, pd));
+    return c;
+  }
+
   function islandGeometry() {
     const pos = new Float32Array(NT * NP * 3);
     const col = new Float32Array(NT * NP * 3);
@@ -382,18 +397,9 @@ function makeIsland(spec) {
         pos[j * 3] = S * x; pos[j * 3 + 1] = SEC_Y[j]; pos[j * 3 + 2] = S * z;
         if (SEC_KIND[k] === 0) {
           const v = TOP_V[k];
-          const pd = T.pondD(x, z);
-          const n = T.fbm(x * 0.35, z * 0.35, 3);
-          c.copy(STRAW).lerp(STRAW_LIGHT, 0.5 + 0.5 * n);
-          c.lerp(DIRT, smooth(0.25, 0.55, T.fbm(x * 0.2 + 9, z * 0.2, 3)) * 0.7);
-          c.lerp(MEADOW, T.green(x, z) * 0.85);
-          const cl = T.clearing(x, z);
-          c.lerp(CLEARING, cl * 0.9);
-          c.lerp(RIM, smooth(0.965, 1, v) * 0.6);
+          topColor(x, z, v, c);
           // The clearing's short fur (GroundFuzz.jsx): not on the wet shore, nor out at the rim.
-          fuzz[j] = cl * smooth(1.25, 1.5, pd) * (1 - smooth(0.95, 0.99, v));
-          // A pond: a dark, wet shore, then mud down its sides.
-          if (pd < 1.25) c.lerp(WET, smooth(1.25, 1.0, pd) * 0.7).lerp(MUD, smooth(1.0, 0.85, pd));
+          fuzz[j] = T.clearing(x, z) * smooth(1.25, 1.5, T.pondD(x, z)) * (1 - smooth(0.95, 0.99, v));
         } else if (SEC_KIND[k] === 1) {
           const f = (k - TOPN) / SIDE;
           const depth = edgeY - y;
@@ -479,7 +485,7 @@ function makeIsland(spec) {
   }
 
   return {
-    T, inside, exitDistance, REACH, core, topPoint, islandGeometry, pondOver, rimPoints, overTop, topPull,
+    T, inside, exitDistance, REACH, core, topPoint, islandGeometry, topColor, pondOver, rimPoints, overTop, topPull,
     OFFSET_Y: -CY, // the centre of the island's own (study-unit) frame, in metres from the moon's centre
   };
 }

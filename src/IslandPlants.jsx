@@ -23,6 +23,7 @@ const studyToMoon = (moon) => new THREE.Matrix4()
 
 // A grass tuft: thin curved blades fanning out from one spot, dark at the base, pale straw at the
 // tips. Height 1; scaled per instance.
+const ROOT = 0.55; // how far up a blade (of 1) the ground's colour reaches
 function tuftGeometry() {
   const rand = rng(3);
   const BLADES = 9, SEGS = 4;
@@ -85,10 +86,16 @@ function Grass({ tufts, moon }) {
       shader.uniforms.uNear = uNear;
       addTunnel(shader); // (tufts in the way of the camera lean aside: leafSway.js)
       shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nuniform float uWind;\nuniform float uNear;\nattribute float aRank;')
+        .replace('#include <common>', '#include <common>\nuniform float uWind;\nuniform float uNear;\nattribute float aRank;\nattribute vec3 aGround;\nvarying vec3 vGround;\nvarying float vBladeY;')
+        // Rooted in the ground (as the planet's grass, Grass.jsx): the colour of the ground under it
+        // (aGround) and lit as the ground is, a little way up each blade.
+        .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+	objectNormal = normalize( mix( vec3( 0.0, 1.0, 0.0 ), objectNormal, smoothstep( 0.0, ${ROOT.toFixed(2)}, position.y ) ) );`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>
           vec3 ip = vec3(instanceMatrix[3]);
           float gust = sin(uWind * 1.3 + ip.x * 0.35 + ip.z * 0.2) * 0.6 + sin(uWind * 2.9 + ip.x * 1.7) * 0.25;
+          vGround = aGround;
+          vBladeY = position.y;
           transformed.x += gust * position.y * position.y * 0.18;
           transformed.z += gust * position.y * position.y * 0.07;
           {
@@ -96,6 +103,11 @@ function Grass({ tufts, moon }) {
             float dens = uNear * ( ${GRASS_MIN.toFixed(3)} + ${(1 - GRASS_MIN).toFixed(3)} * ( 1.0 - smoothstep( ${GRASS_FULL.toFixed(1)}, ${GRASS_THIN.toFixed(1)}, d ) ) );
             transformed *= smoothstep( aRank, aRank + ${GRASS_FADE.toFixed(3)}, dens * ${(1 + GRASS_FADE).toFixed(3)} );
           }` + GRASS_PART_GLSL);
+      shader.fragmentShader = 'varying vec3 vGround;\nvarying float vBladeY;\n' + shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+	diffuseColor.rgb = mix( vGround, diffuseColor.rgb, smoothstep( 0.0, ${ROOT.toFixed(2)}, vBladeY ) );`,
+      );
     };
     m.customProgramCacheKey = () => 'moon-grass';
     return m;
@@ -120,9 +132,12 @@ function Grass({ tufts, moon }) {
       for (const t of list) r = Math.max(r, t.p.distanceTo(centre) + t.scale);
       const g = geometry.clone();
       g.setAttribute('aRank', new THREE.InstancedBufferAttribute(Float32Array.from(list, (_, i) => i / list.length), 1));
+      const ground = new Float32Array(list.length * 3), col = new THREE.Color();
+      list.forEach((t, i) => moon.island.topColor(t.p.x, t.p.z, null, col).multiplyScalar(0.92).toArray(ground, i * 3)); // (at the ground texture's average shade)
+      g.setAttribute('aGround', new THREE.InstancedBufferAttribute(ground, 3));
       return { list, centre, radius: r * ISLAND_SCALE, geometry: g };
     });
-  }, [tufts, geometry]);
+  }, [tufts, geometry, moon]);
 
   const refs = useRef([]);
   const c = useMemo(() => new THREE.Vector3(), []);

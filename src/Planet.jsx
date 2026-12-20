@@ -51,7 +51,7 @@ const colorNoise = (d, f) =>
   0.5 + 0.25 * Math.sin(d.x * f + 1.3) * Math.cos(d.y * f * 1.1 + 0.7) + 0.25 * Math.sin(d.z * f * 0.9 + d.x * f * 0.5);
 
 /** Planet ground colour from height, slope (0 flat … 1 cliff) and position. */
-function planetColor(out, h, slope, d) {
+export function planetColor(out, h, slope, d) {
   const n = colorNoise(d, 23);
   const n2 = colorNoise(d, 61);
   // Vegetation: lush in the lowlands, drier higher up, patches of darker forest floor.
