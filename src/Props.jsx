@@ -453,6 +453,8 @@ const RECOLOR_GLSL = {
  * each thing's seed comes from where it stands (its instance's, or the 3 m cell it is in).
  */
 const RECOLORED = new Map();
+// (Each clump's colour from where it is on its own mesh, not in the world: a moon moves, and taken
+// from the world its clumps kept jumping to other colours as it went (user: shimmering).)
 export function recolorMaterial(mat, mode) {
   const key = mat.uuid + mode;
   if (RECOLORED.has(key)) return RECOLORED.get(key);
@@ -461,7 +463,7 @@ export function recolorMaterial(mat, mode) {
   m.onBeforeCompile = (shader, renderer) => {
     own.call(m, shader, renderer);
     if (!shader.vertexShader.includes('varying float vRcSeed')) shader.vertexShader = 'varying float vRcSeed;\n' + shader.vertexShader;
-    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n#ifdef USE_INSTANCING\n\tvRcSeed = fract( sin( dot( instanceMatrix[ 3 ].xyz, vec3( 12.9898, 78.233, 37.719 ) ) ) * 43758.5453 );\n#else\n\tvRcSeed = fract( sin( dot( floor( ( modelMatrix * vec4( position, 1.0 ) ).xyz / 3.0 ), vec3( 12.9898, 78.233, 37.719 ) ) ) * 43758.5453 );\n#endif');
+    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n#ifdef USE_INSTANCING\n\tvRcSeed = fract( sin( dot( instanceMatrix[ 3 ].xyz, vec3( 12.9898, 78.233, 37.719 ) ) ) * 43758.5453 );\n#else\n\tvRcSeed = fract( sin( dot( floor( position / 3.0 ), vec3( 12.9898, 78.233, 37.719 ) ) ) * 43758.5453 );\n#endif');
     if (!shader.fragmentShader.includes('varying float vRcSeed')) shader.fragmentShader = 'varying float vRcSeed;\n' + shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', RECOLOR_GLSL[mode] + '\n#include <emissivemap_fragment>');
   };
