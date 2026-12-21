@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import Sky from './Sky.jsx';
 import { modelsLoaded } from './loaded.js';
-import Planet from './Planet.jsx';
-import Crocodiles from './Crocodiles.jsx';
+import Planet, { Layer } from './Planet.jsx';
+import { WORLD_A, WORLD_B, WORLDS } from './world.js';
+import WildDogs from './WildDogs.jsx';
+import Crocodiles, { SeaCroc } from './Crocodiles.jsx';
 import Hawk from './Hawk.jsx';
 import Player from './Player.jsx';
 import Effects from './Effects.jsx';
@@ -31,6 +33,13 @@ const HINTS = TOUCH.device
     ];
 
 /** The hawk coming from off the screen: a soft shadow along the edge it's on (it fades in and out, never flashes). */
+/** Its children mount only once the new world has been seen (the camera in it), and then stay. */
+function NewWorldOnly({ children }) {
+  const [seen, setSeen] = useState(false);
+  useFrame(() => { if (!seen && WORLDS.cam === WORLD_B) setSeen(true); });
+  return seen ? children : null;
+}
+
 function ThreatEdge() {
   const ref = useRef();
   useEffect(() => {
@@ -232,7 +241,7 @@ export default function App() {
   const [paused, setPausedState] = useState(true); // starts paused, behind "tap to play"
   const [started, setStarted] = useState(false); // play has begun (the first time it's unpaused)
   const [ready, setReady] = useState(false); // the scene has been prepared and drawn (see Ready)
-  const onReady = useCallback(() => setReady(true), []);
+  const onReady = useCallback(() => { setReady(true); WORLDS.ready = true; }, []);
   const [drawing, setDrawing] = useState(false); // frames are being drawn (see Ready)
   const onGo = useCallback(() => setDrawing(true), []);
   // While it loads the screen stays black: "tap to play" waits for the scene and for its font
@@ -274,8 +283,23 @@ export default function App() {
         <color attach="background" args={['#05070d']} />
         <Sky />
         <Planet />
-        <Crocodiles />
-        <Hawk />
+        {/* (The crocodiles belong to the first world: not seen in the new one.) */}
+        <Layer layer={WORLD_A.layer}>
+          <Crocodiles />
+        </Layer>
+        {/* (The hawk belongs to the first world: not seen in the new one: user.) */}
+        <Layer layer={WORLD_A.layer}>
+          <Hawk />
+        </Layer>
+        {/* (The new world's wild dogs: loaded the first time it's seen.) */}
+        <NewWorldOnly>
+          <Layer layer={WORLD_B.layer}>
+            <Suspense fallback={null}>
+              <WildDogs />
+            </Suspense>
+            <SeaCroc />
+          </Layer>
+        </NewWorldOnly>
         <Rain />
         <Effects />
         <Player hudRef={hudRef} chargeRef={chargeRef} warnRef={warnRef} onPauseChange={onPauseChange} />

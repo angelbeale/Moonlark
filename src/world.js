@@ -2,7 +2,7 @@
 // Each body's terrain mesh, the player's ground collision and prop placement all use the
 // same height function, so what you see is exactly what you walk on.
 import * as THREE from 'three';
-import { ISLAND, ISLAND2, ISLAND3, ISLAND_REACH } from './island.js';
+import { ISLAND, ISLAND2, ISLAND3, ISLAND_B, ISLAND_B2, ISLAND_B3, ISLAND_REACH } from './island.js';
 
 /* ---------- Bodies ---------- */
 export const SEA = 0; // planet sea level, relative to its radius
@@ -67,7 +67,9 @@ const ISLAND3_Z = ISLAND_X.clone().cross(ISLAND3_Y).normalize();
 /** Moon center at time t (the first moon's, unless another is given). Writes into out. */
 export const orbitAngle = (t) => (t / MOON_PERIOD) * Math.PI * 2;
 export function moonCenterAt(t, out, moon) {
-  return out.copy(moon ? moon.dir0 : MOON_DIR).applyAxisAngle(MOON_AXIS, orbitAngle(t)).multiplyScalar(MOON_DISTANCE);
+  out.copy(moon ? moon.dir0 : MOON_DIR).multiplyScalar(moon?.distance ?? MOON_DISTANCE);
+  if (moon?.offset) out.add(moon.offset); // (one of a pair riding together: the new world's halves)
+  return out.applyAxisAngle(MOON_AXIS, orbitAngle(t));
 }
 /** The moon's turn at time t: it is tidally locked, turning once per orbit so its long axis stays
  * pointed along the planet's pull. Writes into out (a quaternion). */
@@ -146,7 +148,7 @@ export const randomUnit = (r) => {
   return new THREE.Vector3(s * Math.cos(t), s * Math.sin(t), z);
 };
 
-function makeWaves(seed, count, f0, df, a0) {
+export function makeWaves(seed, count, f0, df, a0) {
   const r = rng(seed);
   return Array.from({ length: count }, (_, i) => {
     const k = randomUnit(r).multiplyScalar(f0 + i * df);
@@ -190,6 +192,7 @@ export function craterHeight(d) {
 const SHORE_LOW = -0.315, SHORE_HIGH = 0.166, SHORE_BLEND = 0.07; // thirds of the coastline
 export const shoreNoise = (d) => Math.sin(d.x * 3.1 + 0.5) * Math.sin(d.z * 2.7 + 1.2) + 0.5 * Math.sin(d.y * 4.3 + 2.0 + d.x * 1.3);
 const step01 = (x, a, b) => THREE.MathUtils.smoothstep(x, a, b);
+const BEACH_B = { band: 3, flat: 0.75, cliff: 0.45 };
 /** { beach, cliff, veg }: how much of each shore type a direction has (they sum to 1). */
 export function shoreType(d) {
   const n = shoreNoise(d);
@@ -202,8 +205,8 @@ float shoreCliff( vec3 d ) {
   float n = sin( d.x * 3.1 + 0.5 ) * sin( d.z * 2.7 + 1.2 ) + 0.5 * sin( d.y * 4.3 + 2.0 + d.x * 1.3 );
   return smoothstep( ${(SHORE_HIGH - SHORE_BLEND).toFixed(4)}, ${(SHORE_HIGH + SHORE_BLEND).toFixed(4)}, n );
 }
-float shoreShape( float h, vec3 d ) {
-  float c = shoreCliff( d );
+float shoreShapeK( float h, vec3 d, float k ) {
+  float c = shoreCliff( d ) * k;
   if ( c <= 0.0 ) return h;
   float v = 0.5 + 0.5 * sin( d.x * 11.0 + d.y * 7.0 + 1.3 ) * sin( d.z * 9.0 - d.x * 5.0 + 0.4 );
   float w = 0.5 + 0.5 * sin( d.y * 19.0 + d.z * 13.0 + 2.1 ) * sin( d.x * 17.0 - d.z * 7.0 + 0.9 );
@@ -215,14 +218,20 @@ float shoreShape( float h, vec3 d ) {
   float ledge = smoothstep( 0.35, 0.75, 0.5 + 0.5 * sin( d.x * 23.0 - d.y * 17.0 + 0.7 ) * sin( d.z * 21.0 + d.y * 5.0 ) );
   return h + c * rise * mix( slope1, tiered, ledge );
 }
+float shoreShape( float h, vec3 d ) { return shoreShapeK( h, d, 1.0 ); }
+float shoreShapeB( float h, vec3 d ) { // (world.js shoreShapeB)
+  float c = shoreCliff( d ), a = abs( h );
+  if ( a < ${BEACH_B.band.toFixed(3)} ) h *= 1.0 - ( 1.0 - c ) * ${BEACH_B.flat.toFixed(3)} * ( 1.0 - smoothstep( 0.0, ${BEACH_B.band.toFixed(3)}, a ) );
+  return shoreShapeK( h, d, ${BEACH_B.cliff.toFixed(3)} );
+}
 `;
 /**
  * Cliff shores: the land climbs 1.5–6 m from the water and the seabed drops away below. Along the
  * coast the height, how sharply it climbs and whether it climbs in one slope or two (with a ledge
  * between) all wander, so it reads as worn rock rather than one even wall. Same as SHORE_GLSL.
  */
-function shoreShape(h, d) {
-  const c = shoreType(d).cliff;
+function shoreShape(h, d, k = 1) {
+  const c = shoreType(d).cliff * k;
   if (c <= 0) return h;
   const v = 0.5 + 0.5 * Math.sin(d.x * 11 + d.y * 7 + 1.3) * Math.sin(d.z * 9 - d.x * 5 + 0.4); // gentle … sharp
   const w = 0.5 + 0.5 * Math.sin(d.y * 19 + d.z * 13 + 2.1) * Math.sin(d.x * 17 - d.z * 7 + 0.9); // low … high
@@ -233,6 +242,17 @@ function shoreShape(h, d) {
   const tiered = 0.55 * step01(h, 0, 0.4 * steep) + 0.45 * step01(h, 0.6 * steep, 1.3 * steep); // a ledge partway up
   const ledge = step01(0.5 + 0.5 * Math.sin(d.x * 23 - d.y * 17 + 0.7) * Math.sin(d.z * 21 + d.y * 5), 0.35, 0.75);
   return h + c * rise * (slope1 + (tiered - slope1) * ledge);
+}
+/*
+ * The new world's shores (user: too much of it was steep; some beach): where it isn't cliff, the ground
+ * near the water is flattened (its slope cut to 1 - flat at the waterline, easing back to the land's
+ * own by band m up or down), so it shelves gently into the sea as beach; and its cliffs climb only
+ * cliff of the height they do here. Same as SHORE_GLSL's shoreShapeB.
+ */
+function shoreShapeB(h, d) {
+  const c = shoreType(d).cliff, a = Math.abs(h);
+  if (a < BEACH_B.band) h *= 1 - (1 - c) * BEACH_B.flat * (1 - step01(a, 0, BEACH_B.band));
+  return shoreShape(h, d, BEACH_B.cliff);
 }
 /** The planet's ground as the waves and shores make it (before the giant's pond is deepened). */
 const rawHeight = (d) => shoreShape(PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVES, d), d);
@@ -351,7 +371,292 @@ export const DEEPEN_SCALE = POND_MIN_DEPTH; // (the texture's 1 in metres)
 
 /** The planet's ground under ground in the old way (no pond deepening): for things placed by the shape it had (flora, the marsh). */
 export const PLANET_RAW_HEIGHT = (d) => rawHeight(d) + (CRATERS.length ? craterHeight(d) : 0);
-const planetHeight = (d) => rawHeight(d) - pondDeepening(d) + (CRATERS.length ? craterHeight(d) : 0);
+const plainHeight = (d) => rawHeight(d) - pondDeepening(d) + (CRATERS.length ? craterHeight(d) : 0);
+/** The ground without the openings' funnels (for things placed before it was there: flora.js's loose rock). */
+export const PLANET_PLAIN_HEIGHT = plainHeight;
+
+/*
+ * The openings (user): at the deepest point of every large pond the floor rounds over a lip into an
+ * opening, and through it lies a pond of the new world (WORLD_B: another planet with its own land, in
+ * the same space, drawn on a layer of its own), where the floor carries on with "down" the other way.
+ * Each opening is paired with one in the other world; p.mat carries a point across, from this side's
+ * frame (a, b, u) to the other's, turned over (u to -u, and so b too, so it's a turn, not a mirror).
+ * Portal.jsx draws each opening as a window onto the other world, and Player.jsx carries the bird
+ * (and the camera) across when it passes the opening's plane.
+ *   The lip: from the waist (vertical there, so the other side's lip carries on smoothly) curving out
+ * to the lip ring, drawn on its own (Portal.jsx) over the ground, which runs just under it and blends
+ * back into the pond floor by its reach. Not round (user: irregular): waist, lip and reach all scale
+ * with the angle round the axis, each pair of openings by its own waves.
+ */
+const PORTAL_DEPTH = 16; // m below sea level: the opening's plane
+const PORTAL_WAIST = 10; // m: the opening's radius (before its shape)
+const PORTAL_LIP = 22; // m from the axis: the lip ring's outer edge
+const PORTAL_LIP_UP = 6; // m over the plane there
+const PORTAL_REACH = 36; // m: back to the pond floor by here
+const LARGE_POND = 5000; // m²: a pond this big gets an opening
+// The pull under water fades to nothing at the opening's plane, over this far either side (user: the
+// buoyancy you dive against on this side turns into the far side's, lifting you to its surface).
+const PORTAL_CALM = 6; // m
+const PORTAL_STILL = 0.2; // the least of the pull felt there (none at all would leave you hanging)
+const PORTAL_SHAPE = [[0.16, 2], [0.1, 3], [0.06, 5], [0.04, 7]]; // (amount, waves round)
+const PORTAL_KMAX = 1 + PORTAL_SHAPE.reduce((s, [k]) => s + k, 0);
+const PORTAL_SHORE = 3; // m: an opening's lip ring stays this far inside its pond's shore (user: shores untouched)
+/**
+ * How big an opening at u can be, as a share of the full size (at most 1): its lip ring, at its widest,
+ * stays PORTAL_SHORE inside the shore all round (the water at least 1 m deep). Beyond the ring the
+ * ground only eases back where the water is deep (portalCut), so the shore, its froth and what grows
+ * on it are as they were.
+ */
+function portalRoom(u, height) {
+  const a = new THREE.Vector3(0, 1, 0).cross(u).normalize(), b = new THREE.Vector3().crossVectors(u, a), d = new THREE.Vector3();
+  let room = Infinity;
+  for (let i = 0; i < 64; i++) {
+    const th = (i / 64) * Math.PI * 2;
+    for (let r = 1; r < 80; r += 1) {
+      d.copy(u).multiplyScalar(PLANET_RADIUS).addScaledVector(a, Math.cos(th) * r).addScaledVector(b, Math.sin(th) * r).normalize();
+      if (height(d) > SEA - 1) { room = Math.min(room, r); break; }
+    }
+  }
+  // (The ring is measured at the opening's plane, deeper: seen from the centre it spreads wider up at the surface.)
+  return Math.min(1, Math.max(0, room - PORTAL_SHORE) / ((PORTAL_LIP * PORTAL_KMAX * (PLANET_RADIUS + SEA)) / (PLANET_RADIUS + SEA - PORTAL_DEPTH)));
+}
+
+/**
+ * Bodies of water on a 1.5 m latitude-longitude grid (joined up by flood fill), largest first:
+ * { area (m²), dir (its deepest point), depth (m), middle (the point farthest from its shore) }.
+ */
+export function waterBodies(height) {
+  const step = 1.5 / PLANET_RADIUS, NLAT = Math.round(Math.PI / step), NLON = Math.round((2 * Math.PI) / step);
+  const dirOf = (c, o) => {
+    const i = Math.floor(c / NLON), j = c % NLON, lat = -Math.PI / 2 + ((i + 0.5) * Math.PI) / NLAT, lon = ((j + 0.5) / NLON) * 2 * Math.PI;
+    return o.set(Math.cos(lat) * Math.cos(lon), Math.sin(lat), Math.cos(lat) * Math.sin(lon));
+  };
+  const v = new THREE.Vector3(), depth = new Float32Array(NLAT * NLON);
+  for (let c = 0; c < depth.length; c++) depth[c] = SEA - height(dirOf(c, v));
+  const label = new Int32Array(depth.length).fill(-1), out = [];
+  for (let s = 0; s < depth.length; s++) {
+    if (label[s] >= 0 || depth[s] <= 0.3) continue;
+    let area = 0, deep = s;
+    const stack = [s], id = out.length;
+    label[s] = id;
+    while (stack.length) {
+      const c = stack.pop(), i = Math.floor(c / NLON), j = c % NLON;
+      area += Math.cos(-Math.PI / 2 + ((i + 0.5) * Math.PI) / NLAT) * 2.25;
+      if (depth[c] > depth[deep]) deep = c;
+      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const a = i + di;
+        if (a < 0 || a >= NLAT) continue;
+        const k = a * NLON + ((j + dj + NLON) % NLON);
+        if (label[k] < 0 && depth[k] > 0.3) { label[k] = id; stack.push(k); }
+      }
+    }
+    out.push({ area, dir: dirOf(deep, new THREE.Vector3()), depth: depth[deep], best: -1 });
+  }
+  // Each water cell's distance (in steps) from the nearest shallows (under 1 m deep), spreading out
+  // from them a cell at a time; each body's middle, the cell farthest from them.
+  const far = new Int32Array(depth.length).fill(-1), queue = [];
+  for (let c = 0; c < depth.length; c++) if (depth[c] <= 1) { far[c] = 0; queue.push(c); }
+  for (let q = 0; q < queue.length; q++) {
+    const c = queue[q], i = Math.floor(c / NLON), j = c % NLON;
+    for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const a = i + di;
+      if (a < 0 || a >= NLAT) continue;
+      const k = a * NLON + ((j + dj + NLON) % NLON);
+      if (far[k] < 0) { far[k] = far[c] + 1; queue.push(k); }
+    }
+  }
+  for (let c = 0; c < depth.length; c++) {
+    const w = out[label[c]];
+    if (w && (w.best < 0 || far[c] > far[w.best])) w.best = c;
+  }
+  for (const w of out) w.middle = dirOf(w.best, new THREE.Vector3());
+  return out.sort((a, b) => b.area - a.area);
+}
+
+/** An opening at direction u (frame a, b, u; shape: its waves' phases). Paired by linkPortals. */
+function makePortal(u, shape, size) {
+  const WAIST = PORTAL_WAIST * size, LIP = PORTAL_LIP * size, LIP_UP = PORTAL_LIP_UP * size, REACH = PORTAL_REACH * size;
+  const a = new THREE.Vector3(0, 1, 0).cross(u).normalize();
+  const b = new THREE.Vector3().crossVectors(u, a);
+  const rp = PLANET_RADIUS + SEA - PORTAL_DEPTH;
+  const C = u.clone().multiplyScalar(rp);
+  const t = new THREE.Vector3();
+  const cos = Math.cos(Math.atan((REACH * PORTAL_KMAX) / rp));
+  const scale = (th) => {
+    let k = 1;
+    for (let i = 0; i < PORTAL_SHAPE.length; i++) k += PORTAL_SHAPE[i][0] * Math.sin(PORTAL_SHAPE[i][1] * th + shape[i]);
+    return k;
+  };
+  const P = {
+    u, a, b, C, rp, shape, scale,
+    waist: WAIST, lip: LIP, reach: REACH, cos, size,
+    mat: new THREE.Matrix4(), rot: new THREE.Matrix3(), world: null, other: null,
+    /** Carried across to the other world (in place): a point, and a direction. */
+    point: (p) => p.applyMatrix4(P.mat),
+    vector: (v) => v.applyMatrix3(P.rot),
+    /** The angle round the opening's axis (0 along a, a quarter turn along b). */
+    angle: (p) => { t.copy(p).sub(C); return Math.atan2(t.dot(b), t.dot(a)); },
+    /** The opening's radius at angle th. */
+    waistAt: (th) => WAIST * scale(th),
+    /** Is p within margin of the opening, seen along its axis? */
+    inside: (p, margin) => P.across(p) < P.waistAt(P.angle(p)) + margin,
+    /** How much of the pull is felt under water here: least at the opening's plane (see PORTAL_CALM). */
+    calm: (p) => {
+      t.copy(p).sub(C);
+      const h = t.dot(u);
+      if (h > PORTAL_CALM || t.addScaledVector(u, -h).length() > LIP * PORTAL_KMAX) return 1;
+      return PORTAL_STILL + (1 - PORTAL_STILL) * THREE.MathUtils.smoothstep(Math.abs(h), 0, PORTAL_CALM);
+    },
+    /** How far p is above the opening's plane (negative: past it). */
+    above: (p) => t.copy(p).sub(C).dot(u),
+    /** How far p is from the opening's axis. */
+    across: (p) => { t.copy(p).sub(C); return t.addScaledVector(u, -t.dot(u)).length(); },
+    /** The lip's height over the plane, rho metres from the axis at angle th (rho at least the waist
+     * there): rising steeply from the plane at the waist (so it meets the other side's), uneven. */
+    lipAt: (rho, th) => {
+      const k = scale(th), w = WAIST * k, l = LIP * k;
+      const s = Math.sqrt(Math.min(1, Math.max(0, rho - w) / (l - w)));
+      const bumps = 0.9 * s * (1 - s) * (Math.sin(7 * th + 0.9 * rho + 1.7 + shape[0]) + 0.6 * Math.sin(11 * th - 0.6 * rho + 0.4 + shape[1]));
+      return LIP_UP * (1 + 0.25 * Math.sin(3 * th + 2.6 + shape[2])) * s + bumps * size;
+    },
+  };
+  return P;
+}
+/** Pair two openings: each one's mat takes its side's frame to the other's, turned over. */
+function linkPortals(A, B) {
+  B.b.negate(); // (B's frame: a, -b, so that the same angle is the same spot of the shared rim)
+  for (const [P, Q] of [[A, B], [B, A]]) {
+    const from = new THREE.Matrix4().makeBasis(P.a, P.b, P.u).transpose();
+    const to = new THREE.Matrix4().makeBasis(Q.a, Q.b, Q.u.clone().negate());
+    P.mat.makeTranslation(Q.C.x, Q.C.y, Q.C.z).multiply(to).multiply(from).multiply(new THREE.Matrix4().makeTranslation(-P.C.x, -P.C.y, -P.C.z));
+    P.rot.setFromMatrix4(P.mat);
+    P.other = Q;
+  }
+}
+/** The ground cut by the openings: inside one, a floor just past its plane (the bird always reaches
+ * the plane; the window hides the floor); round it, the lip; out to its reach, back to the floor h. */
+function portalCut(portals, d, h, sink = 0) {
+  for (const P of portals) {
+    const { u, a, b, rp } = P;
+    const c = d.x * u.x + d.y * u.y + d.z * u.z;
+    if (c < P.cos) continue;
+    const tan = Math.sqrt(Math.max(0, 1 - c * c)) / c;
+    const th = Math.atan2(d.dot(b), d.dot(a)), k = P.scale(th);
+    const W = P.waist * k, L = P.lip * k, REACH = P.reach * k;
+    if (rp * tan < W) return SEA - PORTAL_DEPTH - 0.6;
+    // Where the lip's surface is in this direction (its point, rho from the axis and z over the plane, lies along d).
+    let rho = rp * tan;
+    for (let i = 0; i < 3; i++) rho = Math.max(W, (rp + P.lipAt(rho, th)) * tan);
+    const surf = Math.hypot(rp + P.lipAt(rho, th), rho) - PLANET_RADIUS;
+    const sm = THREE.MathUtils.smoothstep;
+    const under = sink * (1 - sm(rho, L - 1, L)); // (under the lip ring, out to its edge)
+    if (rho <= L) return THREE.MathUtils.lerp(surf - under, h, sm(h, SEA - 1.5, SEA - 1)); // (a shoal inside the ring stays as it was)
+    // Beyond the ring: back to the pond floor by the reach, and not at all in shallow water (the shore stays put).
+    return THREE.MathUtils.lerp(surf, h, Math.max(sm(rho, L, REACH), sm(h, SEA - 4, SEA - 1.5)));
+  }
+  return h;
+}
+
+// The new world's land: the same kind of ground from other waves (B_SEEDS: chosen for its large ponds).
+const B_SEEDS = [13, 1000];
+export const PLANET_B_WAVES = [...makeWaves(B_SEEDS[0], 18, 3, 1.1, 4.8), ...makeWaves(B_SEEDS[1], 14, 26, 3.2, 0.7)];
+/*
+ * The new world's ocean (user): one half of it sinks (by OCEAN_DROP, easing down across a band round
+ * the planet), so a great sea fills it, its shore wandering with the land's own rises and hollows (its
+ * ponds stay, the ones near the coast opening onto it); and out in the middle of it, a cluster of
+ * islands (ISLES_B: round rises, each lifting the seabed back up above the water). Planet.jsx copies
+ * this into the water's shader (OCEAN_B_GLSL), so the two must stay alike.
+ */
+export const OCEAN_B = new THREE.Vector3(-0.328, -0.602, 0.728).normalize(); // (the side away from where J brings you up)
+export const OCEAN_DROP = 9, OCEAN_EASE = [-0.15, 0.35]; // m; dot(d, OCEAN_B) over which it sinks
+export const ISLES_B = (() => {
+  const r = rng(4747), out = [];
+  const t1 = new THREE.Vector3(0, 1, 0).cross(OCEAN_B).normalize(), t2 = OCEAN_B.clone().cross(t1);
+  for (let i = 0; i < 7; i++) {
+    const a = r() * Math.PI * 2, s = (i === 0 ? 0 : 12 + r() * 38) / PLANET_RADIUS; // (m from the middle)
+    const d = OCEAN_B.clone().addScaledVector(t1, Math.cos(a) * s).addScaledVector(t2, Math.sin(a) * s).normalize();
+    out.push({ d, r: i === 0 ? 16 : 6 + r() * 8, a: OCEAN_DROP + (i === 0 ? 6 : 2 + r() * 4) });
+  }
+  return out;
+})();
+function oceanB(d) {
+  let h = -OCEAN_DROP * step01(d.dot(OCEAN_B), OCEAN_EASE[0], OCEAN_EASE[1]);
+  for (const I of ISLES_B) {
+    const m = Math.acos(Math.min(1, d.dot(I.d))) * PLANET_RADIUS / I.r;
+    if (m < 3) h += I.a * Math.exp(-m * m);
+  }
+  return h;
+}
+const rawHeightB = (d) => shoreShapeB(PLANET_BASE_HEIGHT + sumWaves(PLANET_B_WAVES, d) + oceanB(d), d);
+
+// The openings: one in each large pond, paired largest with largest; each pair with its own shape.
+// (Paired roomiest with roomiest, so each pair is as big as it can be.)
+const byRoom = (ponds, height) => ponds.map((w) => ({ ...w, room: portalRoom(w.middle, height) })).sort((a, b) => b.room - a.room);
+const PONDS_A = byRoom(waterBodies(plainHeight).filter((w) => w.area >= LARGE_POND), plainHeight);
+const PONDS_B = byRoom(waterBodies(rawHeightB).filter((w) => w.area >= LARGE_POND), rawHeightB);
+// (The new world's ocean swallowed most of its big ponds: it takes the openings they had, as many as
+// the first world has, each at a deep spot of it with the most room, well apart from the others and
+// from the islands.)
+if (PONDS_B.length < PONDS_A.length) {
+  const r = rng(2323), spots = [];
+  const t1 = new THREE.Vector3(0, 1, 0).cross(OCEAN_B).normalize(), t2 = OCEAN_B.clone().cross(t1);
+  for (let i = 0; i < 90; i++) {
+    const a = r() * Math.PI * 2, s = (40 + r() * 90) / PLANET_RADIUS;
+    const u = OCEAN_B.clone().addScaledVector(t1, Math.cos(a) * s).addScaledVector(t2, Math.sin(a) * s).normalize();
+    if (rawHeightB(u) > SEA - OCEAN_DROP * 0.6) continue;
+    if (ISLES_B.some((I) => u.angleTo(I.d) * PLANET_RADIUS < I.r * 2.5 + 12)) continue;
+    spots.push(u);
+  }
+  const rooms = spots.map((u) => ({ middle: u, room: portalRoom(u, rawHeightB) })).sort((a, b) => b.room - a.room);
+  for (const s of rooms) {
+    if (PONDS_B.length >= PONDS_A.length) break;
+    if (PONDS_B.every((p) => p.middle.angleTo(s.middle) * PLANET_RADIUS > 45)) PONDS_B.push(s);
+  }
+  PONDS_B.sort((a, b) => b.room - a.room);
+}
+export const PORTALS_A = [], PORTALS_B = [];
+{
+  const r = rng(777);
+  for (let i = 0; i < Math.min(PONDS_A.length, PONDS_B.length); i++) {
+    const shape = PORTAL_SHAPE.map(() => r() * Math.PI * 2);
+    // (A pair is one size: the smaller pond's room, so their rims meet.)
+    // (Each in its pond's middle, the spot farthest from the shore, for the most room.)
+    const size = Math.min(PONDS_A[i].room, PONDS_B[i].room);
+    const A = makePortal(PONDS_A[i].middle, shape, size), B = makePortal(PONDS_B[i].middle, shape, size);
+    linkPortals(A, B);
+    PORTALS_A.push(A); PORTALS_B.push(B);
+  }
+}
+const planetHeight = (d) => portalCut(PORTALS_A, d, plainHeight(d));
+// (The ground's mesh runs just under the openings' lips, drawn on their own (Portal.jsx), so its
+// coarser triangles don't poke through; what you touch is the lip itself.)
+const planetShapeHeight = (d) => portalCut(PORTALS_A, d, plainHeight(d), 0.4);
+const planetBHeight = (d) => portalCut(PORTALS_B, d, rawHeightB(d));
+const planetBShapeHeight = (d) => portalCut(PORTALS_B, d, rawHeightB(d), 0.4);
+
+/** The two worlds. layer: what's drawn of each is on this layer (the camera sees its world's). */
+export const WORLD_A = { key: 'A', layer: 1, height: planetHeight, shapeHeight: planetShapeHeight, plainHeight, portals: PORTALS_A };
+export const WORLD_B = { key: 'B', layer: 2, height: planetBHeight, shapeHeight: planetBShapeHeight, plainHeight: rawHeightB, portals: PORTALS_B };
+for (const P of PORTALS_A) P.world = WORLD_A;
+for (const P of PORTALS_B) P.world = WORLD_B;
+/** Which world the bird is in (its ground, plants and moons: setBirdWorld), and the camera. */
+export const WORLDS = { bird: WORLD_A, cam: WORLD_A, ready: false }; // (ready: the start is up, "tap to play" showing: App.jsx)
+export const otherWorld = (w) => (w === WORLD_A ? WORLD_B : WORLD_A);
+/** The opening of world w nearest p (by direction). */
+export function nearestPortal(w, p) {
+  let best = w.portals[0], bd = -2;
+  const l = p.length() || 1;
+  for (const P of w.portals) { const c = p.dot(P.u) / l; if (c > bd) { bd = c; best = P; } }
+  return best;
+}
+/** Is direction d over one of world w's openings' funnels? (Nothing is planted there.) */
+export const inPortal = (d, w = WORLD_A) => w.portals.some((P) => d.dot(P.u) > P.cos);
+/** The bird (Player.jsx): obj, its model; shown, whether it's drawn at all; past, whether it's in
+ * the other world from the camera (then it's seen only through a window, Portal.jsx). */
+export const PORTAL_BIRD = { obj: null, shown: true, past: false };
+const worldListeners = [];
+/** Call fn(world) whenever the bird changes world (its plants, rocks and the like follow). */
+export const onBirdWorld = (fn) => worldListeners.push(fn);
 
 export const PLANET = {
   name: 'Planet',
@@ -359,20 +664,24 @@ export const PLANET = {
   radius: PLANET_RADIUS,
   surfaceGravity: PLANET_GRAVITY,
   height: planetHeight,
+  shapeHeight: planetShapeHeight,
   floor: -Infinity, // you walk along the seabed, under the water
 };
 
 /** A floating-island moon: its island (island.js), where it starts on the orbit, and its frame. */
-function makeMoon(name, island, dir0, X, Y, Z) {
+/* (scale: the whole moon, island and all, this many times its island's size; distance: its centre's
+ * from the planet's. Its island's own measures (island.js) stay in island metres: world.js converts.) */
+function makeMoon(name, island, dir0, X, Y, Z, scale = 1, distance = MOON_DISTANCE) {
   return {
+    scale, distance,
     name,
     isMoon: true,
     island,
     dir0,
     X, Y, Z, // the island's axes in the moon's own frame
     toMoon: new THREE.Matrix4().makeBasis(X, Y, Z),
-    reach: island.REACH + 2,
-    center: dir0.clone().multiplyScalar(MOON_DISTANCE), // moves along its orbit (see moonCenterAt)
+    reach: (island.REACH + 2) * scale, // (world metres)
+    center: dir0.clone().multiplyScalar(distance), // moves along its orbit (see moonCenterAt)
     radius: MOON_RADIUS,
     surfaceGravity: MOON_GRAVITY,
     quat: new THREE.Quaternion(), // its current turn (see moonSpinAt)
@@ -385,7 +694,7 @@ export const MOON3 = makeMoon('small moon', ISLAND3, MOON3_DIR, ISLAND_X, ISLAND
 export const MOONS = [MOON, MOON2, MOON3];
 /** Move every moon along its orbit to time t. */
 export function placeMoons(t) {
-  for (const m of MOONS) { moonCenterAt(t, m.center, m); moonSpinAt(t, m.quat); }
+  for (const m of ALL_MOONS) { moonCenterAt(t, m.center, m); moonSpinAt(t, m.quat); }
 }
 /** The moon nearest point p (by distance from its centre). */
 export function nearestMoon(p) {
@@ -395,6 +704,59 @@ export function nearestMoon(p) {
 }
 
 export const BODIES = [PLANET, ...MOONS];
+
+const MOONS_A = [...MOONS];
+/*
+ * The new world's moon (user): twice as far away as the first moon, on the same orbit a little behind
+ * where the first starts, lying the other way in the sky (its length along its path, not across it),
+ * and broken in two (user): two halves (island.js HALF_B1, HALF_B2) riding together end to end along
+ * that length, MOON_B_GAP m apart at their ends, each rolled MOON_B_ROLL about its length, opposite ways.
+ */
+const MOON_B_DIR = MOON_DIR.clone().applyAxisAngle(MOON_AXIS, -0.5);
+const MOON_B_GAP = 120, MOON_B_ROLL = THREE.MathUtils.degToRad(5);
+const ISLAND_B_X = MOON_B_DIR.clone().negate().cross(ISLAND_X).normalize(); // (along the orbit)
+function moonHalf(name, island, roll, along) {
+  const Y = MOON_B_DIR.clone().negate().applyAxisAngle(ISLAND_B_X, roll), Z = ISLAND_B_X.clone().cross(Y).normalize();
+  const m = makeMoon(name, island, MOON_B_DIR, ISLAND_B_X, Y, Z, 1, MOON_DISTANCE * 2);
+  m.offset = ISLAND_B_X.clone().multiplyScalar(along);
+  m.center.add(m.offset);
+  m.recolor = true; // (the new world's colours on its plants: Planet.jsx)
+  return m;
+}
+// (Where their ends are, along the length: the first's far end, the second's near end.)
+const B1_END = Math.max(...ISLAND_B.rimPoints(240).map((p) => p.x)), B2_END = Math.min(...ISLAND_B2.rimPoints(240).map((p) => p.x));
+const B_SEP = B1_END - B2_END + MOON_B_GAP; // centre to centre
+export const MOON_B = moonHalf('great moon', ISLAND_B, MOON_B_ROLL, -B_SEP / 2);
+export const MOON_B2 = moonHalf('great moon (far half)', ISLAND_B2, -MOON_B_ROLL, B_SEP / 2);
+// The little moon in the gap (user), at the middle of it, a little below the halves and turned askew.
+const B_MID = -B_SEP / 2 + B1_END + MOON_B_GAP / 2;
+export const MOON_B3 = moonHalf('little moon', ISLAND_B3, THREE.MathUtils.degToRad(-12), B_MID);
+MOON_B3.offset.addScaledVector(MOON_B_DIR, 6);
+MOON_B3.center.addScaledVector(MOON_B_DIR, 6);
+/** The rock debris floating in the gap, round the little moon (Planet.jsx draws it): in MOON_B's own
+ * frame (metres), each { p, size, spin }. */
+export const DEBRIS_B = (() => {
+  const r = rng(8888), out = [];
+  for (let i = 0; i < 35; i++) { // (spread along the whole gap, sparse: user)
+    const x = B1_END + 2 + r() * (MOON_B_GAP - 4);
+    const p = new THREE.Vector3(x, -10 + (r() - 0.5) * 26, (r() - 0.5) * 30);
+    out.push({ p, size: 0.6 + r() ** 2.2 * 5, spin: new THREE.Euler(r() * 6.3, r() * 6.3, r() * 6.3), shape: Math.floor(r() * 6) });
+  }
+  return out;
+})();
+const ALL_MOONS = [...MOONS_A, MOON_B, MOON_B2, MOON_B3];
+/** The bird goes into world w: the planet's ground is w's from now on, and its moons (the new
+ * world's: none yet). Everything listening (onBirdWorld) follows: plants, rocks, creatures. */
+export function setBirdWorld(w) {
+  if (WORLDS.bird === w) return;
+  WORLDS.bird = w;
+  PLANET.height = w.height;
+  MOONS.length = 0;
+  MOONS.push(...(w === WORLD_A ? MOONS_A : [MOON_B, MOON_B2, MOON_B3]));
+  BODIES.length = 0;
+  BODIES.push(PLANET, ...MOONS);
+  for (const fn of worldListeners) fn(w);
+}
 
 /** The ground's real slope direction (surface normal) under direction d, from the height function. */
 export function surfaceNormal(body, d, out = new THREE.Vector3()) {
@@ -416,11 +778,11 @@ const mu = new THREE.Vector3();
 const mUnspin = new THREE.Quaternion();
 export const islandToWorld = (v, out, point, moon = MOON) => {
   out.copy(moon.X).multiplyScalar(v.x).addScaledVector(moon.Y, v.y).addScaledVector(moon.Z, v.z).applyQuaternion(moon.quat);
-  return point ? out.add(moon.center) : out;
+  return point ? out.multiplyScalar(moon.scale).add(moon.center) : out; // (directions aren't scaled)
 };
 /** World point p in a moon's island frame (metres). Writes into out. */
 export const worldToIsland = (p, out, moon = MOON) => {
-  zq.copy(p).sub(moon.center).applyQuaternion(mUnspin.copy(moon.quat).invert());
+  zq.copy(p).sub(moon.center).applyQuaternion(mUnspin.copy(moon.quat).invert()).divideScalar(moon.scale);
   return out.set(zq.dot(moon.X), zq.dot(moon.Y), zq.dot(moon.Z));
 };
 
@@ -442,8 +804,9 @@ export function groundFrame(body, p, out) {
   }
   const I = body.island;
   mUnspin.copy(body.quat).invert();
-  mq.copy(p).sub(body.center);
-  const far = mq.length() - body.reach; // well clear of it: skip measuring its ground exactly
+  const s = body.scale;
+  mq.copy(p).sub(body.center).divideScalar(s);
+  const far = mq.length() - body.reach / s; // well clear of it: skip measuring its ground exactly
   mq.applyQuaternion(mUnspin);
   mi.set(mq.dot(body.X), mq.dot(body.Y), mq.dot(body.Z));
   I.core(mi, mc);
@@ -462,6 +825,7 @@ export function groundFrame(body, p, out) {
   }
   islandToWorld(mc, out.origin, true, body);
   islandToWorld(mu, out.dir, false, body);
+  out.r *= s; out.ground *= s; // (island metres → world)
   return out;
 }
 /*
@@ -480,8 +844,10 @@ const smooth01 = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b -
 export function islandOverTop(p, moon = MOON) {
   zq.copy(p).sub(moon.center);
   if (zq.lengthSq() > (moon.reach + 90) ** 2) return null;
-  zq.applyQuaternion(mUnspin.copy(moon.quat).invert());
-  return moon.island.overTop(mi.set(zq.dot(moon.X), zq.dot(moon.Y), zq.dot(moon.Z)));
+  zq.applyQuaternion(mUnspin.copy(moon.quat).invert()).divideScalar(moon.scale);
+  const o = moon.island.overTop(mi.set(zq.dot(moon.X), zq.dot(moon.Y), zq.dot(moon.Z)));
+  if (o && moon.scale !== 1) o.h *= moon.scale;
+  return o;
 }
 /** A moon's "up" (out of its planted top) in the world right now. Writes into out. */
 export const islandUp = (out, moon = MOON) => out.copy(moon.Y).applyQuaternion(moon.quat);
@@ -518,7 +884,7 @@ const BEAM_SOFT = 0.03; // of the way out to the rim
 const pcI = new THREE.Vector3(), bq = new THREE.Vector3();
 function inBeam(m, q) {
   // The planet's centre in the island's frame (straight out of its planted top: it's tidally locked).
-  pcI.copy(PLANET.center).sub(m.center).applyQuaternion(mUnspin);
+  pcI.copy(PLANET.center).sub(m.center).applyQuaternion(mUnspin).divideScalar(m.scale);
   pcI.set(pcI.dot(m.X), pcI.dot(m.Y), pcI.dot(m.Z));
   // Follow the line from the planet's centre through q to the ground's level, and see whether it
   // comes down inside the rim there. (The ground's height there isn't known until we know where
@@ -540,7 +906,7 @@ function inBeam(m, q) {
 export function inMoonBeam(p) {
   let best = 0;
   for (const m of MOONS) {
-    zq.copy(p).sub(m.center).applyQuaternion(mUnspin.copy(m.quat).invert());
+    zq.copy(p).sub(m.center).applyQuaternion(mUnspin.copy(m.quat).invert()).divideScalar(m.scale);
     best = Math.max(best, inBeam(m, mi.set(zq.dot(m.X), zq.dot(m.Y), zq.dot(m.Z))));
   }
   return best;
@@ -554,14 +920,15 @@ export function gravityAt(p, out) {
   for (const m of MOONS) {
     zq.copy(p).sub(m.center);
     if (zq.lengthSq() >= (m.reach + 200) ** 2) continue;
-    zq.applyQuaternion(mUnspin.copy(m.quat).invert());
+    zq.applyQuaternion(mUnspin.copy(m.quat).invert()).divideScalar(m.scale);
     const pull = m.island.topPull(mi.set(zq.dot(m.X), zq.dot(m.Y), zq.dot(m.Z)), gUp);
+    const pd = pull.dist * m.scale, ph = pull.h * m.scale; // (island metres → world)
     const beam = inBeam(m, mi);
-    moonish = Math.max(moonish, beam * (1 - smooth01(EARTH_NEAR_MOON, EARTH_FAR_MOON, pull.dist)));
+    moonish = Math.max(moonish, beam * (1 - smooth01(EARTH_NEAR_MOON * m.scale, EARTH_FAR_MOON * m.scale, pd)));
     // On the planted side only (the underside doesn't pull), and only inside its beam: the column
     // from its rim down to the planet (so stepping off the rim lets you go).
-    const above = smooth01(-4, 0, pull.h) * beam;
-    const k = pull.dist / ISLAND_PULL_FALLOFF;
+    const above = smooth01(-4, 0, ph) * beam;
+    const k = pd / (ISLAND_PULL_FALLOFF * m.scale);
     const mag = (MOON_GRAVITY * above) / (1 + k * k);
     // Island frame → world.
     gw.set(0, 0, 0).addScaledVector(m.X, gUp.x * mag).addScaledVector(m.Y, gUp.y * mag).addScaledVector(m.Z, gUp.z * mag);

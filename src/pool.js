@@ -2,9 +2,9 @@
 // the marsh around the first giant's nest: where they are, for the crocodiles (Crocodiles.jsx) and the
 // reeds (Marsh.jsx).
 import * as THREE from 'three';
-import { PLANET, SEA, PLANET_RAW_HEIGHT } from './world.js';
+import { PLANET, SEA, PLANET_RAW_HEIGHT, PLANET_PLAIN_HEIGHT, inPortal } from './world.js';
 
-const depthAt = (dir) => SEA - PLANET.height(dir);
+const depthAt = (dir) => SEA - PLANET_PLAIN_HEIGHT(dir); // (without the edge's funnel: world.js PORTAL)
 const BAND_OUT = 5; // m: how far out of its pond the giant may come after the bird
 
 /**
@@ -31,13 +31,15 @@ function giantsPools() {
   let id = 0;
   for (let s = 0; s < depth.length; s++) {
     if (label[s] >= 0 || depth[s] <= 0.3) continue;
-    let area = 0, deep = s;
+    let area = 0, deep = s, nest = -1; // (nest: the deepest spot clear of an opening's funnel, world.js)
+    const q = new THREE.Vector3();
     const stack = [s];
     label[s] = id;
     while (stack.length) {
       const c = stack.pop(), i = Math.floor(c / NLON), j = c % NLON;
       area += Math.cos(-Math.PI / 2 + ((i + 0.5) * Math.PI) / NLAT);
       if (depth[c] > depth[deep]) deep = c;
+      if ((nest < 0 || depth[c] > depth[nest]) && !inPortal(dirOf(c, q))) nest = c;
       for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const a = i + di;
         if (a < 0 || a >= NLAT) continue;
@@ -45,13 +47,13 @@ function giantsPools() {
         if (label[k] < 0 && depth[k] > 0.3) { label[k] = id; stack.push(k); }
       }
     }
-    bodies.push({ id, area, deep });
+    bodies.push({ id, area, deep, nest: nest >= 0 ? nest : deep });
     id++;
   }
   bodies.sort((a, b) => b.area - a.area);
   const rest = bodies.slice(1).sort((a, b) => depth[b.deep] - depth[a.deep]);
   const body = (dir) => label[cell(dir)];
-  return [bodies[0], rest[0]].map(({ id, deep }) => pondOf(id, deep));
+  return [bodies[0], rest[0]].map(({ id, nest }) => pondOf(id, nest));
 
   function pondOf(best, nest) {
   // How far each cell is from the pond (0 in it), out to BAND_OUT past its edge: a spread outward

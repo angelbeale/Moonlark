@@ -12,11 +12,11 @@
 const ask = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search);
 const want = !!ask && !ask.has('fresh') && (import.meta.env?.PROD || ask.has('baked'));
 
-async function load() {
+async function load(file = 'placements.bin', early = window.placementsFetch) {
   try {
     if (typeof DecompressionStream === 'undefined') return null;
     // (Already on its way if the page started it: vite.config.js.)
-    const res = await (window.placementsFetch || fetch(new URL('placements.bin', document.baseURI)));
+    const res = await (early || fetch(new URL(file, document.baseURI)));
     if (!res.ok) return null;
     const buf = await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     return readParts(buf);
@@ -55,3 +55,13 @@ export function writeParts(parts) {
 }
 
 export const BAKED = want ? await load() : null;
+/*
+ * The new world's placings are a file of their own (placementsB.bin), fetched only once the start is
+ * up (Planet.jsx AfterStart waits for it): the download before "tap to play" is no bigger than before
+ * the new world was added. Resolves once they're in BAKED (or at once, if there's nothing to fetch).
+ */
+let bakedB = null;
+export function loadBakedB() {
+  if (!bakedB) bakedB = !want || !BAKED ? Promise.resolve() : load('placementsB.bin', null).then((b) => { if (b) Object.assign(BAKED, b); });
+  return bakedB;
+}

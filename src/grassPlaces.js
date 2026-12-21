@@ -2,11 +2,12 @@
 // the patches they're drawn in. No React here, so scripts/bake.mjs can work it all out in advance
 // (see baked.js); the game reads it from there, and works it out itself only if that's missing.
 import * as THREE from 'three';
-import { PLANET, SEA, rng, randomUnit } from './world.js';
-import { slopeAt, forestNoise, LONE_BUSHES } from './flora.js';
+import { PLANET, SEA, rng, randomUnit, WORLD_A } from './world.js';
+import { slopeAt, forestNoise, LONE_BUSHES, worldFlora } from './flora.js';
 import { zones } from './canopy.js';
-import { planetColor } from './groundColor.js';
+import { planetColor, planetColorB } from './groundColor.js';
 import { BAKED } from './baked.js';
+import { clusters } from './clusters.js';
 
 const TUFTS = 170000; // at most
 const TRIES = 900000; // random spots looked at (about 7 per square metre): how thick the grass is
@@ -54,7 +55,7 @@ export function grassChance(d, h, slope) {
 }
 
 /** Where the grass grows (see grassChance and grassRegion), and how tall. */
-function placeTufts() {
+function placeTufts(lone = LONE_BUSHES) {
   const r = rng(8080);
   const out = [];
   /** The tuft at d, or null: on bare ground, or by chance. */
@@ -96,7 +97,7 @@ function placeTufts() {
   // A patch of grass where each lone bush would have stood (flora.js), 3–5 m across and wider for a
   // bigger bush: tall in the middle, shorter toward its edge, filling in what grass isn't already there.
   const tw = new THREE.Vector3();
-  for (const b of LONE_BUSHES) {
+  for (const b of lone) {
     const R = 1.6 + 1.1 * b.scale.x;
     t1.set(0, 1, 0).cross(b.dir);
     if (t1.lengthSq() < 1e-6) t1.set(1, 0, 0);
@@ -124,10 +125,45 @@ function placeTufts() {
  * colour goes: grass grows only where the slope is too gentle to show rock).
  *   [{ tufts: [{ d, h, scale, twist, pick, green }], ground: Float32Array (rgb per tuft) }]
  */
-export function grassPatches() {
+export function grassPatches(w = WORLD_A) {
+  if (w !== WORLD_A && BAKED?.grassB) return decodeGrass(BAKED.grassB); // (worked out in advance: scripts/bake.mjs)
+  if (w !== WORLD_A) {
+    // The new world's (world.js WORLD_B): on its ground, round its lone bushes, in its colours.
+    const height = PLANET.height;
+    PLANET.height = w.height;
+    try { return patchesOf(clusterTufts(w), planetColorB); } finally { PLANET.height = height; }
+  }
   if (BAKED?.grass) return decodeGrass(BAKED.grass);
+  return patchesOf(placeTufts(), planetColor);
+}
+/**
+ * The new world's grass (user): only in its clusters of trees and shrubs (clusters.js), and thicker
+ * than this world's (CLUSTER_TUFTS), each tuft a random spot near a random plant of a cluster, kept
+ * as likely as the spot is in it; tallest in the middle of a cluster.
+ */
+const CLUSTER_TUFTS = 230000;
+function clusterTufts(w) {
+  const C = clusters(w), r = rng(8081), out = [];
+  const t1 = new THREE.Vector3(), t2 = new THREE.Vector3();
+  for (let i = 0; i < CLUSTER_TUFTS * 3 && out.length < CLUSTER_TUFTS && C.plants.length; i++) {
+    const p = C.plants[Math.floor(r() * C.plants.length)];
+    t1.set(0, 1, 0).cross(p.dir);
+    if (t1.lengthSq() < 1e-6) t1.set(1, 0, 0);
+    t1.normalize();
+    t2.crossVectors(p.dir, t1);
+    const a = r() * Math.PI * 2, dist = (C.radius * Math.sqrt(r())) / PLANET.radius;
+    const d = p.dir.clone().addScaledVector(t1, Math.cos(a) * dist).addScaledVector(t2, Math.sin(a) * dist).normalize();
+    const k = C.at(d);
+    if (r() > k) continue;
+    const h = PLANET.height(d);
+    if (h < SEA + 0.25 || slopeAt(PLANET, d) > 0.5) continue;
+    out.push({ d, h, scale: TALL * THREE.MathUtils.lerp(0.45, 1, k) * (0.75 + r() * 0.5), twist: r() * Math.PI * 2, pick: r(), green: 1 });
+  }
+  return out;
+}
+function patchesOf(placed, colorFn) {
   const map = new Map();
-  for (const t of placeTufts()) {
+  for (const t of placed) {
     const key = `${Math.round(t.d.x * CELLS)},${Math.round(t.d.y * CELLS)},${Math.round(t.d.z * CELLS)}`;
     if (!map.has(key)) map.set(key, []);
     map.get(key).push(t);
@@ -137,7 +173,7 @@ export function grassPatches() {
   return [...map.values()].map((tufts) => {
     for (let i = tufts.length - 1; i > 0; i--) { const j = Math.floor(shuffle() * (i + 1)); [tufts[i], tufts[j]] = [tufts[j], tufts[i]]; }
     const ground = new Float32Array(tufts.length * 3);
-    tufts.forEach((t, i) => planetColor(c, t.h, 0, t.d).multiplyScalar(0.92).toArray(ground, i * 3));
+    tufts.forEach((t, i) => colorFn(c, t.h, 0, t.d).multiplyScalar(0.92).toArray(ground, i * 3));
     return { tufts, ground };
   });
 }

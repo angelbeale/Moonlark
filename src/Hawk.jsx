@@ -33,7 +33,7 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 // clip, built into eagle.glb from the pack in Blender (the .blend's model and materials, the in-place
 // animations, web-sized textures).
 const MODEL_URL = `${import.meta.env.BASE_URL}models/eagle.glb`;
-import { PLANET, SEA, SUN_DIR, WORLD_TIME, rng, inMoonBeam, nearestMoon } from './world.js';
+import { PLANET, SEA, SUN_DIR, WORLD_TIME, rng, inMoonBeam, nearestMoon, WORLDS, WORLD_A } from './world.js';
 import { GLOW } from './glow.js';
 import { THREAT } from './threats.js';
 import { COLLIDERS } from './flora.js';
@@ -1778,6 +1778,8 @@ function HawkModel() {
       place(THREAT.player);
     }
     if (THREAT.paused) return;
+    // No hawk in the new world (user): it waits, as it was, while the bird is there.
+    if (WORLDS.bird !== WORLD_A) { THREAT.hawkNear = 0; THREAT.hawkEdge.a = 0; return; }
     H.cam.copy(camera.position);
     H.camRight.setFromMatrixColumn(camera.matrixWorld, 0);
     const dt = Math.min(frameDt, 0.1);

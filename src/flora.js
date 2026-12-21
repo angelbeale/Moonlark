@@ -2,7 +2,7 @@
 // broadleaf/birch/pine forest in the lowlands (denser in forest patches), pines, birches and
 // dead snags higher up, bare rock on steep and alpine ground, and boulders on the moon.
 import * as THREE from 'three';
-import { PLANET, SEA, rng, randomUnit, shoreType, PLANET_RAW_HEIGHT, startDirection } from './world.js';
+import { PLANET, SEA, rng, randomUnit, shoreType, PLANET_RAW_HEIGHT, PLANET_PLAIN_HEIGHT, inPortal, startDirection, WORLD_A, WORLD_B, onBirdWorld } from './world.js';
 import { forestNoise, canopyMask, zones } from './canopy.js';
 import { gardenGreenAt } from './places.js';
 import { inMarsh } from './pool.js';
@@ -302,7 +302,8 @@ function placedOnRawGround() {
 const FRESH = !BAKED?.flora;
 export const FLORA = (FRESH ? placedOnRawGround() : decodeFlora(BAKED.flora)) // the island moon's plants are its own (see IslandPlants.jsx)
   .filter((t) => !(t.body === PLANET && REMOVED.some((d) => d.angleTo(t.dir) < 1e-4)))
-  .filter((t) => !(t.body === PLANET && /ush|twig/.test(t.species) && gardenGreenAt(t.dir) > 0.05));
+  .filter((t) => !(t.body === PLANET && /ush|twig/.test(t.species) && gardenGreenAt(t.dir) > 0.05))
+  .filter((t) => !(t.body === PLANET && inPortal(t.dir))); // (nothing over the edge's funnel: world.js PORTAL)
 
 /*
  * Loose rock at the foot of the steep, bare earth (Planet.jsx EARTH_GLSL), as if erosion had bared it
@@ -448,11 +449,19 @@ function coverFaces(planted, out, free, add, feet) {
   }
   for (const d of faces) if (r() < FACE.shrubsUp) shrub(d, 0.8 + r() * 0.6);
 }
-if (FRESH) FLORA.push(...generateScree(FLORA));
-// Rocks on the faces are darker, like the damp earth round them; down at the foot they pale again.
-if (FRESH) for (const t of FLORA) {
-  if (t.body === PLANET && ROCKS.has(t.species)) t.tint *= (t.scree ? 0.62 : 1) * (1 - 0.5 * THREE.MathUtils.smoothstep(slopeAt(PLANET, t.dir), 0.4, 0.7));
+// (Placed by the ground's shape without the edge's funnel, so its random choices come out as before.)
+if (FRESH) {
+  const height = PLANET.height;
+  PLANET.height = PLANET_PLAIN_HEIGHT;
+  try { FLORA.push(...generateScree(FLORA).filter((t) => !inPortal(t.dir))); } finally { PLANET.height = height; } // (none in an opening's funnel either)
 }
+// Rocks on the faces are darker, like the damp earth round them; down at the foot they pale again.
+function tintRocks(list) {
+  for (const t of list) {
+    if (t.body === PLANET && ROCKS.has(t.species)) t.tint *= (t.scree ? 0.62 : 1) * (1 - 0.5 * THREE.MathUtils.smoothstep(slopeAt(PLANET, t.dir), 0.4, 0.7));
+  }
+}
+if (FRESH) tintRocks(FLORA);
 /*
  * Bushes standing on their own, away from any cluster of trees and bushes, are not drawn (they cost
  * far more to draw than grass): a patch of grass grows in their place instead (Grass.jsx). They stay
@@ -460,12 +469,12 @@ if (FRESH) for (const t of FLORA) {
  * (The cliffs' shrubs are left as they are.)
  */
 const LONE_NEAR = 5, LONE_FEW = 2; // m; fewer neighbours than this within it: on its own
-if (FRESH) {
+function markLone(list) {
   const BUSHES = new Set(['bush', 'flowerBush', 'twig']);
   const CLUMP = new Set(['bush', 'flowerBush', 'twig', 'cliffBush', 'broadleaf', 'tall', 'savanna', 'stonePine']);
   const cell = (p) => Math.floor(p.x / LONE_NEAR) + ',' + Math.floor(p.y / LONE_NEAR) + ',' + Math.floor(p.z / LONE_NEAR);
   const grid = new Map();
-  const plants = FLORA.filter((t) => t.body === PLANET && CLUMP.has(t.species));
+  const plants = list.filter((t) => t.body === PLANET && CLUMP.has(t.species));
   for (const t of plants) { const k = cell(t.base); if (!grid.has(k)) grid.set(k, []); grid.get(k).push(t); }
   for (const t of plants) {
     if (!BUSHES.has(t.species)) continue;
@@ -477,14 +486,15 @@ if (FRESH) {
     if (n < LONE_FEW) t.lone = true;
   }
 }
+if (FRESH) markLone(FLORA);
 /*
  * The shrub layer under the trees in the green zones, thinned (user): fewer, bigger bushes, with
  * grass between them (Grass.jsx grassChance). The rest stay in the list, marked thinned and not drawn.
  */
 const LAYER_KEEP = 0.3, LAYER_GROW = 1.45;
-if (FRESH) {
+function thinLayer(list) {
   const r = rng(6464);
-  for (const t of FLORA) {
+  for (const t of list) {
     if (!t.layer || t.lone) continue;
     if (r() >= LAYER_KEEP) { t.thinned = true; continue; }
     t.scale.multiplyScalar(LAYER_GROW);
@@ -492,6 +502,7 @@ if (FRESH) {
     t.height *= LAYER_GROW;
   }
 }
+if (FRESH) thinLayer(FLORA);
 /** The lone bushes (not drawn): where Grass.jsx grows a patch of grass instead. */
 export const LONE_BUSHES = FLORA.filter((t) => t.lone);
 export { forestNoise, slopeAt };
@@ -499,13 +510,135 @@ export { forestNoise, slopeAt };
 /** Things you bump into: tree trunks and sizeable rocks. */
 export const COLLIDERS = FLORA.filter((it) => it.radius > 0.15);
 
+/**
+ * The new world's planting (world.js WORLD_B): the same steps on its own ground, worked out when first
+ * wanted (flora(w)). The bird's world's things to bump into are COLLIDERS (swapped as it crosses).
+ */
+const FLORA_OF = new Map([[WORLD_A, FLORA]]);
+/*
+ * The new world's rock gardens (user): at the heart of each broad stretch of land (the dry points
+ * farthest from any water, found on a lat-long grid, CORE_APART m apart at least: its land is one
+ * piece, so each lobe of it gets its own), tall rocks standing on end, one far taller
+ * than the rest, packed against each other and a stone pine. Whatever stood there is cleared for them. PLANET.height must be the world's.
+ */
+const CORE_CELL = 1.5; // m: the grid
+const CORE_DEEP = 14; // m from water at least
+const CORE_APART = 70; // m between gardens at least
+const GARDEN_CLEAR = 16; // m round the heart: cleared for the garden
+function landCores() {
+  const R = PLANET.radius, NLAT = Math.round((Math.PI * R) / CORE_CELL), NLON = Math.round((2 * Math.PI * R) / CORE_CELL);
+  const N = NLAT * NLON, land = new Uint8Array(N), dist = new Int32Array(N).fill(-1), dirOf = (i) => {
+    const lat = -Math.PI / 2 + ((Math.floor(i / NLON) + 0.5) * Math.PI) / NLAT, lon = (((i % NLON) + 0.5) / NLON) * 2 * Math.PI;
+    return new THREE.Vector3(Math.cos(lat) * Math.cos(lon), Math.sin(lat), Math.cos(lat) * Math.sin(lon));
+  };
+  const q = new Int32Array(N);
+  let qh = 0, qt = 0;
+  for (let i = 0; i < N; i++) {
+    land[i] = PLANET.height(dirOf(i)) > SEA ? 1 : 0;
+    if (!land[i]) { dist[i] = 0; q[qt++] = i; }
+  }
+  const nbrs = (i, f) => {
+    const a = Math.floor(i / NLON), b = i % NLON;
+    for (const [da, db] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const aa = a + da;
+      if (aa < 0 || aa >= NLAT) continue;
+      // (a row's cells shrink toward the poles: step over as many as make one cell's width)
+      const k = db ? Math.max(1, Math.round(1 / Math.max(0.05, Math.cos(-Math.PI / 2 + ((a + 0.5) * Math.PI) / NLAT)))) : 1;
+      f(aa * NLON + (((b + db * k) % NLON) + NLON) % NLON);
+    }
+  };
+  // Distance from water (in cells), out from every water cell at once.
+  while (qh < qt) { const i = q[qh++]; nbrs(i, (j) => { if (dist[j] < 0) { dist[j] = dist[i] + 1; q[qt++] = j; } }); }
+  // The deepest cells first, each kept if it's CORE_APART from every one kept before.
+  const deep = [];
+  for (let i = 0; i < N; i++) if (dist[i] * CORE_CELL >= CORE_DEEP) deep.push(i);
+  deep.sort((a, b) => dist[b] - dist[a]);
+  const cores = [], cosApart = Math.cos(CORE_APART / R);
+  for (const i of deep) {
+    const d = dirOf(i);
+    if (cores.every((c) => c.dir.dot(d) < cosApart)) cores.push({ dir: d, depth: dist[i] * CORE_CELL });
+  }
+  return cores;
+}
+function rockGardens(out) {
+  const r = rng(6060);
+  const cores = landCores();
+  const keep = out.filter((t) => !cores.some((c) => t.dir.angleTo(c.dir) * PLANET.radius < GARDEN_CLEAR));
+  out.length = 0;
+  out.push(...keep);
+  for (const c of cores) {
+    const [t1, t2] = tangents(c.dir);
+    const at = (dist, a) => c.dir.clone().addScaledVector(t1, (Math.cos(a) * dist) / PLANET.radius).addScaledVector(t2, (Math.sin(a) * dist) / PLANET.radius).normalize();
+    // The tree: a stone pine (its needles in flat, level pads), of the usual size (user), at the middle.
+    const tree = makeItem('stonePine', PLANET, at(r() * 1.5, r() * Math.PI * 2), r, 0.85 + r() * 0.35);
+    tree.lean = 0.04 * (r() * 2 - 1);
+    out.push(tree);
+    // The rocks, standing on end (user): one far taller than the rest right against the tree, the
+    // others packed in against it, the tree and each other (user): each set touching one already
+    // placed, its footprint just meeting that one's, and not too far into any other's.
+    const group = [{ dir: tree.dir, foot: 1.2 }]; // (the trunk's footprint, m)
+    const n = 5 + Math.floor(r() * 4);
+    for (let i = 0; i <= n; i++) {
+      const big = i === 0;
+      const s = big ? 3.2 + r() * 0.6 : 1.8 + r() * 1.1;
+      const tall = big ? 3.4 + r() * 0.8 : 1.1 + r() * 1.3, wide = 0.7 + r() * 0.25, deep = 0.7 + r() * 0.25;
+      const foot = SPECIES.desertBoulder.collide * s * Math.max(wide, deep);
+      let d = null;
+      for (let tries = 0; tries < 40 && !d; tries++) {
+        const next = big ? group[0] : group[Math.floor(r() * group.length)];
+        const [u1, u2] = tangents(next.dir), ang = r() * Math.PI * 2, gap = (next.foot + foot) * 0.85;
+        const c = next.dir.clone().addScaledVector(u1, (Math.cos(ang) * gap) / PLANET.radius).addScaledVector(u2, (Math.sin(ang) * gap) / PLANET.radius).normalize();
+        if (group.every((g) => g === next || c.angleTo(g.dir) * PLANET.radius > (g.foot + foot) * 0.7)) d = c;
+      }
+      if (!d) continue;
+      const it = makeItem('desertBoulder', PLANET, d, r, s);
+      it.scale.set(s * wide, s * tall, s * deep);
+      it.lean = (big ? 0.05 : 0.14) * (r() * 2 - 1);
+      it.sink = SINK.desertBoulder * s * tall * 0.6;
+      it.radius = foot;
+      it.height = s * tall * 0.9;
+      it.garden = true;
+      out.push(it);
+      group.push({ dir: d, foot });
+    }
+  }
+}
+const TREES_B = new Set(['broadleaf', 'birch', 'pine', 'spreader', 'palm', 'dead', 'giant', 'tall', 'savanna', 'stonePine']);
+export function worldFlora(w) {
+  if (FLORA_OF.has(w)) return FLORA_OF.get(w);
+  // (The new world's, worked out in advance like this one's (scripts/bake.mjs), when the file has it.)
+  if (w === WORLD_B && BAKED?.floraB) { const out = decodeFlora(BAKED.floraB); FLORA_OF.set(w, out); return out; }
+  const height = PLANET.height;
+  let out;
+  try {
+    PLANET.height = w.plainHeight;
+    // (The new world has half the trees: every other one, at random, goes: user.)
+    const r = rng(4242);
+    out = generatePlanet().filter((t) => t.body === PLANET && !inPortal(t.dir, w) && !(TREES_B.has(t.species) && r() < 0.5));
+    out.push(...generateScree(out).filter((t) => !inPortal(t.dir, w)));
+    for (const it of out) it.base.copy(it.dir).multiplyScalar(PLANET.radius + w.height(it.dir));
+    PLANET.height = w.height;
+    tintRocks(out);
+    markLone(out);
+    thinLayer(out);
+    if (w !== WORLD_A) rockGardens(out);
+  } finally { PLANET.height = height; }
+  FLORA_OF.set(w, out);
+  return out;
+}
+const COLLIDERS_A = [...COLLIDERS];
+onBirdWorld((w) => {
+  COLLIDERS.length = 0;
+  COLLIDERS.push(...(w === WORLD_A ? COLLIDERS_A : worldFlora(w).filter((it) => it.radius > 0.15)));
+});
+
 /*
  * Saved compactly (scripts/bake.mjs): each field for every item in turn. Directions to 1/32767 (3 mm
  * on the ground) and heights to the millimetre; sizes to 1/8000, angles to 1/65535 of a turn, tints and the like to a few parts in 100,000.
  */
 // (Functions, not constants: FLORA is decoded above, before constants down here would be set.)
 function KINDS() { return Object.keys(SPECIES); }
-function FLAGS() { return ['scree', 'layer', 'lone', 'thinned']; }
+function FLAGS() { return ['scree', 'layer', 'lone', 'thinned', 'garden']; }
 const TURN = Math.PI * 2;
 export function encodeFlora(items) {
   const n = items.length;

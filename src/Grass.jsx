@@ -5,7 +5,7 @@ import { useLayoutEffect, useMemo, useRef } from 'react';
 import { addTunnel, updateGrassEnemies, GRASS_PART_GLSL } from './leafSway.js';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { PLANET, CRATERS, rng } from './world.js';
+import { PLANET, CRATERS, rng, WORLD_A } from './world.js';
 import { grassPatches, grassChance, grassRegion } from './grassPlaces.js';
 
 export { grassChance, grassRegion }; // (GroundFuzz.jsx reads grassChance from here)
@@ -25,11 +25,14 @@ const grassDensity = (d) => (GRASS_MIN + (1 - GRASS_MIN) * (1 - THREE.MathUtils.
 const BASE = new THREE.Color('#6e5530');
 const ROOT = 0.55; // how far up a blade (of 1) the ground's colour reaches
 const TIP = new THREE.Color('#f2dfa6');
+// (The new world's blades: the very green of its ground, root to tip: user.)
+const GREEN_BASE = new THREE.Color('#7a8459'), GREEN_TIP = new THREE.Color('#7a8459');
+const GRASS_WHITE = ['#ffffff', '#f8f8f8', '#f2f2f2'].map((h) => new THREE.Color(h));
 const GRASS_DRY = ['#ffffff', '#f3e9d6', '#e9dcc0', '#fff4dc'].map((h) => new THREE.Color(h));
 const GRASS_GREEN = ['#b7c48a', '#a4b47a', '#c5c98e'].map((h) => new THREE.Color(h));
 
 /** The moons' tuft: nine thin blades fanning out from one spot and curving outward, height 1. far: a simpler one, fewer and wider blades. */
-function tuftGeometry(far = false) {
+function tuftGeometry(far = false, base = BASE, tip = TIP) {
   const r = rng(3);
   const BLADES = far ? 5 : 9, SEGS = far ? 2 : 4, WIDE = far ? 1.7 : 1;
   const pos = [], col = [], idx = [];
@@ -48,7 +51,7 @@ function tuftGeometry(far = false) {
       const half = w * (1 - f * 0.92);
       const cx = dx * out, cz = dz * out;
       pos.push(cx - dz * half, y, cz + dx * half, cx + dz * half, y, cz - dx * half);
-      c.copy(BASE).lerp(TIP, Math.pow(f, 0.7));
+      c.copy(base).lerp(tip, Math.pow(f, 0.7));
       col.push(c.r, c.g, c.b, c.r, c.g, c.b);
     }
     for (let s = 0; s < SEGS; s++) {
@@ -138,7 +141,7 @@ export function updateGrassForCraters() {
 }
 
 /** One patch of grass: its own instanced mesh, so it can be thinned and skipped by distance. */
-function GrassPatch({ near, far, material, tufts, ground, patchRef }) {
+function GrassPatch({ near, far, material, tufts, ground, patchRef, home }) {
   const ref = useRef();
   // Each tuft's rank: its place in the (random) list. Both shapes (the blades themselves are shared by every patch).
   const shapes = useMemo(() => {
@@ -169,7 +172,7 @@ function GrassPatch({ near, far, material, tufts, ground, patchRef }) {
       sc.set(t.scale * 0.8, t.scale, t.scale * 0.8);
       mesh.setMatrixAt(i, m.compose(pos, q, sc));
       // As on the island: pale straw on open ground, greener where the trees grow.
-      const list = t.green > 0.4 ? GRASS_GREEN : GRASS_DRY;
+      const list = !home ? GRASS_WHITE : t.green > 0.4 ? GRASS_GREEN : GRASS_DRY;
       mesh.setColorAt(i, c.copy(list[Math.floor(t.pick * list.length)]));
     });
     mesh.instanceMatrix.needsUpdate = true;
@@ -178,23 +181,28 @@ function GrassPatch({ near, far, material, tufts, ground, patchRef }) {
     mesh.matrixAutoUpdate = false; // (it never moves)
     mesh.userData.shapes = shapes;
     patchRef(mesh);
+    if (!home) return; // (craters are this world's only)
     const entry = { mesh, tufts, base: mesh.instanceMatrix.array.slice() };
     GRASS_PATCHES.push(entry);
     hideGrassIn(entry);
     return () => GRASS_PATCHES.splice(GRASS_PATCHES.indexOf(entry), 1);
-  }, [tufts, shapes, patchRef]);
+  }, [tufts, shapes, patchRef, home]);
   return <instancedMesh ref={ref} args={[shapes[0], material, tufts.length]} raycast={() => null} />;
 }
 
 const NO_GRASS = new URLSearchParams(location.search).has('nograss'); // for measuring its cost
 
-export default function Grass() {
+/** A world's grass (world.js WORLD_A, or the new world's). */
+export default function Grass({ world = WORLD_A }) {
+  const home = world === WORLD_A;
   if (NO_GRASS) return null;
-  const near = useMemo(() => tuftGeometry(), []), far = useMemo(() => tuftGeometry(true), []);
+  // (The new world's blades: the first moon's clearing green, base to tip: user.)
+  const [base, tip] = home ? [BASE, TIP] : [GREEN_BASE, GREEN_TIP];
+  const near = useMemo(() => tuftGeometry(false, base, tip), [base, tip]), far = useMemo(() => tuftGeometry(true, base, tip), [base, tip]);
   const material = useMemo(() => makeMaterial({ fade: true }), []);
   // Group the tufts into patches by direction.
   const patches = useMemo(() => {
-    return grassPatches().map(({ tufts, ground }) => {
+    return grassPatches(world).map(({ tufts, ground }) => {
       const centre = new THREE.Vector3(), v = new THREE.Vector3();
       for (const t of tufts) centre.addScaledVector(t.d, PLANET.radius + t.h);
       centre.divideScalar(tufts.length);
@@ -202,12 +210,12 @@ export default function Grass() {
       for (const t of tufts) radius = Math.max(radius, v.copy(t.d).multiplyScalar(PLANET.radius + t.h).distanceTo(centre) + t.scale);
       return { tufts, ground, centre, radius };
     });
-  }, []);
+  }, [world]);
   const meshes = useRef([]);
   const setters = useMemo(() => patches.map((_, i) => (m) => (meshes.current[i] = m)), [patches]);
 
   useFrame(({ clock, camera }, dt) => {
-    updateGrassEnemies(Math.min(dt, 0.1), camera.position);
+    if (home) updateGrassEnemies(Math.min(dt, 0.1), camera.position);
     material.userData.time.value = clock.elapsedTime;
     patches.forEach((p, i) => {
       const mesh = meshes.current[i];
@@ -220,5 +228,5 @@ export default function Grass() {
     });
   });
 
-  return patches.map((p, i) => <GrassPatch key={i} near={near} far={far} material={material} tufts={p.tufts} ground={p.ground} patchRef={setters[i]} />);
+  return patches.map((p, i) => <GrassPatch key={i} near={near} far={far} material={material} tufts={p.tufts} ground={p.ground} patchRef={setters[i]} home={home} />);
 }

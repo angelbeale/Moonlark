@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -7,9 +7,11 @@ import Glow from './Glow.jsx';
 import Grass from './Grass.jsx';
 import Marsh from './Marsh.jsx';
 import GroundFuzz, { IslandFuzz } from './GroundFuzz.jsx';
-import IslandPlants from './IslandPlants.jsx';
+import IslandPlants, { ROCK_MATERIAL as ISLAND_ROCK } from './IslandPlants.jsx';
+import { recolorMaterial, islandRockShape } from './Props.jsx';
 import PlanetGarden from './PlanetGarden.jsx';
 import Beam from './Beam.jsx';
+import Portal from './Portal.jsx';
 import Clouds from './Clouds.jsx';
 import PuffClouds from './PuffClouds.jsx';
 
@@ -22,9 +24,11 @@ import {
 } from './world.js';
 import { shoreType } from './world.js';
 import { WAKE_GLSL, wakePlanet, CROC_WAKE_GLSL, crocBody, crocTrailPts } from './wake.js';
-import { MOONS, DEEPEN_TEXTURE, DEEPEN_SCALE } from './world.js';
+import { MOONS, MOON_B, MOON_B2, MOON_B3, DEBRIS_B, WORLDS, OCEAN_B, OCEAN_DROP, OCEAN_EASE, ISLES_B, DEEPEN_TEXTURE, DEEPEN_SCALE, WORLD_A, WORLD_B, PLANET_B_WAVES, PLANET_BASE_HEIGHT } from './world.js';
+import { worldFlora } from './flora.js';
+import { loadBakedB } from './baked.js';
 
-import { C, sm, planetColor } from './groundColor.js';
+import { C, sm, planetColor, planetColorB } from './groundColor.js';
 export { planetColor };
 
 /** Moon ground, in the planet's colours: grass and dry grass with sandy stretches, green meadow
@@ -38,7 +42,7 @@ const MOON_MATERIAL = makeTerrainMaterial({ fog: false });
  * steepness): clay and soil in uneven layers, streaked down the face where water has run.
  */
 const glslColor = (hex) => { const c = new THREE.Color(hex); return `vec3( ${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)} )`; };
-const EARTH_GLSL = `
+const earthGLSL = (dark, mid, seam) => `
       {
         vec3 eUp = normalize( vTerrainPos );
         float eC = clamp( dot( normalize( vTerrainNormal ), eUp ), 0.05, 1.0 );
@@ -52,8 +56,8 @@ const EARTH_GLSL = `
             float layer = tLine( at * 2.1 ), thin = tLine( at * 7.3 + 40.0 );
             float seen = smoothstep( 0.35, 0.6, broad ); // where the layers show; elsewhere soil has slumped over them
             layer = mix( rough, layer, 0.45 + 0.5 * seen );
-            vec3 earth = mix( ${glslColor('#3b322a')}, ${glslColor('#5f5244')}, smoothstep( 0.25, 0.7, layer ) );
-            earth = mix( earth, ${glslColor('#7d7262')}, smoothstep( 0.66, 0.88, thin ) * 0.45 * seen ); // thin pale seams
+            vec3 earth = mix( ${glslColor(dark)}, ${glslColor(mid)}, smoothstep( 0.25, 0.7, layer ) );
+            earth = mix( earth, ${glslColor(seam)}, smoothstep( 0.66, 0.88, thin ) * 0.45 * seen ); // thin pale seams
             float gully = tNoise( eUp * ${(PLANET.radius * 3.4).toFixed(1)} + eH * 0.15 );
             earth *= 0.66 + 0.62 * smoothstep( 0.2, 0.8, gully );
             earth *= 0.86 + 0.28 * grain; // grit
@@ -62,9 +66,11 @@ const EARTH_GLSL = `
         }
       }`;
 
+// (Bare earth on steep ground: this world's only; the new world's cliffs are sand like the rest: user.)
+const EARTH = ['#3b322a', '#5f5244', '#7d7262'];
 function makeTerrainMaterial(extra = {}, earth = false) {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, ...extra });
-  mat.customProgramCacheKey = () => (earth ? 'terrain-earth' : 'terrain');
+  mat.customProgramCacheKey = () => (earth ? 'terrain-earth-' + earth : 'terrain');
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = 'varying vec3 vTerrainPos;\nvarying vec3 vTerrainNormal;\n' + shader.vertexShader.replace(
       '#include <begin_vertex>',
@@ -90,17 +96,20 @@ float tFbm( vec3 p ) { return 0.5 * tNoise( p ) + 0.25 * tNoise( p * 2.03 ) + 0.
         float grain = tNoise( vTerrainPos * 9.0 );
         diffuseColor.rgb *= 0.72 + 0.42 * broad + 0.18 * ( fine - 0.5 ) + 0.08 * ( grain - 0.5 );
         diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 1.06, 1.0, 0.88 ), smoothstep( 0.55, 0.8, broad ) ); // sun-bleached patches
-        ${earth ? EARTH_GLSL : ''}
+        ${earth ? earthGLSL(...EARTH) : ''}
       }`,
     );
   };
   return mat;
 }
-const TERRAIN_MATERIAL = makeTerrainMaterial({}, true);
+const TERRAIN_MATERIAL = makeTerrainMaterial({}, 'A');
+const TERRAIN_MATERIAL_B = makeTerrainMaterial({});
 
 /** Smooth-shaded terrain for a body: a displaced, vertex-coloured icosphere. */
 /** The planet's terrain geometry, for craters to dent. */
 export const PLANET_TERRAIN = { geometry: null, baseR: null };
+/** Every body's terrain geometry, by body (GroundFuzz.jsx lays the new world's fur on it). */
+export const TERRAIN_OF = new Map();
 
 function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = false }) {
   const geometry = useMemo(() => {
@@ -138,6 +147,7 @@ function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = fa
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeBoundingSphere();
+    if (!flat) TERRAIN_OF.set(body, geo);
     if (body === PLANET && !flat) {
       // Craters (Craters.jsx) push this mesh down locally: keep the untouched radii to restore from.
       PLANET_TERRAIN.geometry = geo;
@@ -156,8 +166,19 @@ function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = fa
  * (the depth comes from the terrain height under each point); drifting ripples that catch the sun;
  * the sky reflected at grazing angles; and foam lapping along the shoreline.
  */
-function makeWaterMaterial() {
+/** The new world's ground height, for its sea's depth (as canopy.js cnpHeight is this world's). */
+const HEIGHT_B_GLSL = `float cnpHeightB( vec3 d ) {
+  float h = ${PLANET_BASE_HEIGHT.toFixed(6)};
+${PLANET_B_WAVES.map((w) => `  h += ${w.a.toFixed(6)} * sin( d.x * ${w.kx.toFixed(6)} + d.y * ${w.ky.toFixed(6)} + d.z * ${w.kz.toFixed(6)} + ${w.p.toFixed(6)} );`).join('\n')}
+  h -= ${OCEAN_DROP.toFixed(3)} * smoothstep( ${OCEAN_EASE[0].toFixed(3)}, ${OCEAN_EASE[1].toFixed(3)}, dot( d, vec3( ${OCEAN_B.toArray().map((x) => x.toFixed(6)).join(', ')} ) ) ); // (world.js oceanB)
+${ISLES_B.map((I) => `  { float m = acos( min( 1.0, dot( d, vec3( ${I.d.toArray().map((x) => x.toFixed(6)).join(', ')} ) ) ) ) * ${(PLANET.radius / I.r).toFixed(4)}; if ( m < 3.0 ) h += ${I.a.toFixed(4)} * exp( -m * m ); }`).join('\n')}
+  return shoreShapeB( h, d );
+}
+`;
+/** b: the new world's sea (its own depths, no giant's pond, turquoise over pale sand: user). */
+function makeWaterMaterial(b = false) {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.06, metalness: 0, transparent: true, side: THREE.DoubleSide, depthWrite: false });
+  mat.customProgramCacheKey = () => (b ? 'water-b' : 'water');
   mat.userData.uniforms = { uTime: { value: 0 }, uSky: { value: new THREE.Color('#9cc3e0') }, uWake: { value: wakePlanet }, uCrocBody: { value: crocBody }, uCrocTrail: { value: crocTrailPts }, uDeepen: { value: DEEPEN_TEXTURE() } };
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, mat.userData.uniforms);
@@ -167,6 +188,7 @@ uniform sampler2D uDeepen; // the giant's pond, deepened (world.js): by latitude
 ${WAKE_GLSL}
 ${CROC_WAKE_GLSL}
 ` + shader.fragmentShader.replace('#include <lights_pars_begin>', `#include <lights_pars_begin>
+${b ? HEIGHT_B_GLSL : ''}
 // The ripples: three sizes of smooth noise, drawn out into crests lying across the wind, and running
 // with it: round the planet about the same axis as the clouds (PuffClouds.jsx WIND_AXIS). Each size
 // lies a little askew of the others and runs at its own pace, so no pattern repeats or lines up.
@@ -189,14 +211,14 @@ float wRipple( vec3 p ) {
         vec3 wUp = normalize( vPlanetWorld );
         // (Sea level is 0. The giant's pond is deeper than the waves make it: world.js pondDeepening.)
         vec2 wLL = vec2( fract( atan( wUp.z, wUp.x ) / 6.28318 + 1.0 ), asin( clamp( wUp.y, -1.0, 1.0 ) ) / 3.14159 + 0.5 );
-        float wDepth = max( 0.0, -cnpHeight( wUp ) + texture2D( uDeepen, wLL ).r * ${DEEPEN_SCALE.toFixed(3)} );
+        float wDepth = ${b ? 'max( 0.0, -cnpHeightB( wUp ) )' : `max( 0.0, -cnpHeight( wUp ) + texture2D( uDeepen, wLL ).r * ${DEEPEN_SCALE.toFixed(3)} )`};
         float wCosV = dot( wUp, normalize( cameraPosition - vPlanetWorld ) ); // 1 looking straight down, 0 grazing
         {
           // Open ocean, not a lagoon: dark slate-green over the black sand, falling away fast to
           // near-black blue (deep water swallows the light; only a little blue comes back).
-          vec3 shallow = vec3( 0.05, 0.13, 0.13 );
-          vec3 mid = vec3( 0.015, 0.055, 0.075 );
-          vec3 deep = vec3( 0.003, 0.014, 0.03 );
+          vec3 shallow = ${b ? 'vec3( 0.08, 0.42, 0.42 )' : 'vec3( 0.05, 0.13, 0.13 )'};
+          vec3 mid = ${b ? 'vec3( 0.02, 0.17, 0.26 )' : 'vec3( 0.015, 0.055, 0.075 )'};
+          vec3 deep = ${b ? 'vec3( 0.004, 0.04, 0.1 )' : 'vec3( 0.003, 0.014, 0.03 )'};
           diffuseColor.rgb = mix( mix( shallow, mid, smoothstep( 0.0, 1.8, wDepth ) ), deep, smoothstep( 1.8, 7.0, wDepth ) );
           // Refraction: a slanting view bends down into the water and travels farther through it
           // (Snell, water 1.33), so it reaches murk sooner; at grazing angles the water is opaque
@@ -263,16 +285,17 @@ float wRipple( vec3 p ) {
   return mat;
 }
 const WATER_MATERIAL = makeWaterMaterial();
+const WATER_MATERIAL_B = makeWaterMaterial(true);
 
-function Water() {
+function Water({ material = WATER_MATERIAL }) {
   const { scene } = useThree();
   useFrame((_, dt) => {
-    const u = WATER_MATERIAL.userData.uniforms;
+    const u = material.userData.uniforms;
     u.uTime.value += dt;
     if (scene.fog) u.uSky.value.copy(scene.fog.color);
   });
   return (
-    <mesh material={WATER_MATERIAL}>
+    <mesh material={material}>
       <sphereGeometry args={[PLANET.radius + SEA, 256, 160]} />
     </mesh>
   );
@@ -295,6 +318,7 @@ function Atmosphere() {
         uniforms: {
           uPlanetR: { value: PLANET.radius },
           uAtmoR: { value: PLANET.radius + ATMOSPHERE_THICKNESS },
+          uTint: { value: new THREE.Vector3(0.45, 0.72, 1.0) },
         },
         vertexShader: `
           varying vec3 vWorld;
@@ -304,7 +328,7 @@ function Atmosphere() {
             gl_Position = projectionMatrix * viewMatrix * w;
           }`,
         fragmentShader: `
-          uniform float uPlanetR; uniform float uAtmoR;
+          uniform float uPlanetR; uniform float uAtmoR; uniform vec3 uTint;
           varying vec3 vWorld;
           void main() {
             vec3 dir = normalize(vWorld - cameraPosition);
@@ -314,11 +338,13 @@ function Atmosphere() {
               ? pow(clamp(1.0 - (d - uPlanetR) / (uAtmoR - uPlanetR), 0.0, 1.0), 3.0) // halo: 0 at the outline
               : pow(d / uPlanetR, 6.0);                                    // a thin rim over the planet's edge
             glow *= 0.8 * smoothstep(uAtmoR, uAtmoR + 40.0, length(cameraPosition)); // fades in as you leave the air
-            gl_FragColor = vec4(pow(vec3(0.45, 0.72, 1.0) * glow, vec3(2.2)), glow); // display → linear colour
+            gl_FragColor = vec4(pow(uTint * glow, vec3(2.2)), glow); // display → linear colour
           }`,
       }),
     [],
   );
+  // (The new world's air: reddish amber round the planet: user.)
+  useFrame(() => { material.uniforms.uTint.value.set(...(WORLDS.cam === WORLD_B ? [1.0, 0.5, 0.26] : [0.45, 0.72, 1.0])); });
   // (Before the clouds too, which cover it.)
   return (
     <mesh material={material} renderOrder={0.5}>
@@ -347,6 +373,7 @@ function HorizonGlow() {
           uShellR: { value: PLANET.radius + EDGE_SHELL },
           uH: { value: EDGE_HEIGHT },
           uNight: { value: 0 },
+          uTint: { value: new THREE.Vector3(0.2, 0.55, 1.0) },
         },
         vertexShader: `
           varying vec3 vWorld;
@@ -356,7 +383,7 @@ function HorizonGlow() {
             gl_Position = projectionMatrix * viewMatrix * w;
           }`,
         fragmentShader: `
-          uniform float uPlanetR, uShellR, uH, uNight;
+          uniform float uPlanetR, uShellR, uH, uNight; uniform vec3 uTint;
           varying vec3 vWorld;
           void main() {
             vec3 o = cameraPosition;
@@ -376,12 +403,15 @@ function HorizonGlow() {
             float glow = 1.0 - exp(-0.02 * sum * step); // ~0.6 along the horizon, ~0.08 straight up
             glow *= glow;                                // keep it to a band low over the horizon
             glow *= mix(0.4, 3.0, uNight);               // strong at night, where it is needed
-            gl_FragColor = vec4(vec3(0.2, 0.55, 1.0) * glow, 1.0); // linear colour
+            gl_FragColor = vec4(uTint * glow, 1.0); // linear colour
           }`,
       }),
     [],
   );
-  useFrame(() => { material.uniforms.uNight.value = GLOW.night; });
+  useFrame(() => {
+    material.uniforms.uNight.value = GLOW.night;
+    material.uniforms.uTint.value.set(...(WORLDS.cam === WORLD_B ? [1.0, 0.28, 0.08] : [0.2, 0.55, 1.0])); // (the new world's: reddish amber: user)
+  });
   // Drawn after the sea (0) but before the clouds (1), so the clouds cover it: it is the air near
   // the ground, below them (drawn after them, its blue washed the clouds out near the horizon).
   return (
@@ -412,31 +442,155 @@ function Moon({ moon }) {
   useFrame(() => {
     ref.current.position.copy(moon.center);
     ref.current.quaternion.copy(moon.quat);
+    ref.current.scale.setScalar(moon.scale);
     if (moon === MOON && window.__moonGroup !== ref.current && new URLSearchParams(location.search).has('debug')) window.__moonGroup = ref.current; // (for tests)
   });
   return (
     <group ref={ref}>
       <IslandGround moon={moon} />
-      <IslandPlants moon={moon} />
+      {moon.recolor ? <Recolor><IslandPlants moon={moon} /></Recolor> : <IslandPlants moon={moon} />}
     </group>
   );
+}
+
+/** Rock debris floating with a moon (its own frame: items' p in metres), each rock slowly turning. */
+function Debris({ moon, items }) {
+  const group = useRef(), mesh = useRef();
+  const shapes = useMemo(() => [1, 2, 3, 4, 5, 6].map((k) => islandRockShape(k)), []);
+  const material = useMemo(() => recolorMaterial(ISLAND_ROCK, 'rock'), []);
+  const byShape = useMemo(() => shapes.map((_, k) => items.filter((it) => it.shape === k)), [items, shapes]);
+  const m4 = useMemo(() => new THREE.Matrix4(), []), q = useMemo(() => new THREE.Quaternion(), []), e = useMemo(() => new THREE.Euler(), []);
+  const refs = useRef([]);
+  useFrame(({ clock }) => {
+    const g = group.current;
+    if (!g) return;
+    g.position.copy(moon.center);
+    g.quaternion.copy(moon.quat);
+    const t = clock.elapsedTime * 0.05;
+    byShape.forEach((list, k) => {
+      const im = refs.current[k];
+      if (!im) return;
+      list.forEach((it, i) => {
+        e.set(it.spin.x + t, it.spin.y + t * 0.7, it.spin.z);
+        m4.compose(it.p, q.setFromEuler(e), new THREE.Vector3().setScalar(it.size));
+        im.setMatrixAt(i, m4);
+      });
+      im.instanceMatrix.needsUpdate = true;
+    });
+  });
+  return (
+    <group ref={group}>
+      <group matrixAutoUpdate={false} matrix={moon.toMoon}>
+        {byShape.map((list, k) => list.length > 0 && (
+          <instancedMesh key={k} ref={(el) => (refs.current[k] = el)} args={[shapes[k], material, list.length]} frustumCulled={false} />
+        ))}
+      </group>
+    </group>
+  );
+}
+
+/**
+ * Everything under it in the new world's colours (Props.jsx recolorMaterial): its rocks warm tan, its
+ * leaves sage, juniper and silver, its bark grey-brown (the new world's moon: user). Its water stays as
+ * it is. Things made later are caught by looking again now and then.
+ */
+function Recolor({ children }) {
+  const ref = useRef();
+  const n = useRef(0);
+  useFrame(() => {
+    if (n.current++ % 60 !== 0 || !ref.current) return;
+    ref.current.traverse((o) => {
+      if (!o.isMesh || o.userData.recolored || Array.isArray(o.material) || o.material.transparent || o.material.userData.noRecolor) return;
+      o.material = recolorMaterial(o.material, o.material === ISLAND_ROCK ? 'rock' : 'plant');
+      o.userData.recolored = true;
+    });
+  });
+  return <group ref={ref}>{children}</group>;
+}
+
+/**
+ * Everything under it drawn on one layer only (a world's: world.js WORLD_A.layer, WORLD_B.layer), so
+ * the camera sees just its own world's and a window (Portal.jsx) the other's. Things made later (as
+ * the plants are, a frame or two in) are caught by looking again now and then.
+ */
+export function Layer({ layer, children }) {
+  const ref = useRef();
+  const n = useRef(0);
+  useFrame(() => {
+    if (n.current++ % 90 !== 0 || !ref.current) return;
+    ref.current.traverse((o) => o.layers.set(layer));
+  });
+  return <group ref={ref}>{children}</group>;
+}
+
+// The new world's planet (world.js WORLD_B), as the terrain is built from it: the same size, its own ground.
+export const PLANET_B = { ...PLANET, name: 'new world', height: WORLD_B.height, shapeHeight: WORLD_B.shapeHeight };
+
+/**
+ * The new world is built only once the start is up ("tap to play" showing), not before it: the wait
+ * to start is no longer than before the new world was added (user: load time matters). Its shaders
+ * are then prepared at once (offscreen), so the first look into it doesn't stall.
+ */
+function AfterStart({ children }) {
+  const [go, setGo] = useState(false);
+  const { gl, scene, camera } = useThree();
+  const ref = useRef();
+  const [file, setFile] = useState(false);
+  const asked = useRef(false);
+  useFrame(() => {
+    if (!WORLDS.ready) return;
+    if (!asked.current) { asked.current = true; loadBakedB().then(() => setFile(true)); } // (fetched only now: nothing of it before the start)
+    if (!go && file) setGo(true);
+  });
+  useEffect(() => {
+    if (!go || !ref.current || !gl.compileAsync) return;
+    const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
+    const prev = gl.getRenderTarget();
+    gl.setRenderTarget(target);
+    let p;
+    try { p = gl.compileAsync(ref.current, camera, scene); } finally { gl.setRenderTarget(prev); }
+    p.catch(() => {}).then(() => target.dispose());
+  }, [go, gl, scene, camera]);
+  return go ? <group ref={ref}>{children}</group> : null;
+}
+
+/** The new world's plants (worked out, or read from its file, only when this mounts). */
+function FloraB() {
+  const items = useMemo(() => worldFlora(WORLD_B), []);
+  return <Flora body={PLANET} items={items} recolor />;
 }
 
 export default function World() {
   return (
     <group>
-      <Terrain body={PLANET} detail={110} colorFn={planetColor} />
-      <Water />
+      <Layer layer={WORLD_A.layer}>
+        <Terrain body={PLANET} detail={110} colorFn={planetColor} />
+        {WORLD_A.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL} colorFn={planetColor} />)}
+        <Water />
+        <Flora body={PLANET} />
+        <PlanetGarden />
+        <Grass />
+        <Marsh />
+        <GroundFuzz />
+        <Glow />
+        {MOONS.map((m) => <Moon key={m.name} moon={m} />)}
+        {MOONS.map((m) => <Beam key={m.name} moon={m} />)}
+      </Layer>
+      <AfterStart>
+      <Layer layer={WORLD_B.layer}>
+        <Terrain body={PLANET_B} detail={110} colorFn={planetColorB} material={TERRAIN_MATERIAL_B} />
+        {WORLD_B.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL_B} colorFn={planetColorB} />)}
+        <Water material={WATER_MATERIAL_B} />
+        <FloraB />
+        <Grass world={WORLD_B} />
+        <GroundFuzz world={WORLD_B} />
+        {[MOON_B, MOON_B2, MOON_B3].map((m) => <Moon key={m.name} moon={m} />)}
+        {[MOON_B, MOON_B2, MOON_B3].map((m) => <Beam key={m.name} moon={m} />)}
+        <Debris moon={MOON_B} items={DEBRIS_B} />
+      </Layer>
+      </AfterStart>
       {!TEST_FLAGS.has('noatmo') && <Atmosphere />}
       {!TEST_FLAGS.has('noedge') && <HorizonGlow />}
-      <Flora body={PLANET} />
-      <PlanetGarden />
-      <Grass />
-      <Marsh />
-      <GroundFuzz />
-      <Glow />
-      {MOONS.map((m) => <Moon key={m.name} moon={m} />)}
-      {MOONS.map((m) => <Beam key={m.name} moon={m} />)}
       {MARCH_CLOUDS ? <Clouds /> : <PuffClouds />}
     </group>
   );

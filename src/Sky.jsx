@@ -4,7 +4,7 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOONS, nearestMoon, rng, randomUnit } from './world.js';
+import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOONS, nearestMoon, rng, randomUnit, WORLDS, WORLD_B } from './world.js';
 import { GLOW } from './glow.js';
 import { WEATHER, rainAt } from './weather.js';
 
@@ -16,6 +16,8 @@ const STAR_RADIUS = 2500;
 // sunlight (the directional light below) is exactly as before.
 const SUN_DRAW_DISTANCE = 1800; // inside the sky dome
 const SUN_RADIUS_DEG = 3.6; // the disc's angular radius
+const SUN_TINT = new THREE.Color('#fff6dc'), SUN_TINT_B = new THREE.Color('#ffb84a'); // (the new world's: amber-yellow: user)
+const SUN_FAR_B = 0.5; // the new world's sun looks half as wide, as though twice as far away (user)
 const SUN_HALO = 16; // the drawn square spans this many disc radii (room for the halo)
 const tmpLook = new THREE.Vector3();
 function makeSunMaterial() {
@@ -66,6 +68,7 @@ const daylight = (up) => smoothstep(-0.25, 0.15, up.dot(SUN_DIR));
 const NIGHT_HAZE = new THREE.Color('#141c33');
 const DAY_HAZE = new THREE.Color('#bfcdd6');
 const SUNSET_HAZE = new THREE.Color('#e8936a');
+const DAY_HAZE_B = new THREE.Color('#cf6f45'); // the new world's horizon haze: amber red (user)
 const NIGHT_SKY_LIGHT = new THREE.Color('#2a3d6b'); // moonlit blue
 const SUN_NOON = new THREE.Color('#fff4e2');
 const SUN_GOLDEN = new THREE.Color('#ff9548');
@@ -303,6 +306,7 @@ function makeSkyMaterial() {
       uSun: { value: SUN_DIR.clone() },
       uDensity: { value: 1 },
       uOvercast: { value: 0 }, uGrey: { value: new THREE.Color() },
+      uWorldB: { value: 0 },
     },
     vertexShader: `
       varying vec3 vWorld;
@@ -312,7 +316,7 @@ function makeSkyMaterial() {
         gl_Position = projectionMatrix * viewMatrix * w;
       }`,
     fragmentShader: `
-      uniform vec3 uUp; uniform vec3 uSun; uniform float uDensity; uniform float uOvercast; uniform vec3 uGrey;
+      uniform vec3 uUp; uniform vec3 uSun; uniform float uDensity; uniform float uOvercast; uniform vec3 uGrey; uniform float uWorldB;
       varying vec3 vWorld;
       void main() {
         vec3 dir = normalize(vWorld - cameraPosition);
@@ -323,7 +327,7 @@ function makeSkyMaterial() {
         float toward = max(dot(dir, uSun), 0.0);
 
         vec3 zenith  = mix(vec3(0.10, 0.145, 0.29), vec3(0.16, 0.38, 0.80), day);
-        vec3 horizon = mix(vec3(0.17, 0.23, 0.38), vec3(0.66, 0.80, 0.95), day);
+        vec3 horizon = mix(vec3(0.17, 0.23, 0.38), mix(vec3(0.66, 0.80, 0.95), vec3(0.86, 0.46, 0.27), uWorldB), day); // (the new world's: amber red)
         horizon = mix(horizon, vec3(1.0, 0.52, 0.22), sunset * (0.35 + 0.65 * pow(toward, 4.0)));
         float t = pow(clamp(1.0 - max(e, 0.0), 0.0, 1.0), 3.5);
         vec3 col = mix(zenith, horizon, t);
@@ -366,8 +370,9 @@ export default function Sky() {
     skyMaterial.uniforms.uSun.value.copy(SUN_DIR);
     sun.current.position.copy(camera.position).addScaledVector(SUN_DIR, SUN_DRAW_DISTANCE);
     sun.current.quaternion.copy(camera.quaternion); // face the camera
+    sunMaterial.uniforms.uTint.value.copy(WORLDS.cam === WORLD_B ? SUN_TINT_B : SUN_TINT);
     sunMaterial.uniforms.uLook.value = THREE.MathUtils.smoothstep(camera.getWorldDirection(tmpLook).dot(SUN_DIR), 0.75, 0.995);
-    sun.current.scale.setScalar(2 * SUN_DRAW_DISTANCE * Math.tan((SUN_RADIUS_DEG * Math.PI) / 180) * SUN_HALO);
+    sun.current.scale.setScalar(2 * SUN_DRAW_DISTANCE * Math.tan((SUN_RADIUS_DEG * Math.PI) / 180) * SUN_HALO * (WORLDS.cam === WORLD_B ? SUN_FAR_B : 1));
     sunLight.current.position.copy(SUN_DIR).multiplyScalar(200);
     const { up, haze } = tmp;
     up.copy(camera.position).normalize();
@@ -389,7 +394,9 @@ export default function Sky() {
     starOpacity.value = 1 - density * day * 0.97;
 
     // Haze: sky-coloured, thick near the ground, gone in space.
-    haze.copy(NIGHT_HAZE).lerp(DAY_HAZE, day).lerp(SUNSET_HAZE, sunset * 0.45);
+    const worldB = WORLDS.cam === WORLD_B;
+    skyMaterial.uniforms.uWorldB.value = worldB ? 1 : 0;
+    haze.copy(NIGHT_HAZE).lerp(worldB ? DAY_HAZE_B : DAY_HAZE, day).lerp(SUNSET_HAZE, sunset * 0.45);
     // The wandering rain (weather.js): overcast, grey and thick with haze.
     const rain = (WEATHER.rain = rainAt(camera.position, WORLD_TIME.t));
     WEATHER.light = 0.25 + 0.75 * day;
@@ -414,7 +421,7 @@ export default function Sky() {
     const camR = camera.position.length();
     if (camR < PLANET_RADIUS + SEA && camR > PLANET_RADIUS + PLANET.height(up) - 0.5) {
       fog.color.copy(UNDERWATER).multiplyScalar(0.6 + 0.4 * day);
-      fog.density = 0.07;
+      fog.density = 0.07 * (window.fogScale ?? 1); // (fogScale: tests)
     }
 
     // Night where the camera is: the fireflies come out.
@@ -449,7 +456,8 @@ export default function Sky() {
     // moonlit glow when the moon is up, so the night side is dark but readable.
     const night = 1 - day;
     hemi.current.intensity = THREE.MathUtils.lerp(0.06, 0.03 + 0.55 * day, density) + night * (0.16 + 0.16 * moonGlow); // (the night side's own moonlit glow is in planetShadow.js)
-    hemi.current.color.copy(NIGHT_SKY_LIGHT).lerp(MOON_SKY_LIGHT, moonGlow).lerp(haze, day).lerp(WHITE, 0.3 * day);
+    // (The new world's red haze tints the far distance, not its daylight.)
+    hemi.current.color.copy(NIGHT_SKY_LIGHT).lerp(MOON_SKY_LIGHT, moonGlow).lerp(worldB ? tmp.c.copy(DAY_HAZE) : haze, day).lerp(WHITE, 0.3 * day);
     // Point the sky light along the local up where the camera is (the planet is round),
     // with light bouncing up from the ground below.
     hemi.current.position.copy(up);

@@ -2,7 +2,8 @@
 // under each tuft from it). No React here, so scripts/bake.mjs can run it under Node.
 import * as THREE from 'three';
 import { zones } from './canopy.js';
-import { SEA, shoreType } from './world.js';
+import { SEA, shoreType, WORLD_B } from './world.js';
+import { clusters } from './clusters.js';
 
 export const C = {
   // Volcanic shores: grey and black sand, darker where wet, a dark seabed under deep water.
@@ -31,7 +32,7 @@ const colorNoise = (d, f) =>
   0.5 + 0.25 * Math.sin(d.x * f + 1.3) * Math.cos(d.y * f * 1.1 + 0.7) + 0.25 * Math.sin(d.z * f * 0.9 + d.x * f * 0.5);
 
 /** Planet ground colour from height, slope (0 flat … 1 cliff) and position. */
-export function planetColor(out, h, slope, d) {
+function groundColor(C, out, h, slope, d) {
   const n = colorNoise(d, 23);
   const n2 = colorNoise(d, 61);
   // Vegetation: lush in the lowlands, drier higher up, patches of darker forest floor.
@@ -58,4 +59,38 @@ export function planetColor(out, h, slope, d) {
   // High ground: weathered rock and scree showing through thin grass.
   out.lerp(C.rock.clone().lerp(C.grassDry, 0.35 + 0.3 * n), sm(8, 10.5, h + n * 1.5) * 0.75);
   return out;
+}
+export const planetColor = (out, h, slope, d) => groundColor(C, out, h, slope, d);
+
+/*
+ * The new world's ground (user): green grass, beige and eggshell-white soil and sand, white rock,
+ * and pale sand under the water (the sea shows turquoise over it).
+ */
+export const C_B = {
+  ...C,
+  // (The desert palette of the user's picture: pale warm sand, peach-tan granite, dusty sage.)
+  seabed: new THREE.Color('#a89478'),
+  wetSand: new THREE.Color('#c4ae8a'),
+  sand: new THREE.Color('#dcc8a6'),
+  grass: new THREE.Color('#7a8459'),
+  grassDry: new THREE.Color('#a79c6a'),
+  forest: new THREE.Color('#56603f'),
+  rock: new THREE.Color('#d9b48f'),
+  rockDark: new THREE.Color('#b48d6a'),
+  meadow: new THREE.Color('#808a5c'),
+  path: new THREE.Color('#e3d3b4'),
+  desert: new THREE.Color('#d8c3a0'),
+  desertDark: new THREE.Color('#c2a882'),
+};
+/** The new world's cluster green (the first moon's clearing: island.js CLEARING) and its sand (its rocks' colour). */
+export const GREEN_B = new THREE.Color('#7a8459'); // (now the picture's dusty sage: user)
+const SAND_B = new THREE.Color('#d8c3a0');
+const landB = new THREE.Color();
+export function planetColorB(out, h, slope, d) {
+  groundColor(C_B, out, h, slope, d);
+  // Dry land, cliffs too (no bare earth there: user): green in the clusters, sand everywhere else (user).
+  const land = sm(SEA + 0.15, SEA + 0.7, h);
+  if (land <= 0) return out;
+  landB.copy(SAND_B).multiplyScalar(0.94 + 0.1 * colorNoise(d, 37)).lerp(GREEN_B, clusters(WORLD_B).at(d));
+  return out.lerp(landB, land);
 }

@@ -26,8 +26,8 @@ import { useGLTF, useTexture } from '@react-three/drei';
 import { LoadedMark } from './loaded.js';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { PLANET, SEA, rng, WORLD_TIME, startDirection } from './world.js';
-import { FLORA } from './flora.js';
+import { PLANET, SEA, rng, WORLD_TIME, startDirection, WORLDS, WORLD_A, WORLD_B, OCEAN_B, ISLES_B, onBirdWorld } from './world.js';
+import { FLORA, COLLIDERS } from './flora.js';
 import { rainAt } from './weather.js';
 import { THREAT } from './threats.js';
 import { POOL, POOL2, giantWater, inMarsh } from './pool.js';
@@ -81,6 +81,42 @@ const GIANT_PACE = 0.5; // the giant swims at this fraction of the others' speed
 const GIANT_NOTICE = 1.5; // s
 const GIANT_APPROACH = 2.5; // s
 const REST = 2.5; // s after a lunge before it hunts again
+/*
+ * The new world's sea crocodile (user: aggressive, fast, tenacious): one hunter in its ocean. It always
+ * knows where the bird is and never lets up: no water is barred to it (there's no other crocodile
+ * there), it may come up the wet sand, it swims SEA_PACE times the others' speeds, turns quicker, and
+ * is back on the hunt soon after a strike.
+ */
+const SEA_PACE = 2, SEA_TURN = 1.8, SEA_REST = 0.8;
+const SEA_TURN_SWIM = 2.5; // m/s: the least it swims at while coming round
+// Every crocodile turns in a curve, not on the spot (user): its tightest turn is TURN_RADIUS m times its size
+// (the sea crocodile's about 10 m), it keeps on at TURN_SWIM m/s at least while coming round, and standing
+// still it edges round at only EDGE_ROUND rad/s.
+const TURN_RADIUS = 2.5, TURN_SWIM = 0.8, EDGE_ROUND = 0.15;
+const SEA_SIZE = 0.75 * 2 * 2.64; // twice the giants, then cut to 75% (user): about 38 m long
+const SEA_CLEAR = 1.0; // rad (100 m): where it starts, when the bird comes (back) into its world: a chance to see it coming
+const SEA_CRUISE = 3.2; // m/s (before SEA_PACE): far off it doesn't creep, it comes on
+// (Only one world's crocodiles move at a time: the sea crocodile draws its wake in the first hunter's
+// slot, and every wake is cleared when the bird changes world, so none is left behind in the other's water.)
+onBirdWorld((w) => {
+  for (const v of crocBody) v.w = -1;
+  // The bird comes into the sea crocodile's world: it starts somewhere well away (relocate).
+  for (const c of ALL_CROCS) if (c.kind === 'sea' && w === c.world) c.arrived = true;
+});
+/** Somewhere deep in the new world's ocean, clear of its islands, at least `apart` rad from `away` (if given). */
+function seaSpot(r, away, apart = 0.6) {
+  const t1 = new THREE.Vector3(0, 1, 0).cross(OCEAN_B).normalize(), t2 = OCEAN_B.clone().cross(t1), d = new THREE.Vector3();
+  let best = null, bestA = -1; // (if none is far enough from `away`: the farthest found)
+  for (let k = 0; k < 200; k++) {
+    const a = r() * Math.PI * 2, s = 0.3 + r() * 1.1;
+    d.copy(OCEAN_B).addScaledVector(t1, Math.cos(a) * s).addScaledVector(t2, Math.sin(a) * s).normalize();
+    if (WORLD_B.height(d) > SEA - 5) continue;
+    if (ISLES_B.some((I) => d.angleTo(I.d) * PLANET.radius < I.r * 2.5)) continue;
+    if (away && d.angleTo(away) < apart) { if (d.angleTo(away) > bestA) { bestA = d.angleTo(away); best = d.clone(); } continue; }
+    return d.clone();
+  }
+  return best ?? OCEAN_B.clone();
+}
 const CARRY_SWIM = 5, CARRY_RUN = 5.5; // m/s: making off with its catch
 const SWIM_DEPTH = 1.35; // m of water: deeper than this it swims, shallower it walks on the bottom
 const LURK_Y = -1.12; // m: the model's origin below the surface while stalking (eyes just out)
@@ -227,10 +263,158 @@ if (typeof window !== 'undefined') window.crocHomes = () => CROC_HOMES.map((d) =
  * crocodile is in. (Land is open to them.)
  */
 function mayGo(c, dir) {
+  if (c.kind === 'sea') return PLANET.height(dir) < SEA + 0.5; // (its world's water and the wet sand only: it stays in the water: user)
   if (c.kind === 'giant') return c.pool.near(dir);
   const b = POOL.body(dir);
   if (b < 0 || b === POOL.body(c.dir)) return !giantWater(b);
   return !giantWater(b) && !taken(b, c);
+}
+/**
+ * Land the sea crocodile can cross and still look right walking (user: it chases anywhere on land its
+ * animations look reasonable): no steeper than SEA_GRADE across its body, fore and aft and side to side.
+ */
+const SEA_INLAND = 30; // m: no farther from the water than this (user)
+/** The water nearest dir (within SEA_INLAND + a little): how far, and where (remembered by 4 m squares). */
+const WATER_NEAR = new Map();
+const _wn = new THREE.Vector3(), _w1 = new THREE.Vector3(), _w2 = new THREE.Vector3();
+function waterNear(dir) {
+  const key = tkey(Math.floor((dir.x * R) / 4), Math.floor((dir.y * R) / 4), Math.floor((dir.z * R) / 4));
+  let v = WATER_NEAR.get(key);
+  if (v) return v;
+  v = { dist: Infinity, at: null };
+  if (PLANET.height(dir) < SEA + 0.5) v = { dist: 0, at: dir.clone() };
+  else {
+    _w1.set(0, 1, 0).cross(dir); if (_w1.lengthSq() < 1e-6) _w1.set(1, 0, 0).cross(dir);
+    _w1.normalize(); _w2.crossVectors(dir, _w1);
+    for (let m = 3; m <= SEA_INLAND + 30 && !v.at; m += 3) {
+      const n = Math.max(8, Math.round(m * 1.2));
+      for (let a = 0; a < n; a++) {
+        const t = (a / n) * Math.PI * 2;
+        _wn.copy(dir).addScaledVector(_w1, (Math.cos(t) * m) / R).addScaledVector(_w2, (Math.sin(t) * m) / R).normalize();
+        if (PLANET.height(_wn) < SEA - 1) { v = { dist: m, at: _wn.clone() }; break; } // (water it can float in)
+      }
+    }
+  }
+  if (WATER_NEAR.size > 60000) WATER_NEAR.clear();
+  WATER_NEAR.set(key, v);
+  return v;
+}
+const SEA_GRADE = 0.45; // rise per metre (about 24°)
+const _sa = new THREE.Vector3(), _sb = new THREE.Vector3(), _sp = new THREE.Vector3();
+function seaGround(dir, k) {
+  _sa.set(0, 1, 0).cross(dir);
+  if (_sa.lengthSq() < 1e-6) _sa.set(1, 0, 0).cross(dir);
+  _sa.normalize();
+  _sb.crossVectors(dir, _sa).normalize();
+  const d = 2 * k; // (m: from its middle to its shoulders or hips)
+  const h = (v, s) => Math.max(SEA, PLANET.height(_sp.copy(dir).addScaledVector(v, (s * d) / R).normalize()));
+  for (const v of [_sa, _sb]) {
+    const a = h(v, 1), b = h(v, -1), m = Math.max(SEA, PLANET.height(dir));
+    if (Math.abs(a - m) > SEA_GRADE * d || Math.abs(m - b) > SEA_GRADE * d) return false;
+  }
+  return true;
+}
+/*
+ * The sea crocodile finds its way (user: it got stuck at a tree). Tree trunks and big rocks are in its
+ * way (kept in a grid, so only those near by are looked at), and when the straight way to where it's
+ * going is blocked (trunks, ground too steep, its limit inland) it plans a route round on a grid of
+ * ROUTE_CELL m squares about it (A*, the squares tried only as the search reaches them), and follows
+ * it, planning again every ROUTE_EVERY s, or as soon as the bird has moved on.
+ */
+const TRUNK_CELL = 8; // m
+const ROUTE_CELL = 4, ROUTE_HALF = 40, ROUTE_EVERY = 2, ROUTE_TRIES = 3000, ROUTE_MS = 2;
+let TRUNKS = null, TRUNKS_OF = null;
+const tkey = (x, y, z) => ((x + 512) * 1024 + (y + 512)) * 1024 + (z + 512);
+function trunkGrid() {
+  if (TRUNKS && TRUNKS_OF === COLLIDERS[0]) return TRUNKS; // (the bird's world's: swapped as it crosses)
+  TRUNKS = new Map(); TRUNKS_OF = COLLIDERS[0];
+  for (const t of COLLIDERS) {
+    if (t.body !== PLANET || !t.dir) continue;
+    const p = t.dir;
+    const k = tkey(Math.floor((p.x * R) / TRUNK_CELL), Math.floor((p.y * R) / TRUNK_CELL), Math.floor((p.z * R) / TRUNK_CELL));
+    (TRUNKS.get(k) ?? TRUNKS.set(k, []).get(k)).push(t);
+  }
+  return TRUNKS;
+}
+/** No trunk or big rock within clear m (plus its own size) of dir. */
+function clearOfTrunks(dir, clear) {
+  const g = trunkGrid();
+  const x = Math.floor((dir.x * R) / TRUNK_CELL), y = Math.floor((dir.y * R) / TRUNK_CELL), z = Math.floor((dir.z * R) / TRUNK_CELL);
+  for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let l = -1; l <= 1; l++) {
+    const list = g.get(tkey(x + i, y + j, z + l));
+    if (list) for (const t of list) { const m = clear + t.radius; if (t.dir.distanceToSquared(dir) * R * R < m * m) return false; }
+  }
+  return true;
+}
+const _ra = new THREE.Vector3(), _rb = new THREE.Vector3(), _rp = new THREE.Vector3();
+/** Is the straight way from c to goal open (its first 40 m)? */
+function wayOpen(c, goal) {
+  const far = Math.min(40, goal.angleTo(c.dir) * R);
+  _ra.copy(goal).sub(c.dir); tangent(_ra, c.dir);
+  for (let m = 3; m <= far; m += 3) if (!mayGo(c, _rp.copy(c.dir).addScaledVector(_ra, m / R).normalize())) return false;
+  return true;
+}
+/** A route from c toward goal round what's in the way: a list of directions (to the reachable square
+ * nearest the goal, if the goal itself can't be reached), or null. */
+function* planRoute(c, goal) {
+  let t0 = performance.now(); // (a few ms a frame at most: it carries on next frame)
+  const e1 = _ra.set(0, 1, 0).cross(c.dir); if (e1.lengthSq() < 1e-6) e1.set(1, 0, 0).cross(c.dir);
+  e1.normalize();
+  const e2 = _rb.crossVectors(c.dir, e1).normalize();
+  const o = c.dir.clone(), b1 = e1.clone(), b2 = e2.clone();
+  const at = (i, j) => o.clone().addScaledVector(b1, (i * ROUTE_CELL) / R).addScaledVector(b2, (j * ROUTE_CELL) / R).normalize();
+  // The goal, in squares (clamped to the grid).
+  const g = goal.clone().sub(o);
+  const gi = THREE.MathUtils.clamp(Math.round((g.dot(b1) * R) / ROUTE_CELL), -ROUTE_HALF, ROUTE_HALF);
+  const gj = THREE.MathUtils.clamp(Math.round((g.dot(b2) * R) / ROUTE_CELL), -ROUTE_HALF, ROUTE_HALF);
+  const W = 2 * ROUTE_HALF + 1, id = (i, j) => (i + ROUTE_HALF) * W + (j + ROUTE_HALF);
+  const open = new Map(); // id → passable
+  const pass = (i, j) => { const k = id(i, j); let v = open.get(k); if (v === undefined) { v = mayGo(c, at(i, j)); open.set(k, v); } return v; };
+  const cost = new Map(), from = new Map(), heap = [];
+  const hd = (i, j) => Math.hypot(i - gi, j - gj);
+  const push = (f, k) => { heap.push([f, k]); let n = heap.length - 1; while (n > 0) { const p = (n - 1) >> 1; if (heap[p][0] <= heap[n][0]) break; [heap[p], heap[n]] = [heap[n], heap[p]]; n = p; } };
+  const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let n = 0; for (;;) { const a = 2 * n + 1, b = a + 1; let m = n; if (a < heap.length && heap[a][0] < heap[m][0]) m = a; if (b < heap.length && heap[b][0] < heap[m][0]) m = b; if (m === n) break; [heap[m], heap[n]] = [heap[n], heap[m]]; n = m; } } return top; };
+  const s0 = id(0, 0);
+  cost.set(s0, 0); push(hd(0, 0), s0);
+  let best = s0, bestH = hd(0, 0), tries = 0;
+  while (heap.length && tries++ < ROUTE_TRIES) {
+    if ((tries & 15) === 0 && performance.now() - t0 > ROUTE_MS) { yield null; t0 = performance.now(); }
+    const [, k] = pop();
+    const i = Math.floor(k / W) - ROUTE_HALF, j = (k % W) - ROUTE_HALF;
+    const h = hd(i, j);
+    if (h < bestH) { bestH = h; best = k; }
+    if (h === 0) break;
+    for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+      if (!di && !dj) continue;
+      const ni = i + di, nj = j + dj;
+      if (Math.abs(ni) > ROUTE_HALF || Math.abs(nj) > ROUTE_HALF || !pass(ni, nj)) continue;
+      if (di && dj && (!pass(i + di, j) || !pass(i, j + dj))) continue; // (no cutting a corner)
+      const nk = id(ni, nj), nc = cost.get(k) + (di && dj ? Math.SQRT2 : 1);
+      if (nc < (cost.get(nk) ?? Infinity)) { cost.set(nk, nc); from.set(nk, k); push(nc + hd(ni, nj), nk); }
+    }
+  }
+  if (best === s0) return null;
+  const route = [];
+  for (let k = best; k !== s0; k = from.get(k)) route.push(at(Math.floor(k / W) - ROUTE_HALF, (k % W) - ROUTE_HALF));
+  return route.reverse();
+}
+/** Where the sea crocodile heads, making for goal: straight there if the way is open, else along its route. */
+function seaRoute(c, goal, dt) {
+  c.routeT = (c.routeT ?? 0) - dt;
+  if (wayOpen(c, goal)) { c.route = null; return goal; }
+  if (!c.planner && (!c.route || c.routeT <= 0 || c.routeGoal.angleTo(goal) * R > 8)) {
+    c.planner = planRoute(c, goal); c.routeT = ROUTE_EVERY; c.routeGoal = goal.clone();
+  }
+  if (c.planner) {
+    const t0 = performance.now();
+    const step = c.planner.next();
+    c.planMs = Math.max(c.planMs ?? 0, performance.now() - t0); // (for tests: the longest frame's share)
+    if (step.done) { c.route = step.value; c.planner = null; }
+  }
+  if (!c.route?.length) return goal;
+  // On to the farthest point of the route it can go straight to (so it doesn't zig-zag square by square).
+  while (c.route.length > 1 && (c.route[0].angleTo(c.dir) * R < 4 || wayOpen(c, c.route[1]))) c.route.shift();
+  return c.route[0];
 }
 /** The nearest empty water for c (not the giant's, nobody else's): its middle, as c.target. */
 function emptyWater(c) {
@@ -249,7 +433,7 @@ function emptyWater(c) {
 }
 /** Whether another crocodile is in body of water b (or has it as its home). */
 function taken(b, c) {
-  return ALL_CROCS.some((o) => o !== c && (POOL.body(o.dir) === b || POOL.body(o.home) === b));
+  return ALL_CROCS.some((o) => o !== c && o.kind !== 'sea' && (POOL.body(o.dir) === b || POOL.body(o.home) === b));
 }
 /** Whether the way ahead (along `way`, a few body lengths) is all somewhere c may go. */
 function clearAhead(c, way) {
@@ -266,6 +450,12 @@ const CLEAR_OF_BIRD = 0.4; // ...and this far from the bird
 
 /** A fresh start somewhere else: the middle of another stretch of water, away from the bird. */
 function relocate(c, birdDir) {
+  if (c.kind === 'sea') {
+    c.home = seaSpot(c.r, birdDir, SEA_CLEAR);
+    c.dir.copy(c.home); c.tilt.copy(c.dir); c.base = undefined; c.speed = 0; c.y = LURK_Y;
+    c.mode = 'stalk'; c.timer = 0; c.prey = null;
+    return true;
+  }
   for (let k = 0; k < 60; k++) {
     const spot = SHORE_SPOTS[Math.floor(c.r() * SHORE_SPOTS.length)];
     if (spot.angleTo(c.dir) < NEW_WATER || (birdDir && spot.angleTo(birdDir) < CLEAR_OF_BIRD)) continue;
@@ -333,11 +523,12 @@ function makeCroc(home, i, kind) {
   return {
     home, r,
     dir: home.clone(), heading: tangent(fwd, home),
-    kind, index: i, size: kind === 'giant' ? GIANT : 1,
+    kind, index: i, size: kind === 'giant' ? GIANT : kind === 'sea' ? SEA_SIZE : 1,
+    world: kind === 'sea' ? WORLD_B : WORLD_A,
     pool: kind === 'giant' ? (home === POOL2.lair ? POOL2 : POOL) : null, // (a giant's own pond)
     // stalk | watch | lunge | carry | rest | wander | lair (the giant's nest; the guard's post). The
     // second hunter starts out roaming its own water (the first is nearer the bird's start).
-    mode: { hunter: i === 0 ? 'stalk' : 'wander', wanderer: 'wander', giant: 'lair', guard: 'lair' }[kind],
+    mode: { hunter: i === 0 ? 'stalk' : 'wander', wanderer: 'wander', giant: 'lair', guard: 'lair', sea: 'stalk' }[kind],
     pursuing: false, birdWasIn: false,
     sees: false, memory: 0, lastSeen: home.clone(), wander: home.clone(), wanderT: 0, pause: 0, target: home.clone(),
     timer: 0, bitten: false, y: LURK_Y, speed: 0, prey: null, away: new THREE.Vector3(),
@@ -378,10 +569,10 @@ function bellyWeights(geometry) {
   return w;
 }
 
-function glowingBelly(material) {
+function glowingBelly(material, color = BELLY_GLOW) {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uBellyGlow = bellyStrength;
-    shader.uniforms.uBellyColor = { value: BELLY_GLOW };
+    shader.uniforms.uBellyColor = { value: color };
     shader.uniforms.uSpeckle = SPECKLE;
     shader.vertexShader = 'attribute float aBelly;\nvarying float vBelly;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vBelly = aBelly;');
     shader.fragmentShader = 'uniform float uBellyGlow;\nuniform vec3 uBellyColor;\nuniform float uSpeckle;\nvarying float vBelly;\n' + shader.fragmentShader.replace(
@@ -438,6 +629,14 @@ function Croc({ croc }) {
   const group = useRef();
   const inst = useMemo(() => {
     const root = cloneSkinned(scene);
+    // Its own skin, if it has one (the sea crocodile's sand: user): the same material, another picture.
+    if (croc.skin) {
+      root.traverse((o) => {
+        if (!o.isMesh || /Eyes/.test(o.name)) return;
+        if (!croc.skinMaterial) { croc.skinMaterial = Object.assign(o.material.clone(), { map: croc.skin }); glowingBelly(croc.skinMaterial, croc.glow ?? BELLY_GLOW); }
+        o.material = croc.skinMaterial;
+      });
+    }
     const mixer = new THREE.AnimationMixer(root);
     const actions = {};
     for (const clip of animations) {
@@ -471,7 +670,7 @@ function Croc({ croc }) {
   };
 
   useFrame((_, rawDt) => {
-    if (THREAT.paused) return; // (paused with the game: frozen mid-move)
+    if (THREAT.paused || WORLDS.bird !== croc.world) return; // (paused with the game: frozen mid-move; and while the bird is in the other world)
     const dt = Math.min(rawDt, 0.1);
     bellyStrength.value = 0.35 + 1.1 * GLOW.night;
     const c = croc;
@@ -479,7 +678,10 @@ function Croc({ croc }) {
     const { up, to, right, m, next, snout, bird } = tmp;
     up.copy(c.dir);
     const depth = depthAt(c.dir);
-    const swimming = depth > SWIM_DEPTH * k;
+    const kd = c.kind === 'sea' ? 1 : k; // (the water it needs to swim, or go under: the sea crocodile's ocean is only 9 m deep, so it swims and dives at the others' depths)
+    // (The sea crocodile, though, walks wherever it can stand, as the others do at their size: user.)
+    const swimming = depth > SWIM_DEPTH * (c.kind === 'sea' ? k : kd);
+    const wading = c.kind === 'sea' && !swimming; // (on the bottom, in the shallows or on land)
     c.land = !swimming;
 
     // The bird: it always knows where it is. Its distance across the planet, and whether it is low
@@ -491,6 +693,7 @@ function Croc({ croc }) {
       else if (c.kind === 'guard') { c.mode = 'lair'; c.prey = null; } // (back to its post)
       else if (!relocate(c, tmp.bird.copy(p.pos).sub(PLANET.center).normalize())) { c.mode = 'rest'; c.timer = 0; c.prey = null; }
     }
+    if (c.arrived && p) { c.arrived = false; relocate(c, tmp.bird.copy(p.pos).sub(PLANET.center).normalize()); }
     c.lastPlayer = p;
     const alive = p && !p.broken && !(p.limp > 0);
     let dist = Infinity, low = false, birdUp = 0;
@@ -519,6 +722,10 @@ function Croc({ croc }) {
         if (emptyWater(c)) c.mode = 'move';
         else { c.mode = 'wander'; c.wanderT = 0; c.pause = 0; }
       }
+      if (knows && (c.mode === 'wander' || c.mode === 'move')) { c.mode = 'stalk'; c.timer = 0; }
+    } else if (c.kind === 'sea') {
+      // Always after the bird, wherever it is (user: tenacious).
+      knows = alive;
       if (knows && (c.mode === 'wander' || c.mode === 'move')) { c.mode = 'stalk'; c.timer = 0; }
     } else if (c.kind === 'wanderer') {
       c.sees = false;
@@ -586,7 +793,7 @@ function Croc({ croc }) {
         const roused = c.kind !== 'giant' || c.stalkT >= GIANT_NOTICE + GIANT_APPROACH;
         // A low bird: slow and patient far off, faster the closer it gets.
         close = c.kind === 'wanderer' ? 0 : 1 - THREE.MathUtils.smoothstep(dist, LUNGE_RANGE * k + 1, STALK_FAR * k); // (the wanderer stays low and unhurried)
-        const slow = swimming ? STALK_SWIM : STALK_WALK, fast = swimming ? SPRINT_SWIM : SPRINT_RUN;
+        const slow = c.kind === 'sea' ? SEA_CRUISE : swimming ? STALK_SWIM : STALK_WALK, fast = swimming ? SPRINT_SWIM : SPRINT_RUN;
         speed = c.kind === 'wanderer' ? slow : slow + (fast - slow) * close * close; // (the wanderer just follows, calmly)
         if (c.kind === 'giant' && c.stalkT < GIANT_NOTICE) speed = 0; // (noticing: still, turning to it)
         if (!roused && dist < LUNGE_RANGE * k * 0.8) speed = 0; // (near enough: it holds there, ready, till it may strike)
@@ -600,6 +807,15 @@ function Croc({ croc }) {
       } else if (alive) {
         // A bird up high: it follows underneath, and waits.
         speed = dist > WAIT_UNDER * k ? (swimming ? STALK_SWIM : STALK_WALK) : 0;
+      }
+      // The sea crocodile, the bird farther inland than it goes: back to the water's edge, to wait there.
+      // (In the water it comes as near as the water lets it, and waits there; on land, it turns back.)
+      const wn = c.kind === 'sea' && alive ? waterNear(bird) : null;
+      c.holdWater = !!wn && wn.dist > 0; // (the bird on land: it comes to the water nearest it, and strikes from there if it can reach)
+      if (c.holdWater && wn.at) {
+        const there = wn.at.angleTo(c.dir) * R < 6;
+        goal = there ? bird : wn.at; // (the water nearest the bird: there it waits, facing it)
+        speed = there ? 0 : Math.max(speed, SEA_CRUISE);
       }
     } else if (c.mode === 'lunge') {
       c.timer += dt;
@@ -690,27 +906,62 @@ function Croc({ croc }) {
       speed = c.home.angleTo(c.dir) * R > 2 ? WANDER_SWIM * 1.5 : 0;
     } else if (c.mode === 'rest') {
       c.timer += dt;
-      if (c.timer > REST) { c.mode = 'stalk'; c.timer = 0; }
+      if (c.timer > (c.kind === 'sea' ? SEA_REST : REST)) { c.mode = 'stalk'; c.timer = 0; }
     }
 
+    // (The sea crocodile: round whatever is in its way.)
+    if (goal && c.kind === 'sea' && c.mode !== 'lunge') goal = seaRoute(c, goal, dt);
     // Turn toward the goal (deliberately while stalking) and move, over water or land.
     if (goal) {
       to.copy(goal).addScaledVector(up, -goal.dot(up));
       if (to.lengthSq() > 1e-10) {
         to.normalize();
-        const turn = c.mode === 'carry' && c.kind === 'giant' ? 0.7 : c.mode === 'lunge' || c.mode === 'carry' ? 4 : 0.8 + 3 * close; // (the giant turns for home slowly)
-        c.heading.lerp(to, 1 - Math.exp(-turn * dt));
+        const turn = (c.mode === 'carry' && c.kind === 'giant' ? 0.7 : c.mode === 'lunge' || c.mode === 'carry' ? 4 : 0.8 + 3 * close) * (c.kind === 'sea' ? SEA_TURN : 1); // (the giant turns for home slowly; the sea crocodile quick)
+        if (c.mode !== 'lunge') {
+          // No crocodile pivots on the spot: each swims (or walks) round in a curve, no tighter than
+          // TURN_RADIUS times its size, so the slower it goes the slower it comes round (user). (Standing
+          // still it can only edge round, slowly; the lunge whips round as before.)
+          let ang = Math.atan2(right.crossVectors(c.heading, to).dot(up), c.heading.dot(to));
+          // Coming round from nearly behind, it keeps turning the way it started (left or right), rather
+          // than changing its mind every moment and shuddering on the spot.
+          if (c.turnSign && Math.abs(ang) > 2.2 && Math.sign(ang) !== c.turnSign) ang = c.turnSign * (2 * Math.PI - Math.abs(ang));
+          c.turnSign = Math.abs(ang) > 0.3 ? Math.sign(ang) : 0;
+          const most = Math.max(EDGE_ROUND, c.speed / (TURN_RADIUS * k)) * dt;
+          c.heading.applyAxisAngle(up, THREE.MathUtils.clamp(ang * (1 - Math.exp(-turn * dt)), -most, most));
+          // Well off its course, with somewhere to go that isn't inside its turn: it keeps moving while it comes round.
+          c.turning = Math.abs(ang) > 0.6 && goal.angleTo(c.dir) * R > 1.5 * TURN_RADIUS * k;
+        } else { c.heading.lerp(to, 1 - Math.exp(-turn * dt)); c.turning = false; }
         tangent(c.heading, up);
       }
     }
     if (c.kind === 'wanderer' && c.mode !== 'lunge') speed *= CALM;
     if (c.kind === 'giant' && c.mode !== 'lunge') speed *= GIANT_PACE;
+    if (c.kind === 'sea' && c.mode !== 'lunge') speed *= SEA_PACE;
+    // (Got as near as it can: it stops and waits a moment before trying again, rather than treading on the spot.)
+    if (c.kind === 'sea' && c.mode !== 'lunge' && (c.heldT = (c.heldT ?? 0) - dt) > 0) speed = 0;
+    else if (c.mode !== 'lunge' && goal && c.turning && speed > 0) speed = Math.max(speed, (c.kind === 'sea' ? SEA_TURN_SWIM : TURN_SWIM) * (c.kind === 'giant' ? GIANT_PACE : 1)); // (coming round: under way)
     c.speed += (speed - c.speed) * (1 - Math.exp(-(c.mode === 'lunge' ? 20 : 3) * dt)); // (the lunge: at once)
     if (c.mode !== 'lunge') c.aim = (c.aim ?? 0) * Math.exp(-3 * dt);
     if (c.speed > 0.01) {
       next.copy(c.dir).addScaledVector(c.heading, (c.speed * dt) / R).normalize();
       if (c.mode === 'wander' && swimming && depthAt(next) < SWIM_DEPTH) { c.speed = 0; c.wanderT = 0; } // (wandering, it keeps to the water)
-      else if (!mayGo(c, next)) { c.speed = 0; if (c.mode === 'wander') c.wanderT = 0; } // (the giant never leaves its pool; the others never enter it)
+      else if (!mayGo(c, next) && !(c.kind === 'sea' && !mayGo(c, c.dir))) { // (the sea crocodile, somewhere it shouldn't be (pressed against a trunk): free to step out)
+        // The sea crocodile, at ground too steep for it: it bends round it, along the foot of the slope,
+        // rather than stopping dead and starting again (which flicked its legs): user.
+        let way = null;
+        if (c.kind === 'sea') {
+          for (let a = 1; a <= 8 && !way; a++) {
+            const w = tmp.fb.copy(c.heading).applyAxisAngle(up, (a % 2 ? 1 : -1) * Math.ceil(a / 2) * 0.35);
+            if (mayGo(c, next.copy(c.dir).addScaledVector(w, (c.speed * dt) / R).normalize())) way = w;
+          }
+        }
+        if (way) {
+          c.dir.copy(next);
+          c.heading.lerp(way, 1 - Math.exp(-6 * dt));
+          tangent(c.heading, c.dir);
+        } else if (c.kind === 'sea') { c.speed *= Math.exp(-6 * dt); c.heldT = 1; } // (boxed in: it slows to a stop, and waits)
+        else { c.speed = 0; if (c.mode === 'wander') c.wanderT = 0; } // (the giant never leaves its pool; the others never enter it)
+      }
       else {
         c.dir.copy(next);
         tangent(c.heading, c.dir); // (keep the heading level as it travels round the planet)
@@ -723,15 +974,18 @@ function Croc({ croc }) {
     const onBottom = nesting && c.base !== undefined && c.base < ground + 0.3;
 
     // Animation: swimming strokes in the water, walking gaits on land, matched to its speed.
-    if (onBottom) play(c.speed > 0.15 ? 'walk' : 'idle', Math.max(0.4, c.speed / (WALK_PACE * k)), 0.6);
+    // (Its legs keep a quicker beat than its size alone would give it: the sea crocodile crawls faster: user.)
+    const ka = c.kind === 'sea' ? 2.6 : k;
+    if (onBottom) play(c.speed > 0.15 ? 'walk' : 'idle', Math.max(0.4, c.speed / (WALK_PACE * ka)), 0.6);
     else if (c.mode === 'lunge' && !(c.mode === 'carry')) play(c.lungeInWater ? 'bite' : 'landbite', LUNGE_PACE, 0.15);
     else if (swimming) {
-      if (c.speed > 4) play('sprint', THREE.MathUtils.clamp(c.speed / 7, 0.7, 1.4), 0.25);
-      else if (c.speed > 0.25) play('swim', THREE.MathUtils.clamp(c.speed / 1.2, 0.5, 1.5), 0.5);
+      // (Always its ordinary swim, even at a burst or making off with a catch (the sprint clip looked
+      // sped up: user); a bigger crocodile's strokes are slower for the same speed, and never hurried.)
+      if (c.speed > 0.25) play('swim', THREE.MathUtils.clamp(c.speed / (1.2 * ka), 0.5, 1.25), 0.5);
       else play('lurk', 1, 0.6);
-    } else if (c.speed > 4) play('run', c.speed / (RUN_PACE * k), 0.3);
-    else if (c.speed > 1.8) play('trot', c.speed / (TROT_PACE * k), 0.3);
-    else if (c.speed > 0.15) play('walk', Math.max(0.4, c.speed / (WALK_PACE * k)), 0.4);
+    } else if (c.speed > 4) play('run', c.speed / (RUN_PACE * ka), 0.3);
+    else if (c.speed > 1.8) play('trot', c.speed / (TROT_PACE * ka), 0.3);
+    else if (c.speed > 0.15) play('walk', Math.max(0.4, c.speed / (WALK_PACE * ka)), 0.4);
     else play('idle', 1, 0.5);
 
     // How high it rides: in the water low (only its eyes out while it stalks), rising as it
@@ -749,7 +1003,7 @@ function Croc({ croc }) {
       c.postureT = POSTURE_TIME[0] + c.r() * (POSTURE_TIME[1] - POSTURE_TIME[0]);
     }
     const afloat = swimming && !onBottom && !nesting && c.mode !== 'lunge';
-    const deepEnough = depth >= DIVE_DEPTH * k;
+    const deepEnough = depth >= DIVE_DEPTH * kd;
     const posture = c.posture === 'under' && !deepEnough ? 'head' : c.posture;
     const hunting = c.mode === 'stalk' || c.mode === 'watch';
     // Hunting the bird, every one of them (hunters, wanderer, giant, guards) goes fully under the whole
@@ -765,10 +1019,10 @@ function Croc({ croc }) {
     // the body stays down, and it tilts its head and front up instead (below, as a nose-up dip).
     const aim = c.aim ?? 0;
     const lift = waterStrike ? Math.min(0, aim) : aim;
-    const target = Math.max(ground, R + c.y + lift);
+    const target = wading ? ground + Math.max(0, lift) : Math.max(ground, R + c.y + lift); // (wading: its feet on the bottom)
     // On land it can't sink into the ground to bring its jaws down to a bird on it: what of its aim
     // the ground blocks, it makes up by dipping its head, nose down, for the snap.
-    const blocked = target - (Math.max(ground, R + c.y) + Math.min(0, aim));
+    const blocked = wading ? -Math.min(0, aim) : target - (Math.max(ground, R + c.y) + Math.min(0, aim));
     const reachUp = waterStrike ? Math.max(0, aim) : 0;
     const dipTo = c.mode === 'lunge' && !c.bitten
       ? (waterStrike ? -Math.asin(THREE.MathUtils.clamp(reachUp / (SNOUT * k), 0, Math.sin(STRIKE_TILT))) : Math.asin(THREE.MathUtils.clamp(blocked / (SNOUT * k), 0, 0.6)))
@@ -785,7 +1039,9 @@ function Croc({ croc }) {
     const { fa, fb, n, fwd } = tmp;
     if (!swimming || onBottom) {
       const h = (along, side) => PLANET.radius + Math.max(SEA, PLANET.height(fa.copy(c.dir).addScaledVector(c.heading, along / R).addScaledVector(right, side / R).normalize()));
-      const slopeF = (h(2, 0) - h(-2, 0)) / 4, slopeS = (h(0, 0.8) - h(0, -0.8)) / 1.6;
+      // (Measured across its own length and width: the big sea crocodile rides the lie of the land, not every bump under its middle.)
+      const L = c.kind === 'sea' ? k : 1;
+      const slopeF = (h(2 * L, 0) - h(-2 * L, 0)) / (4 * L), slopeS = (h(0, 0.8 * L) - h(0, -0.8 * L)) / (1.6 * L);
       n.copy(up).addScaledVector(c.heading, -slopeF).addScaledVector(right, -slopeS).normalize();
     } else n.copy(up);
     c.tilt.lerp(n, 1 - Math.exp(-6 * dt)).normalize();
@@ -829,7 +1085,7 @@ function Croc({ croc }) {
       const h = mid.length() - R; // its middle, above (+) or below (−) the water
       const k = 1 - (h / sec.hh) ** 2;
       mid.setLength(R).add(PLANET.center);
-      crocBody[c.index * CROC_BODY_N + i].set(mid.x, mid.y, mid.z, inWater && k > 0 ? sec.hw * Math.sqrt(k) : -1);
+      crocBody[(c.slot ?? c.index) * CROC_BODY_N + i].set(mid.x, mid.y, mid.z, inWater && k > 0 ? sec.hw * Math.sqrt(k) : -1);
     }
   });
 
@@ -860,6 +1116,33 @@ export default function Crocodiles() {
       <LoadedMark name="crocs" />
     </Suspense>
   );
+}
+
+/** The new world's sea crocodile (drawn on its layer: App.jsx). */
+export function SeaCroc() {
+  const croc = useMemo(() => {
+    // (Away from the openings, where the bird comes up into its world.)
+    const r0 = rng(9191);
+    let home = seaSpot(r0);
+    for (let k = 0; k < 30 && WORLD_B.portals.some((P) => P.u.angleTo(home) < SEA_CLEAR); k++) home = seaSpot(r0);
+    const c = makeCroc(home, 50, 'sea');
+    c.slot = 0;
+    ALL_CROCS.push(c);
+    if (new URLSearchParams(location.search).has('debug')) { window.seaCroc = c; window.seaWhy = (d) => ({ h: PLANET.height(d), ground: seaGround(d, c.size), water: waterNear(d).dist, trunks: clearOfTrunks(d, 0.6 * c.size), may: mayGo(c, d) }); } // (for tests)
+    return c;
+  }, []);
+  useEffect(() => () => { const i = ALL_CROCS.indexOf(croc); if (i >= 0) ALL_CROCS.splice(i, 1); }, [croc]);
+  return (
+    <Suspense fallback={null}>
+      <SandSkin croc={croc} />
+    </Suspense>
+  );
+}
+/** The sea crocodile in its sand-coloured skin (user's texture, Crocodile_Albedo_Sand, at 1024). */
+function SandSkin({ croc }) {
+  const sand = useTexture(`${BASE}models/crocodile_albedo_brown.jpg`);
+  useMemo(() => { sand.colorSpace = THREE.SRGBColorSpace; sand.anisotropy = 4; croc.skin = sand; }, [sand, croc]);
+  return <Croc croc={croc} />;
 }
 
 useGLTF.preload(MODEL_URL);

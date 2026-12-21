@@ -7,7 +7,7 @@ import { COLLIDERS } from './flora.js';
 import { speciesParts, instanceMatrix, islandRockShape } from './Props.jsx';
 import { islandPlants } from './islandPlants.js';
 import { ISLAND_SCALE } from './island.js';
-import { MOONS, PLANET } from './world.js';
+import { MOONS, PLANET, WORLDS } from './world.js';
 
 const ROCK_KINDS = new Set(['boulder', 'shard', 'moonRock', 'desertBoulder', 'desertShard']);
 /** Is this collider (flora.js COLLIDERS) a rock? (Rocks are stood on; trunks only bumped into.) */
@@ -16,9 +16,11 @@ export const isRock = (it) => ROCK_KINDS.has(it.species);
 // Each rock: its geometry, its matrix (planet rocks: from the planet's centre, which stays put; moon
 // rocks: in the moon's frame), its bounding sphere there, and the body it's on.
 let ROCKS = null;
+const ROCKS_OF = new Map(); // (each world's: the bird's world's COLLIDERS and moons)
 function rocks() {
-  if (ROCKS) return ROCKS;
+  if (ROCKS_OF.has(WORLDS.bird)) return ROCKS_OF.get(WORLDS.bird);
   ROCKS = [];
+  ROCKS_OF.set(WORLDS.bird, ROCKS);
   const sphere = new THREE.Sphere();
   const add = (geometry, local, body) => {
     if (!geometry.boundingSphere) geometry.computeBoundingSphere();

@@ -91,6 +91,45 @@ const TINY_SPEC = {
   ponds: [],
 };
 
+// The new world's moon, broken in two (user): two long, narrow halves (world.js MOON_B, MOON_B2), end to
+// end along their length, the first bigger than the other (user), a small moon between them, planted at the usual size, their ground the rusty red sand
+// of Mars, with the new world's sage planting. Each has one pond; the clearing is on the first.
+const MARS_PALETTE = {
+    // (the top: a rusty ochre, between Mars red and the straw of the grass, so the grass sits into it: user)
+    STRAW: new THREE.Color('#b07a45'), STRAW_LIGHT: new THREE.Color('#c79a5e'), DIRT: new THREE.Color('#a0663e'),
+    MEADOW: new THREE.Color('#7f8452'), CLEARING: new THREE.Color('#858a58'), RIM: new THREE.Color('#874630'),
+    WET: new THREE.Color('#5a3526'), MUD: new THREE.Color('#3a2419'),
+    TOPSOIL: new THREE.Color('#6b3826'), SOIL: new THREE.Color('#9a5636'), CLAY: new THREE.Color('#c07a50'), DEEP: new THREE.Color('#5c3122'),
+};
+const HALF_SPEC = (o) => ({
+  length: 14, width: 5.4, shear: 0.08,
+  boulder: false,
+  mound: (x, z) => 0.8 * Math.exp(-((x - o.mx) ** 2 / 40 + (z - 0.3) ** 2 / 5)),
+  greenMound: (x, z) => Math.exp(-((x - o.mx) ** 2 / 60 + (z - 0.3) ** 2 / 6)),
+  thick: 1.5,
+  plants: { share: 0.5, grove: 2, twigs: 2, shrubs: 0.12 }, // (sparse: the grass and its fur fill in: user)
+  palette: MARS_PALETTE,
+  ...o,
+});
+const HALF_B1 = HALF_SPEC({
+  seed: 59, mx: 1,
+  length: 17, width: 6.4, plants: { share: 0.55, grove: 2, twigs: 2, shrubs: 0.12, grass: (17 * 6.4) / (11 * 6) },
+  clearing: { x: -8, z: 0.2, r0: 1.2, r1: 3 },
+  hill: (x) => 3 * smooth(-14, 14, x),
+  greenEnd: [12, 8], savannaX: 7,
+  ponds: [{ x: 2, z: -0.5, r: 1.5, depth: 1.2, long: 1.7, wide: 0.6, angle: 0.05, rock: true }],
+});
+const HALF_B2 = HALF_SPEC({
+  seed: 61, mx: -2,
+  length: 10.5, width: 4.4, plants: { share: 0.25, grove: 1, twigs: 1, shrubs: 0.12, grass: (10.5 * 4.4) / (11 * 6) },
+  clearing: false,
+  hill: (x) => 3 + 3 * smooth(-14, 14, x),
+  greenEnd: [12, 6], savannaX: 5,
+  ponds: [{ x: -3, z: 0.4, r: 1.0, depth: 1.0, long: 1.4, wide: 0.75, angle: -0.15, rock: false }],
+});
+// The little moon between the halves (user): the first world's small moon's size and make, in Mars sand.
+const TINY_B = { ...TINY_SPEC, seed: 67, palette: MARS_PALETTE, plants: { ...TINY_SPEC.plants, shrubs: 0.12 } };
+
 /* ---------- An island's shape, in study units ---------- */
 function makeTerrain(spec) {
   const random = rng(spec.seed);
@@ -248,6 +287,8 @@ const TOPSOIL = C('#4e3a2a'), SOIL = C('#866547'), CLAY = C('#a88560'), DEEP = C
 
 /* ---------- An island: its shape, its slab, its ground and its pull ---------- */
 function makeIsland(spec) {
+  // Its ground colours: the study's, unless the spec gives its own (spec.palette).
+  const PAL = { STRAW, STRAW_LIGHT, DIRT, MEADOW, CLEARING, RIM, WET, MUD, TOPSOIL, SOIL, CLAY, DEEP, ...spec.palette };
   const T = makeTerrain(spec);
 
   // Average soil thickness under the edge: the underside's middle hangs at this depth all round.
@@ -325,7 +366,7 @@ function makeIsland(spec) {
   function exitDistance(c, u) {
     const STEP = 0.6;
     let lo = 0, hi = 0;
-    for (let s = STEP; s < 2 * ISLAND_REACH_EST; s += STEP) {
+    for (let s = STEP; s < 2 * Math.max(ISLAND_REACH_EST, S * spec.length * 0.6); s += STEP) {
       if (!inside(c.x + u.x * s, c.y + u.y * s, c.z + u.z * s)) { hi = s; break; }
       lo = s;
     }
@@ -372,13 +413,13 @@ function makeIsland(spec) {
     if (v == null) { const [t, rr] = T.unplan(x, z); v = Math.min(1, rr / T.radius(t)); }
     const pd = T.pondD(x, z);
     const n = T.fbm(x * 0.35, z * 0.35, 3);
-    c.copy(STRAW).lerp(STRAW_LIGHT, 0.5 + 0.5 * n);
-    c.lerp(DIRT, smooth(0.25, 0.55, T.fbm(x * 0.2 + 9, z * 0.2, 3)) * 0.7);
-    c.lerp(MEADOW, T.green(x, z) * 0.85);
-    c.lerp(CLEARING, T.clearing(x, z) * 0.9);
-    c.lerp(RIM, smooth(0.965, 1, v) * 0.6);
+    c.copy(PAL.STRAW).lerp(PAL.STRAW_LIGHT, 0.5 + 0.5 * n);
+    c.lerp(PAL.DIRT, smooth(0.25, 0.55, T.fbm(x * 0.2 + 9, z * 0.2, 3)) * 0.7);
+    c.lerp(PAL.MEADOW, T.green(x, z) * 0.85);
+    c.lerp(PAL.CLEARING, T.clearing(x, z) * 0.9);
+    c.lerp(PAL.RIM, smooth(0.965, 1, v) * 0.6);
     // A pond: a dark, wet shore, then mud down its sides.
-    if (pd < 1.25) c.lerp(WET, smooth(1.25, 1.0, pd) * 0.7).lerp(MUD, smooth(1.0, 0.85, pd));
+    if (pd < 1.25) c.lerp(PAL.WET, smooth(1.25, 1.0, pd) * 0.7).lerp(PAL.MUD, smooth(1.0, 0.85, pd));
     return c;
   }
 
@@ -398,18 +439,19 @@ function makeIsland(spec) {
         if (SEC_KIND[k] === 0) {
           const v = TOP_V[k];
           topColor(x, z, v, c);
-          // The clearing's short fur (GroundFuzz.jsx): not on the wet shore, nor out at the rim.
-          fuzz[j] = T.clearing(x, z) * smooth(1.25, 1.5, T.pondD(x, z)) * (1 - smooth(0.95, 0.99, v));
+          // Short fur (GroundFuzz.jsx) under all its grass (the rule everywhere there's grass: user),
+          // the whole top: not on the wet shore, nor out at the rim.
+          fuzz[j] = smooth(1.25, 1.5, T.pondD(x, z)) * (1 - smooth(0.95, 0.99, v));
         } else if (SEC_KIND[k] === 1) {
           const f = (k - TOPN) / SIDE;
           const depth = edgeY - y;
           const strata = 0.5 + 0.5 * Math.sin(y * 9 + 2.5 * T.n3(x * 0.3, y * 0.5, z * 0.3));
-          c.copy(SOIL).lerp(CLAY, strata * 0.55);
-          c.lerp(TOPSOIL, 1 - smooth(0.12, 0.35, depth));
-          c.lerp(DEEP, smooth(0.55, 1, f) * 0.6);
+          c.copy(PAL.SOIL).lerp(PAL.CLAY, strata * 0.55);
+          c.lerp(PAL.TOPSOIL, 1 - smooth(0.12, 0.35, depth));
+          c.lerp(PAL.DEEP, smooth(0.55, 1, f) * 0.6);
           c.multiplyScalar(0.88 + 0.2 * T.n3(x * 2.5, y * 2.5, z * 2.5));
         } else {
-          c.copy(DEEP).multiplyScalar(0.85 + 0.25 * T.n2(x * 1.5, z * 1.5));
+          c.copy(PAL.DEEP).multiplyScalar(0.85 + 0.25 * T.n2(x * 1.5, z * 1.5));
         }
         col[j * 3] = c.r; col[j * 3 + 1] = c.g; col[j * 3 + 2] = c.b;
       }
@@ -494,6 +536,9 @@ function makeIsland(spec) {
 export const ISLAND = makeIsland(STUDY_SPEC);
 export const ISLAND2 = makeIsland(ROUND_SPEC);
 export const ISLAND3 = makeIsland(TINY_SPEC);
+export const ISLAND_B = makeIsland(HALF_B1);
+export const ISLAND_B2 = makeIsland(HALF_B2);
+export const ISLAND_B3 = makeIsland(TINY_B);
 
 /* ---------- The first moon's island under its old names ---------- */
 export const T = ISLAND.T;

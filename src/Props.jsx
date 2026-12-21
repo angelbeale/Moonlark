@@ -418,32 +418,96 @@ const BUILDERS = {
   stonePine: (r) => ezTree('stonePine', r),
 };
 
-function softLeaves(mat, sway = false) {
+/*
+ * The new world's colours (user), put on the same plants as they're drawn: green leaves turn dark green or
+ * pale green and brown bark mustard or olive (each plant its own pick), rocks shades of white;
+ * flowers stay. (Linear colour, so the reference shades are linear too.)
+ */
+const RECOLOR_GLSL = {
+  plant: /* glsl */ `
+  {
+    vec3 c = diffuseColor.rgb;
+    float mx = max( c.r, max( c.g, c.b ) ), mn = min( c.r, min( c.g, c.b ) ), dd = mx - mn;
+    float sat = dd / max( mx, 1e-4 ), hue = 0.0;
+    if ( dd > 1e-4 ) { hue = mx == c.r ? mod( ( c.g - c.b ) / dd, 6.0 ) : mx == c.g ? ( c.b - c.r ) / dd + 2.0 : ( c.r - c.g ) / dd + 4.0; hue /= 6.0; }
+    float l = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
+    float green = smoothstep( 0.15, 0.2, hue ) * ( 1.0 - smoothstep( 0.45, 0.52, hue ) ) * smoothstep( 0.12, 0.25, sat );
+    float brown = ( 1.0 - smoothstep( 0.13, 0.16, hue ) ) * smoothstep( 0.08, 0.18, sat ) * ( 1.0 - smoothstep( 0.2, 0.32, l ) );
+    // (The new world's desert palette, from the user's picture: dark juniper, dusty sage and silver-grey
+    // leaves; grey-brown bark.)
+    vec3 leaf = vRcSeed < 0.34 ? vec3( 0.035, 0.07, 0.03 ) : vRcSeed < 0.67 ? vec3( 0.2, 0.24, 0.14 ) : vec3( 0.28, 0.27, 0.29 );
+    vec3 bark = fract( vRcSeed * 7.0 ) < 0.5 ? vec3( 0.16, 0.11, 0.075 ) : vec3( 0.07, 0.055, 0.045 );
+    c = mix( c, leaf * clamp( l / 0.18, 0.35, 1.7 ), green );
+    c = mix( c, bark * clamp( l / 0.08, 0.4, 1.7 ), brown );
+    diffuseColor.rgb = c;
+  }`,
+  rock: /* glsl */ `
+  {
+    float l = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
+    diffuseColor.rgb = vec3( 0.62, 0.41, 0.26 ) * ( 0.8 + 1.0 * l ) * ( 0.88 + 0.2 * vRcSeed ); // (warm peach-tan granite)
+  }`,
+};
+/**
+ * A copy of material mat in the new world's colours (RECOLOR_GLSL: 'plant' or 'rock'), its own shader
+ * changes (sway and the like) kept. For things drawn without them (the moon's plants: Planet.jsx);
+ * each thing's seed comes from where it stands (its instance's, or the 3 m cell it is in).
+ */
+const RECOLORED = new Map();
+export function recolorMaterial(mat, mode) {
+  const key = mat.uuid + mode;
+  if (RECOLORED.has(key)) return RECOLORED.get(key);
+  const m = mat.clone();
+  const own = mat.onBeforeCompile, ownKey = mat.customProgramCacheKey.bind(mat);
+  m.onBeforeCompile = (shader, renderer) => {
+    own.call(m, shader, renderer);
+    if (!shader.vertexShader.includes('varying float vRcSeed')) shader.vertexShader = 'varying float vRcSeed;\n' + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n#ifdef USE_INSTANCING\n\tvRcSeed = fract( sin( dot( instanceMatrix[ 3 ].xyz, vec3( 12.9898, 78.233, 37.719 ) ) ) * 43758.5453 );\n#else\n\tvRcSeed = fract( sin( dot( floor( ( modelMatrix * vec4( position, 1.0 ) ).xyz / 3.0 ), vec3( 12.9898, 78.233, 37.719 ) ) ) * 43758.5453 );\n#endif');
+    if (!shader.fragmentShader.includes('varying float vRcSeed')) shader.fragmentShader = 'varying float vRcSeed;\n' + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', RECOLOR_GLSL[mode] + '\n#include <emissivemap_fragment>');
+  };
+  m.customProgramCacheKey = () => ownKey() + '-rc-' + mode;
+  RECOLORED.set(key, m);
+  return m;
+}
+// The new world's shrubs: as its other plants, but where those take dark juniper, light mint green (user).
+RECOLOR_GLSL.shrub = RECOLOR_GLSL.plant.replace('vec3( 0.035, 0.07, 0.03 )', 'vec3( 0.3, 0.62, 0.4 )');
+const SHRUBS = new Set(['bush', 'flowerBush', 'cliffBush', 'twig']);
+function softLeaves(mat, sway = false, recolor = null) {
   mat.onBeforeCompile = (shader) => {
     if (sway) addLeafSway(shader); // (leaf cards only: the trees' and bushes' leaves move in the wind)
     shader.uniforms.uLeafLift = LEAF_LIFT;
-    shader.vertexShader = 'attribute float foliage;\nvarying float vFoliage;\n' + shader.vertexShader.replace(
+    const seed = recolor ? '\n#ifdef USE_INSTANCING\n\tvRcSeed = fract( sin( dot( instanceMatrix[ 3 ].xyz, vec3( 12.9898, 78.233, 37.719 ) ) ) * 43758.5453 );\n#else\n\tvRcSeed = 0.5;\n#endif' : '';
+    shader.vertexShader = 'attribute float foliage;\nvarying float vFoliage;\nvarying float vRcSeed;\n' + shader.vertexShader.replace(
       '#include <begin_vertex>',
-      '#include <begin_vertex>\n\tvFoliage = foliage;',
+      '#include <begin_vertex>\n\tvFoliage = foliage;' + seed,
     );
-    shader.fragmentShader = 'uniform float uLeafLift;\nvarying float vFoliage;\n' + shader.fragmentShader.replace(
+    shader.fragmentShader = 'uniform float uLeafLift;\nvarying float vFoliage;\nvarying float vRcSeed;\n' + shader.fragmentShader.replace(
       '#include <emissivemap_fragment>',
-      '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance += diffuseColor.rgb * vFoliage * uLeafLift;',
+      (recolor ? RECOLOR_GLSL[recolor] : '') + '\n#include <emissivemap_fragment>\n\ttotalEmissiveRadiance += diffuseColor.rgb * vFoliage * uLeafLift;',
     );
   };
-  if (sway) mat.customProgramCacheKey = () => 'planet-leaves-sway';
+  if (sway || recolor) mat.customProgramCacheKey = () => 'planet-leaves' + (sway ? '-sway' : '') + (recolor ? '-' + recolor : '');
   return mat;
 }
 /** Leaf cards: a painted spray of leaves, cut out by an alpha test, lit from both sides, swaying. */
 const leafMaterials = {};
-const leafMaterial = (kind) =>
-  (leafMaterials[kind] ??= softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, map: leafTexture(kind), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.8 }), true));
+const leafMaterial = (kind, recolor = null) =>
+  (leafMaterials[kind + (recolor || '')] ??= softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, map: leafTexture(kind), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.8 }), true, recolor));
 
 const STONE = stoneMaterial(4);
 const MATERIALS = {
   default: softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 })),
   doubleSided: softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide })), // thin leaves: palms, kelp
 };
+// The new world's (see RECOLOR_GLSL).
+const MATERIALS_B = {
+  default: softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), false, 'plant'),
+  doubleSided: softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }), false, 'plant'),
+  rock: softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), false, 'rock'),
+  shrub: softLeaves(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), false, 'shrub'),
+};
+const ROCK_SPECIES = new Set(['boulder', 'shard', 'desertBoulder', 'desertShard']);
+const MERGED = new Map(); // (each species' variant's shape, merged once for both worlds)
 
 /* ---------- Rendering ---------- */
 const tmpQ = new THREE.Quaternion();
@@ -599,22 +663,25 @@ export function speciesParts(species, v) {
   return PARTS.get(key);
 }
 
-export default function Flora({ body }) {
+/** The plants of a body (items: the planting, FLORA unless given; recolor: the new world's colours). */
+export default function Flora({ body, items: all = FLORA, recolor = false }) {
   const groups = useMemo(() => {
     const out = [];
     for (const [species, info] of Object.entries(SPECIES)) {
       for (let v = 0; v < info.variants; v++) {
-        const items = FLORA.filter((it) => it.body === body && it.species === species && it.variant === v && !it.lone && !it.thinned);
+        const items = all.filter((it) => it.body === body && it.species === species && it.variant === v && !it.lone && !it.thinned);
         if (!items.length) continue;
         const parts = speciesParts(species, v);
-        const geometry = mergeGeometries(parts);
-        geometry.computeBoundingSphere();
-        (parts.leaves ?? []).forEach((l, i) => out.push({ key: `${species}-${v}-leaves${i}`, geometry: l.geometry, items, material: leafMaterial(l.texture) }));
-        out.push({ key: `${species}-${v}`, geometry, items, material: species === 'moonRock' ? STONE : species === 'palm' || species === 'kelp' ? MATERIALS.doubleSided : MATERIALS.default });
+        const mk = `${species}-${v}`;
+        if (!MERGED.has(mk)) { const g = mergeGeometries(parts); g.computeBoundingSphere(); MERGED.set(mk, g); }
+        const geometry = MERGED.get(mk);
+        const M = recolor ? MATERIALS_B : MATERIALS;
+        (parts.leaves ?? []).forEach((l, i) => out.push({ key: `${species}-${v}-leaves${i}`, geometry: l.geometry, items, material: leafMaterial(l.texture, recolor ? (SHRUBS.has(species) ? 'shrub' : 'plant') : null) }));
+        out.push({ key: `${species}-${v}`, geometry, items, material: species === 'moonRock' ? STONE : recolor && ROCK_SPECIES.has(species) ? MATERIALS_B.rock : recolor && SHRUBS.has(species) ? MATERIALS_B.shrub : species === 'palm' || species === 'kelp' ? M.doubleSided : M.default });
       }
     }
     return out;
-  }, [body]);
+  }, [body, all, recolor]);
 
   return groups.map((g) => <SpeciesVariant key={g.key} geometry={g.geometry} material={g.material} items={g.items} />);
 }

@@ -17,3 +17,4 @@ public/models/Crocodile/
 
 # Placements worked out in advance (scripts/bake.mjs, run by `npm run build`)
 public/placements.bin
+public/placementsB.bin

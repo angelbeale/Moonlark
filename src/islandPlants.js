@@ -118,7 +118,7 @@ function growVegetation(T, seed) {
   }
 
   // Shrubs fill the planting zone; a few strays out on the grass. A grassy margin round the pond.
-  const SHRUBS = Math.round(220 * MORE * share);
+  const SHRUBS = Math.round(220 * MORE * share * (T.plants.shrubs ?? 1)); // (shrubs: fewer on some moons: the new world's)
   for (let n = 0, tries = 0; n < SHRUBS && tries < 8000 * MORE; tries++) {
     const p = T.randomTop(rand, 0.03);
     const g = T.green(p.x, p.z);
@@ -191,8 +191,11 @@ function growVegetation(T, seed) {
 
   // Grass tufts everywhere but the pond, thinning out into the clearing (none in its middle); dry
   // straw on the open ground, greener in the planting, and a grassy margin round the pond.
-  const TUFTS = Math.round(9000 * MORE * share);
-  for (let tries = 0; tufts.length < TUFTS && tries < 40000 * MORE; tries++) {
+  // (As thick as the first moon's for its size (grass: its area against the study's), and more: grass
+  // everywhere is dense enough to hide its roots, its tufts the size of the planet's (IslandPlants.jsx
+  // TUFT_SIZE): user.)
+  const TUFTS = Math.round(9000 * 1.6 * MORE * (T.plants.grass ?? share));
+  for (let tries = 0; tufts.length < TUFTS && tries < 40000 * MORE * Math.max(1.6, T.plants.grass ?? share); tries++) {
     const p = T.randomTop(rand, 0.005);
     if (rand() < T.clearing(p.x, p.z) * 1.15) continue;
     if (!clear(p, -0.2)) continue; // grass right up to the boulder

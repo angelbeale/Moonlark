@@ -326,10 +326,10 @@ export default function Clouds() {
   });
   return (
     <>
-      <mesh ref={below} material={belowMat} renderOrder={1} frustumCulled={false} raycast={() => null}>
+      <mesh ref={below} material={belowMat} renderOrder={1} frustumCulled={false} raycast={() => null} userData={{ portalHide: true }}>
         <sphereGeometry args={[INNER, 96, 64]} />
       </mesh>
-      <mesh ref={outer} material={outerMat} renderOrder={1} frustumCulled={false} raycast={() => null}>
+      <mesh ref={outer} material={outerMat} renderOrder={1} frustumCulled={false} raycast={() => null} userData={{ portalHide: true }}>
         <sphereGeometry args={[OUTER, 96, 64]} />
       </mesh>
     </>

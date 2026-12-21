@@ -12,9 +12,9 @@ import Craters, { addCrater, clearCraters } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import { IS_MAC, DIVE_KEYS, isDiveKey, takesShortcut } from './diveKey.js';
 import {
-  VIEW, islandToWorld, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON2, MOON3, nearestMoon, placeMoons, WORLD_TIME, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, EARTH_GRAVITY, JET_THRUST, gravityAt, groundRadius, startDirection,
+  VIEW, islandToWorld, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON2, MOON3, MOON_B, MOON_B2, MOON_B3, ISLES_B, nearestMoon, placeMoons, WORLD_TIME, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, EARTH_GRAVITY, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
-  AIR_DRAG,
+  AIR_DRAG, inPortal, WORLDS, WORLD_A, WORLD_B, nearestPortal, setBirdWorld, PORTAL_BIRD,
 } from './world.js';
 import { ISLAND_SCALE } from './island.js';
 import { islandPlants } from './islandPlants.js';
@@ -145,7 +145,37 @@ const SWIM_GLIDE = THREE.MathUtils.degToRad(5); // the glide's gentle rise
 const SURFACE_DELAY = 0.2; // s
 const RISE_GAMMA = THREE.MathUtils.degToRad(45); // the rise to the surface: the nose-dive turned over
 const RISE_TURN = 2.5; // /s: how fast the way you're going bends round to it
-const BUOYANCY = 1 + BUOYANCY_NET; // upward push under water, in multiples of gravity (when not diving)
+const BUOYANCY = 1 + BUOYANCY_NET;
+const TRY_PORTAL = new THREE.Vector3(0.328, 0.602, -0.728); // (key 4: the opening in the deepest lake)
+/*
+ * Where J (or 5) puts you in the new world (user: on land): the dry spot nearest the opening there,
+ * at least LAND_CLEAR m from any water all round (out of reach of the sea crocodile's lunge), and
+ * facing that water. Worked out once.
+ */
+const LAND_CLEAR = 35;
+let landSpawnB = null;
+function newWorldLanding() {
+  if (landSpawnB) return landSpawnB;
+  const u = nearestPortal(WORLD_B, TRY_PORTAL).u;
+  const t1 = new THREE.Vector3(0, 1, 0).cross(u).normalize(), t2 = new THREE.Vector3().crossVectors(u, t1);
+  // (m metres round the planet from c, along the great circle heading a)
+  const at = (c, a, m) => c.clone().multiplyScalar(Math.cos(m / PLANET.radius)).addScaledVector(t1, Math.cos(a) * Math.sin(m / PLANET.radius)).addScaledVector(t2, Math.sin(a) * Math.sin(m / PLANET.radius)).normalize();
+  const dry = (d) => {
+    if (WORLD_B.height(d) < SEA + 1) return false;
+    const s1 = new THREE.Vector3(0, 1, 0).cross(d).normalize(), s2 = new THREE.Vector3().crossVectors(d, s1);
+    for (const m of [12, 24, LAND_CLEAR]) for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      if (WORLD_B.height(d.clone().addScaledVector(s1, (Math.cos(a) * m) / PLANET.radius).addScaledVector(s2, (Math.sin(a) * m) / PLANET.radius).normalize()) < SEA) return false;
+    }
+    return true;
+  };
+  let d = null;
+  for (let m = 30; m < 300 && !d; m += 6) for (let i = 0; i < 48 && !d; i++) { const c = at(u, (i / 48) * Math.PI * 2, m); if (dry(c)) d = c; }
+  d ??= u.clone();
+  landSpawnB = { d, look: tangentize(u.clone().sub(d), d) };
+  return landSpawnB;
+}
+const BODY_CLEAR = 0.35; // m: how far round the bird the edge's steep lip is kept off (see 'the lip is steep') // upward push under water, in multiples of gravity (when not diving)
 
 /** Project v onto the plane perpendicular to up and normalize, with a fallback if degenerate. */
 // The crocodiles' bodies: solid. Land on one's back and you stand there, carried along as it
@@ -162,6 +192,7 @@ function standOnCrocs(s, prevGround) {
   THREAT.riding = null;
   if (s.caught || s.broken) return;
   const u = cb.u.copy(s.pos).sub(PLANET.center).normalize();
+  if (WORLDS.bird !== WORLD_A) return; // (the crocodiles are this world's)
   for (const back of THREAT.backs) {
     if (!back || back.croc.mode === 'lunge') continue; // (its snout lets the bird into its jaws)
     const S = back.secs;
@@ -212,6 +243,8 @@ function tangentize(v, up) {
 }
 
 function spawnState() {
+  setBirdWorld(WORLD_A); // (every start is in this world)
+  WORLDS.cam = WORLD_A;
   const d = startDirection(FLORA); // in the open: clear of every tree, bush and rock
   const fwd = tangentize(new THREE.Vector3(0, 0, 1), d);
   return {
@@ -399,9 +432,41 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       }
       // 1, 2, 3 (top row or number pad): start again on the first, second or third moon (the first
       // by its pond), for looking the islands over.
-      const moonKey = { Digit1: MOON, Numpad1: MOON, Digit2: MOON2, Numpad2: MOON2, Digit3: MOON3, Numpad3: MOON3 }[e.code];
+      // (In the new world, 1 is its one moon; 8 takes you to it from anywhere: user.)
+      const to8 = e.code === 'Digit8' || e.code === 'Numpad8';
+      const inB = WORLDS.bird === WORLD_B || to8;
+      const moonKey = to8 ? MOON_B : inB ? { Digit1: MOON_B, Numpad1: MOON_B, Digit2: MOON_B2, Numpad2: MOON_B2, Digit3: MOON_B3, Numpad3: MOON_B3 }[e.code] : { Digit1: MOON, Numpad1: MOON, Digit2: MOON2, Numpad2: MOON2, Digit3: MOON3, Numpad3: MOON3 }[e.code];
       if (moonKey && !paused.current && !e.repeat) {
         st.current = moonSpawnState(moonKey);
+        if (inB) { setBirdWorld(WORLD_B); WORLDS.cam = WORLD_B; }
+        clearDebris();
+        clearCraters();
+        return;
+      }
+      // 4: start again floating on the sea right over an opening (world.js makePortal), for trying it;
+      // 5 (or J: user): the new world, on land near its opening there (newWorldLanding).
+      const k45 = e.code === 'Digit4' || e.code === 'Numpad4' ? WORLD_A : e.code === 'Digit5' || e.code === 'Numpad5' || e.code === 'KeyJ' ? WORLD_B : null;
+      if (k45 && !paused.current && !e.repeat) {
+        const s = spawnState();
+        setBirdWorld(k45);
+        WORLDS.cam = k45;
+        if (k45 === WORLD_B) {
+          // (On land in the new world: user.)
+          const { d, look } = newWorldLanding();
+          s.pos.copy(d).multiplyScalar(groundRadius(PLANET, d));
+          s.up.copy(d); s.fwd.copy(look); s.face.copy(look);
+          s.ground = PLANET;
+          st.current = s;
+          clearDebris();
+          clearCraters();
+          return;
+        }
+        const P = nearestPortal(k45, TRY_PORTAL);
+        s.pos.copy(P.u).multiplyScalar(PLANET.radius + SEA).addScaledVector(P.b, P.rp - PLANET.radius - SEA); // (far enough back that a straight dive, 45° down, goes through the middle)
+        s.up.copy(P.u);
+        s.fwd.copy(P.b); s.face.copy(P.b);
+        s.ground = null;
+        st.current = s;
         clearDebris();
         clearCraters();
         return;
@@ -664,6 +729,10 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       }
     }
     gravityAt(s.pos, g);
+    // Down by an opening the pull fades away, to nearly nothing at its plane (world.js makePortal calm).
+    const birdPortal = nearestPortal(WORLDS.bird, s.pos);
+    const calm = s.under ? birdPortal.calm(s.pos) : 1;
+    if (calm < 1) g.multiplyScalar(calm);
     // Down on the island's garden its pull is the planet's, so you walk, hop and take off just as you
     // do at home; it eases back to the island's own light pull over the first few metres up.
     if (s.onIsland && s.islandH < GARDEN_GRAVITY_TOP) {
@@ -683,6 +752,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     else if (s.ground) d.copy(s.pos).sub(s.ground.center).normalize();
     else if (gMag > 1e-4) d.copy(g).divideScalar(-gMag);
     else d.copy(s.up);
+    const pullUp = tmp.pullUp || (tmp.pullUp = new THREE.Vector3());
+    pullUp.copy(d); // (straight up from the pull, while s.up still turns toward it: the water lifts along this)
     // Turn "up" toward it. A turn, not a blend, so even a full flip (flying into the island's
     // landing zone head first, or falling off its rim toward the planet) swings round smoothly.
     {
@@ -693,7 +764,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         const axis = ang > 2.0 ? tmp.upAxis.copy(s.fwd).projectOnPlane(s.up) : tmp.upAxis.crossVectors(s.up, d);
         if (axis.lengthSq() < 1e-10) axis.copy(s.fwd).projectOnPlane(s.up);
         axis.normalize();
-        s.up.applyAxisAngle(axis, ang * (1 - Math.exp(-(s.ground ? 20 : ang > 1.5 ? 2.2 : 3) * dt)));
+        s.up.applyAxisAngle(axis, ang * (1 - Math.exp(-(s.ground ? 20 : calm < 1 ? 0.2 + 1.0 * calm : ang > 1.5 ? 2.2 : 3) * dt)));
       }
     }
     s.up.normalize();
@@ -1052,14 +1123,14 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       if (pushDown) {
         // Diving down: the buoyancy held off, the way you're going eased to DIVE_SWIM_SPEED, nose
         // first along your heading at DIVE_SWIM_GAMMA (WASD steering the heading as they push).
-        s.vel.addScaledVector(up, gMag * gMult * dt); // (gravity: in the buoyancy)
+        s.vel.addScaledVector(pullUp, gMag * gMult * dt); // (gravity: in the buoyancy)
         const head = tmp.across.copy(hasInput ? wish : s.fwd).addScaledVector(up, -(hasInput ? wish : s.fwd).dot(up)).normalize();
         const goal = head.multiplyScalar(Math.cos(DIVE_SWIM_GAMMA) * DIVE_SWIM_SPEED).addScaledVector(up, -Math.sin(DIVE_SWIM_GAMMA) * DIVE_SWIM_SPEED);
         s.vel.lerp(goal, 1 - Math.exp(-DIVE_SWIM_EASE * dt));
       }
       else if (s.swimIdle < SURFACE_DELAY) {
         // Gliding along: the buoyancy only holds off gravity, and the way up eases to the glide's rise.
-        s.vel.addScaledVector(up, gMag * gMult * dt);
+        s.vel.addScaledVector(pullUp, gMag * gMult * dt);
         const rise = s.vel.dot(up);
         const across = Math.sqrt(Math.max(0, s.vel.lengthSq() - rise * rise));
         const goal = hasInput ? across * Math.tan(SWIM_GLIDE) : rise;
@@ -1068,12 +1139,12 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       else {
         // Hands off: back up to the surface, the nose-dive turned over. The way you're going bends
         // round to RISE_GAMMA up (still on along your heading), and the buoyancy speeds you along it.
-        s.vel.addScaledVector(up, gMag * gMult * dt); // (gravity is in the buoyancy below)
-        const rise = s.vel.dot(up);
-        const head = tmp.across.copy(s.vel).addScaledVector(up, -rise);
+        s.vel.addScaledVector(pullUp, gMag * gMult * dt); // (gravity is in the buoyancy below)
+        const rise = s.vel.dot(pullUp);
+        const head = tmp.across.copy(s.vel).addScaledVector(pullUp, -rise);
         if (head.lengthSq() < 0.04) head.copy(s.fwd);
         head.normalize();
-        const goal = head.multiplyScalar(Math.cos(RISE_GAMMA)).addScaledVector(up, Math.sin(RISE_GAMMA));
+        const goal = head.multiplyScalar(Math.cos(RISE_GAMMA)).addScaledVector(pullUp, Math.sin(RISE_GAMMA));
         let v = s.vel.length();
         const way = v > 0.1 ? tmp.heading.copy(s.vel).divideScalar(v) : tmp.heading.copy(goal);
         way.lerp(goal, 1 - Math.exp(-RISE_TURN * dt)).normalize();
@@ -1095,6 +1166,19 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       rel.copy(hitGF.dir);
       const r = hitGF.r;
       let gr = hitGF.ground;
+      // By the edge's opening the lip is steep: the bird is kept clear of it all round its body
+      // (BODY_CLEAR across), not only under its feet, so it doesn't push into the wall side on.
+      if (b === PLANET && inPortal(rel, WORLDS.bird)) {
+        const e1 = tmp.clear1 || (tmp.clear1 = new THREE.Vector3()), e2 = tmp.clear2 || (tmp.clear2 = new THREE.Vector3());
+        const o = tmp.clearAt || (tmp.clearAt = new THREE.Vector3());
+        e1.copy(birdPortal.a).projectOnPlane(rel).normalize();
+        e2.crossVectors(rel, e1);
+        for (let i = 0; i < 8; i++) {
+          const th = (i / 8) * Math.PI * 2;
+          o.copy(rel).multiplyScalar(r).addScaledVector(e1, Math.cos(th) * BODY_CLEAR).addScaledVector(e2, Math.sin(th) * BODY_CLEAR).normalize();
+          gr = Math.max(gr, groundRadius(PLANET, o));
+        }
+      }
       if (b === PLANET && !s.under) {
         const depth = SEA - PLANET.height(rel);
         if (depth > FLOAT_DEPTH) {
@@ -1227,13 +1311,14 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       for (const c of getMoonColliders(M)) {
         islandToWorld(c.base, tmp.mBase, true, M);
         d.copy(s.pos).sub(tmp.mBase);
-        const reach = c.radius + 4;
+        const cr = c.radius * M.scale; // (a bigger moon's trees are bigger too)
+        const reach = cr + 4;
         if (d.lengthSq() > reach * reach) continue;
         const above = d.dot(mUp);
-        if (above > c.height || above < -1) continue;
+        if (above > c.height * M.scale || above < -1) continue;
         d.addScaledVector(mUp, -above);
         const dist = d.length();
-        const min = c.radius + 0.3;
+        const min = cr + 0.3;
         if (dist < min && dist > 1e-5) {
           s.pos.addScaledVector(d, (min - dist) / dist);
           const into = s.vel.dot(d) / dist;
@@ -1244,6 +1329,18 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         }
       }
     }
+
+    // An opening (world.js makePortal): through it and past its plane, the bird is in the other world,
+    // carried across to the paired opening, heading on as it was. Its "up" is carried across too, so
+    // it's upside down there, and rolls round to the new up over the next second or two (as above).
+    // The camera stays where it is until it passes the plane too (s.portalFlip meanwhile: see below).
+    if (birdPortal.above(s.pos) < 0 && birdPortal.inside(s.pos, 1)) {
+      birdPortal.point(s.pos);
+      for (const v of [s.vel, s.fwd, s.face, s.up, up, wish]) birdPortal.vector(v);
+      setBirdWorld(birdPortal.other.world);
+      s.portalFlip = WORLDS.bird !== WORLDS.cam;
+    }
+    const nearPortal = nearestPortal(WORLDS.bird, s.pos); // (the bird's, now: for the camera below)
 
     // Character orientation: stand along local up, turn toward the movement direction.
     tangentize(s.fwd, up);
@@ -1347,8 +1444,13 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       .copy(target)
       .addScaledVector(s.fwd, -Math.cos(L.pitch) * dist)
       .addScaledVector(up, Math.sin(L.pitch) * dist);
+    // By the edge's opening: a camera past its plane is on the far side, and is kept out of the ground
+    // there (carried over, checked, and carried back); between the bird and a camera on opposite sides
+    // of the plane there's only the open water of the opening, so no hill check then.
+    const camPast = nearPortal.above(desired) < 0 && nearPortal.inside(desired, 3);
+    const splitView = camPast !== (nearPortal.above(target) < 0);
     // If a hill is between the character and the camera, pull the camera in in front of it.
-    if (near.alt < 60) {
+    if (near.alt < 60 && !splitView) {
       const steps = 14;
       for (let i = 1; i <= steps; i++) {
         const t = i / steps;
@@ -1360,23 +1462,49 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         }
       }
     }
+    if (camPast) { nearPortal.point(desired); PLANET.height = nearPortal.other.world.height; } // (the other world's ground)
     for (const b of BODIES) {
       // keep the camera above every body's terrain
       groundFrame(b, desired, camGF);
       const minR = camGF.ground + 0.7;
       if (camGF.r < minR) desired.copy(camGF.origin).addScaledVector(camGF.dir, minR);
     }
+    if (camPast) { nearPortal.other.point(desired); PLANET.height = WORLDS.bird.height; }
     // On the first frame (and after a respawn, which is a fresh state) the camera goes straight to
     // its place: easing in from three.js's default spot near the planet's centre, it rose up through
     // the inside of the planet, where the ground can't be seen, showing the bird alone for a moment.
     // Caught: the camera stays exactly where it was when the game ended (see the look below too).
     // (Caught by the hawk, though, it goes on following the bird's own hands-off flight, s.ghost.)
     const held = s.caught && !s.ghost;
+    // The bird is past the edge and the camera not yet: the camera follows it on its own side, where
+    // the bird is seen through the window (Portal.jsx).
+    const camUp = tmp.camUp || (tmp.camUp = new THREE.Vector3());
+    camUp.copy(up);
+    if (s.portalFlip) { nearPortal.point(desired); nearPortal.point(target); nearPortal.vector(camUp); VIEW.target.copy(target); }
     if (held) { /* (held still) */ } else if (!s.cameraPlaced || camera.position.distanceTo(desired) > 150) camera.position.copy(desired);
     else camera.position.lerp(desired, 1 - Math.exp(-14 * dt));
     s.cameraPlaced = true;
+    // The camera passes the edge's plane, through the opening: it's carried over too.
+    {
+      const P = nearestPortal(WORLDS.cam, camera.position);
+      if (P.above(camera.position) < 0 && P.inside(camera.position, 2)) {
+        P.point(camera.position);
+        WORLDS.cam = P.other.world;
+        s.portalFlip = WORLDS.bird !== WORLDS.cam;
+        P.point(target); P.vector(camUp);
+      }
+    }
+    // The camera sees its own world's things (and what's shared); the windows show the other's.
+    camera.layers.mask = 1 | (1 << WORLDS.cam.layer);
+    // One bird only (user): past an opening, it's seen through the window alone, not also where it
+    // really is in the camera's world; in the camera's world, the window doesn't show it (Portal.jsx).
+    PORTAL_BIRD.obj = refs.root.current;
+    PORTAL_BIRD.shown = refs.root.current.visible;
+    PORTAL_BIRD.past = !!s.portalFlip;
+    if (s.portalFlip) refs.root.current.visible = false; // (back on next frame: see 'respawned')
     if (!held) {
-      camera.up.copy(up);
+      camera.up.copy(camUp);
+      if (window.camHold) { camera.position.copy(window.camHold.p); camera.up.copy(window.camHold.up); target.copy(window.camHold.t); } // (tests: a camera held still)
       // The hawk's catch: the camera turns to watch it carry the bird off.
       if (s.ghost && THREAT.mouth.active) target.lerp(THREAT.mouth.pos, THREE.MathUtils.smoothstep(s.broken, 0.1, 1.6));
       camera.lookAt(target);

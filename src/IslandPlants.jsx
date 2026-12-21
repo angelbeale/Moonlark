@@ -24,6 +24,9 @@ const studyToMoon = (moon) => new THREE.Matrix4()
 // A grass tuft: thin curved blades fanning out from one spot, dark at the base, pale straw at the
 // tips. Height 1; scaled per instance.
 const ROOT = 0.55; // how far up a blade (of 1) the ground's colour reaches
+// Moon grass the size of the planet's at the start (user: that scale everywhere): its tufts were
+// about 1.8 m in the middle of the grass, the planet's 1.35 (grassPlaces.js TALL).
+const TUFT_SIZE = 0.75;
 function tuftGeometry() {
   const rand = rng(3);
   const BLADES = 9, SEGS = 4;
@@ -80,6 +83,7 @@ function Grass({ tufts, moon }) {
   const uNear = useMemo(() => ({ value: 0 }), []);
   const material = useMemo(() => {
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, side: THREE.DoubleSide });
+    m.userData.noRecolor = true; // (its roots take the ground's own colour: Planet.jsx Recolor leaves it be)
     // Sway: blade tips move with a slow, travelling gust; bases stay put. Then the distance fade.
     m.onBeforeCompile = (shader) => {
       shader.uniforms.uWind = wind;
@@ -174,7 +178,7 @@ function GrassPatch({ list, geometry, material, meshRef }) {
       // Stand on the slope, half following it (grass grows mostly upright).
       q.setFromUnitVectors(up, up.clone().lerp(t.lean, 0.5).normalize());
       q.multiply(spin.setFromAxisAngle(up, t.rot));
-      s.set(t.scale * 0.8, t.scale, t.scale * 0.8);
+      s.set(t.scale * 0.8 * TUFT_SIZE, t.scale * TUFT_SIZE, t.scale * 0.8 * TUFT_SIZE);
       ref.current.setMatrixAt(i, m.compose(t.p, q, s));
       ref.current.setColorAt(i, t.color);
     });
@@ -234,7 +238,7 @@ function Flowers({ flowers }) {
 }
 
 // Boulders: the planet's own boulder (Props.jsx), grey stone with dark crevices and moss on top.
-const ROCK_MATERIAL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
+export const ROCK_MATERIAL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
 // The first moon's clearing has stones too, of a few shapes (islandRockShape).
 function Rocks({ rocks }) {
   // (Geometries shared with rocks.js, which lets the bird stand on them.)
