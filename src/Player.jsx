@@ -146,6 +146,11 @@ const SURFACE_DELAY = 0.2; // s
 const RISE_GAMMA = THREE.MathUtils.degToRad(45); // the rise to the surface: the nose-dive turned over
 const RISE_TURN = 2.5; // /s: how fast the way you're going bends round to it
 const BUOYANCY = 1 + BUOYANCY_NET;
+// The openings' pull and launch (user): the pull reaches PORTAL_PULL_REACH times the lip's radius out from
+// the middle of the opening's plane, up to PORTAL_PULL m/s² near it; within PORTAL_HOLD m over the plane, over
+// the opening, it draws you in at PORTAL_DRAW m/s; out the other side you're launched at PORTAL_LAUNCH m/s.
+const PORTAL_PULL_REACH = 1.2, PORTAL_DEPTH_PULL = 14, PORTAL_PULL = 30, PORTAL_HOLD = 10, PORTAL_DRAW = 16, PORTAL_LAUNCH = 17, PORTAL_LAUNCH_TIME = 4, PORTAL_LAUNCH_TILT = 0.44, PORTAL_GRACE = 5;
+let DEBUG_HOOKS = false; // (?debug: test hooks)
 const TRY_PORTAL = new THREE.Vector3(0.328, 0.602, -0.728); // (key 4: the opening in the deepest lake)
 /*
  * Where J (or 5) puts you in the new world (user: on land): the dry spot nearest the opening there,
@@ -380,6 +385,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     s.moonTest = true;
   }
   if (q?.has('debug')) {
+    DEBUG_HOOKS = true;
     Object.defineProperty(window, 'playerState', { get: () => st.current, configurable: true }); // follows respawns
     window.moonAlt = () => { const gf = groundFrame(MOON, st.current.pos, newGroundFrame()); return +(gf.r - gf.ground).toFixed(2); };
     window.zoneInfo = () => islandOverTop(st.current.pos);
@@ -1115,7 +1121,28 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       const away = s.vel.dot(rel);
       if (away > 0) s.vel.addScaledVector(rel, -away * (1 - Math.exp(-LIMP_BRAKE * dt)));
     }
-    if (s.under) {
+    if (s.launchT > 0) s.launchT -= dt;
+    // An opening pulls you in, like a gravity of its own (user): under water within its reach (out from
+    // the middle of its plane), toward that middle, stronger the nearer; there the water doesn't lift you
+    // (no buoyancy), and only swimming (WASD) can take you away, out near the edge. Right over the
+    // opening it takes hold and draws you through. Out the other side (below), it launches you.
+    let pulled = 0;
+    if (s.pullGrace > 0) s.pullGrace -= dt;
+    const toPortal = tmp.portalTo || (tmp.portalTo = new THREE.Vector3());
+    if (s.under && !(s.launchT > 0) && !(s.pullGrace > 0)) {
+      const P = birdPortal;
+      toPortal.copy(P.C).addScaledVector(P.u, -3).sub(s.pos);
+      const dist = toPortal.length(), range = P.lip * PORTAL_PULL_REACH + PORTAL_DEPTH_PULL;
+      if (dist < range && dist > 1e-3) { toPortal.divideScalar(dist); pulled = 1 - dist / range; }
+    }
+    if (pulled > 0) {
+      s.vel.addScaledVector(toPortal, PORTAL_PULL * pulled * dt);
+      s.vel.multiplyScalar(Math.exp(-0.8 * dt)); // (the water's drag)
+      if (hasInput) s.vel.addScaledVector(wish, SWIM_PUSH * dt);
+      const P = birdPortal;
+      if (P.inside(s.pos, 0) && P.above(s.pos) < PORTAL_HOLD) s.vel.lerp(toPortal.multiplyScalar(PORTAL_DRAW), 1 - Math.exp(-4 * dt)); // (taken hold of)
+    }
+    if (s.under && !(s.launchT > 0) && !pulled) {
       // Under water: flying turned over (see DIVE_SWIM_GAMMA).
       const pushDown = diveKey || stroke;
       s.swimIdle = pushDown || hasInput ? 0 : (s.swimIdle || 0) + dt;
@@ -1154,6 +1181,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       if (!pushDown) s.vel.multiplyScalar(Math.exp(-1.6 * dt)); // water drag (diving eases to its own speed)
       if (hasInput && !standing && !pushDown) s.vel.addScaledVector(wish, SWIM_PUSH * dt);
     }
+    // Launched: straight up through the water, swimming paused, a little drag, till you're out.
+    if (s.launchT > 0 && s.under) { s.vel.addScaledVector(pullUp, gMag * gMult * dt); s.vel.multiplyScalar(Math.exp(-0.25 * dt)); } // (the water bears its weight, as ever under water)
+    if (s.launchT > 0 && !s.under) s.launchT = 0;
     s.pos.addScaledVector(s.vel, dt);
     // Back at the surface: afloat again.
     if (s.under && !diveKey && !stroke && rel.copy(s.pos).sub(PLANET.center).length() >= seaR - 0.05) s.under = false;
@@ -1337,8 +1367,24 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     if (birdPortal.above(s.pos) < 0 && birdPortal.inside(s.pos, 1)) {
       birdPortal.point(s.pos);
       for (const v of [s.vel, s.fwd, s.face, s.up, up, wish]) birdPortal.vector(v);
+      // ...and out it launches you, up through the water and into the air (user).
+      // (Tilted PORTAL_LAUNCH_TILT the way it faces, so it comes down clear of the opening; and for
+      // PORTAL_GRACE s the openings don't pull, so it isn't drawn straight back through.)
+      const out = birdPortal.other.u;
+      const ahead = tmp.launchAhead || (tmp.launchAhead = new THREE.Vector3());
+      ahead.copy(s.fwd).addScaledVector(out, -s.fwd.dot(out));
+      if (ahead.lengthSq() < 1e-6) ahead.copy(birdPortal.other.a);
+      ahead.normalize();
+      const speed = Math.max(s.vel.dot(out), PORTAL_LAUNCH);
+      s.vel.copy(out).multiplyScalar(Math.cos(PORTAL_LAUNCH_TILT) * speed).addScaledVector(ahead, Math.sin(PORTAL_LAUNCH_TILT) * speed);
+      s.launchT = PORTAL_LAUNCH_TIME;
+      s.pullGrace = PORTAL_GRACE;
       setBirdWorld(birdPortal.other.world);
-      s.portalFlip = WORLDS.bird !== WORLDS.cam;
+      // (The camera goes over with it, straight to its place behind it: trailing after it at this speed
+      // it would miss the opening and end up in the rock under the old side.)
+      WORLDS.cam = WORLDS.bird;
+      s.cameraPlaced = false;
+      s.portalFlip = false;
     }
     const nearPortal = nearestPortal(WORLDS.bird, s.pos); // (the bird's, now: for the camera below)
 
@@ -1438,12 +1484,23 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const near = nearestSurface(s.pos, d);
     const { target, desired } = tmp;
     const dist = L.dist + Math.max(0, near.alt) * 0.6;
-    target.copy(s.pos).addScaledVector(up, 1.6);
+    // (Launched out of an opening, the bird comes through upside down and rolls upright as it rises:
+    // meanwhile the camera keeps to the world's own up, behind and above it, not the bird's, which
+    // would put it under the bird, in the rock round the opening, looking up through the ground.)
+    let camAxis = up, camBack = s.fwd;
+    if (s.launchT > 0) {
+      camAxis = (tmp.camAxis || (tmp.camAxis = new THREE.Vector3())).copy(s.pos).sub(PLANET.center).normalize();
+      camBack = (tmp.camBack || (tmp.camBack = new THREE.Vector3())).copy(s.fwd).addScaledVector(camAxis, -s.fwd.dot(camAxis));
+      if (camBack.lengthSq() < 1e-4) camBack.copy(s.vel).addScaledVector(camAxis, -s.vel.dot(camAxis));
+      if (camBack.lengthSq() < 1e-4) camBack.set(0, 1, 0).cross(camAxis);
+      camBack.normalize();
+    }
+    target.copy(s.pos).addScaledVector(camAxis, 1.6);
     VIEW.target.copy(target);
     desired
       .copy(target)
-      .addScaledVector(s.fwd, -Math.cos(L.pitch) * dist)
-      .addScaledVector(up, Math.sin(L.pitch) * dist);
+      .addScaledVector(camBack, -Math.cos(L.pitch) * dist)
+      .addScaledVector(camAxis, Math.sin(L.pitch) * dist);
     // By the edge's opening: a camera past its plane is on the far side, and is kept out of the ground
     // there (carried over, checked, and carried back); between the bird and a camera on opposite sides
     // of the plane there's only the open water of the opening, so no hill check then.
@@ -1479,7 +1536,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // The bird is past the edge and the camera not yet: the camera follows it on its own side, where
     // the bird is seen through the window (Portal.jsx).
     const camUp = tmp.camUp || (tmp.camUp = new THREE.Vector3());
-    camUp.copy(up);
+    camUp.copy(camAxis);
     if (s.portalFlip) { nearPortal.point(desired); nearPortal.point(target); nearPortal.vector(camUp); VIEW.target.copy(target); }
     if (held) { /* (held still) */ } else if (!s.cameraPlaced || camera.position.distanceTo(desired) > 150) camera.position.copy(desired);
     else camera.position.lerp(desired, 1 - Math.exp(-14 * dt));
@@ -1496,6 +1553,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     }
     // The camera sees its own world's things (and what's shared); the windows show the other's.
     camera.layers.mask = 1 | (1 << WORLDS.cam.layer);
+    if (DEBUG_HOOKS) window.camNow = camera; // (for tests)
     // One bird only (user): past an opening, it's seen through the window alone, not also where it
     // really is in the camera's world; in the camera's world, the window doesn't show it (Portal.jsx).
     PORTAL_BIRD.obj = refs.root.current;

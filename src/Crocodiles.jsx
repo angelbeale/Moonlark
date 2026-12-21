@@ -63,6 +63,7 @@ const SPRINT_SWIM = 9; // m/s: ...to a burst over the last few metres
 const SPRINT_RUN = 6; // ...or a run on land
 const WAIT_UNDER = 4.5; // m: under a high bird it stops this close and waits
 const LUNGE_RANGE = 6; // m: close enough to lunge
+const LUNGE_ARC = 1.05; // rad (60°): the bird must be this nearly ahead of it to lunge
 const LUNGE_PACE = 1; // the lunge plays at this pace (1: the clips' own)
 const BITE_AT = 0.55 / LUNGE_PACE; // s into the lunge: the jaws snap shut (both bites)
 // The catch: only if its jaws really close on the bird, the bird's middle within BITE_REACH of
@@ -92,7 +93,7 @@ const SEA_TURN_SWIM = 2.5; // m/s: the least it swims at while coming round
 // Every crocodile turns in a curve, not on the spot (user): its tightest turn is TURN_RADIUS m times its size
 // (the sea crocodile's about 10 m), it keeps on at TURN_SWIM m/s at least while coming round, and standing
 // still it edges round at only EDGE_ROUND rad/s.
-const TURN_RADIUS = 2.5, TURN_SWIM = 0.8, EDGE_ROUND = 0.15;
+const TURN_RADIUS = 2.5, TURN_SWIM = 0.8, EDGE_ROUND = 0.15, OFF_COURSE_TURN = 0.8;
 const SEA_SIZE = 0.75 * 2 * 2.64; // twice the giants, then cut to 75% (user): about 38 m long
 const SEA_CLEAR = 1.0; // rad (100 m): where it starts, when the bird comes (back) into its world: a chance to see it coming
 const SEA_CRUISE = 3.2; // m/s (before SEA_PACE): far off it doesn't creep, it comes on
@@ -798,7 +799,10 @@ function Croc({ croc }) {
         if (c.kind === 'giant' && c.stalkT < GIANT_NOTICE) speed = 0; // (noticing: still, turning to it)
         if (!roused && dist < LUNGE_RANGE * k * 0.8) speed = 0; // (near enough: it holds there, ready, till it may strike)
         // (Every one of them comes on fully under the water and bursts up from below to strike, unseen till then.)
-        if (dist < LUNGE_RANGE * k && (c.kind !== 'wanderer' || c.sees) && roused) {
+        // (Only at a bird in front of it, within LUNGE_ARC either side: one behind it has to come round
+        // to first, swimming round in a curve: it can't spin round in its lunge: user.)
+        const inFront = to.copy(bird).sub(c.dir).addScaledVector(c.dir, -to.dot(c.dir)).normalize().dot(c.heading) > Math.cos(LUNGE_ARC);
+        if (dist < LUNGE_RANGE * k && inFront && (c.kind !== 'wanderer' || c.sees) && roused) {
           // In range: it always strikes.
           c.mode = 'lunge'; c.timer = 0; c.bitten = false; c.lungeInWater = swimming;
           // Bursting up out of the water.
@@ -929,8 +933,9 @@ function Croc({ croc }) {
           const most = Math.max(EDGE_ROUND, c.speed / (TURN_RADIUS * k)) * dt;
           c.heading.applyAxisAngle(up, THREE.MathUtils.clamp(ang * (1 - Math.exp(-turn * dt)), -most, most));
           // Well off its course, with somewhere to go that isn't inside its turn: it keeps moving while it comes round.
-          c.turning = Math.abs(ang) > 0.6 && goal.angleTo(c.dir) * R > 1.5 * TURN_RADIUS * k;
-        } else { c.heading.lerp(to, 1 - Math.exp(-turn * dt)); c.turning = false; }
+          c.offCourse = Math.abs(ang) > 0.6;
+          c.turning = c.offCourse && goal.angleTo(c.dir) * R > 1.5 * TURN_RADIUS * k;
+        } else { c.heading.lerp(to, 1 - Math.exp(-turn * dt)); c.turning = c.offCourse = false; }
         tangent(c.heading, up);
       }
     }
@@ -938,8 +943,11 @@ function Croc({ croc }) {
     if (c.kind === 'giant' && c.mode !== 'lunge') speed *= GIANT_PACE;
     if (c.kind === 'sea' && c.mode !== 'lunge') speed *= SEA_PACE;
     // (Got as near as it can: it stops and waits a moment before trying again, rather than treading on the spot.)
-    if (c.kind === 'sea' && c.mode !== 'lunge' && (c.heldT = (c.heldT ?? 0) - dt) > 0) speed = 0;
-    else if (c.mode !== 'lunge' && goal && c.turning && speed > 0) speed = Math.max(speed, (c.kind === 'sea' ? SEA_TURN_SWIM : TURN_SWIM) * (c.kind === 'giant' ? GIANT_PACE : 1)); // (coming round: under way)
+    const held = c.kind === 'sea' && c.mode !== 'lunge' && (c.heldT = (c.heldT ?? 0) - dt) > 0;
+    if (held) speed = 0;
+    // Well off its course it goes no faster than lets it come round in a curve at OFF_COURSE_TURN rad/s.
+    if (c.mode !== 'lunge' && c.offCourse) speed = Math.min(speed, OFF_COURSE_TURN * TURN_RADIUS * k);
+    if (!held && c.mode !== 'lunge' && goal && c.turning && speed > 0) speed = Math.max(speed, (c.kind === 'sea' ? SEA_TURN_SWIM : TURN_SWIM) * (c.kind === 'giant' ? GIANT_PACE : 1)); // (coming round: under way)
     c.speed += (speed - c.speed) * (1 - Math.exp(-(c.mode === 'lunge' ? 20 : 3) * dt)); // (the lunge: at once)
     if (c.mode !== 'lunge') c.aim = (c.aim ?? 0) * Math.exp(-3 * dt);
     if (c.speed > 0.01) {
