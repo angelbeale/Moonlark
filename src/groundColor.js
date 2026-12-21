@@ -61,6 +61,12 @@ function groundColor(C, out, h, slope, d) {
   return out;
 }
 export const planetColor = (out, h, slope, d) => groundColor(C, out, h, slope, d);
+/**
+ * The old world's islands (in the openings): their land the grass's own green (user), running on
+ * under the shallows like a marsh's, fading to the sea floor's own colour below.
+ */
+const ISLE_GREEN = C.grassDry; // (the ground under the start's grass, measured: its blades are the same straw colours, so they blend (user))
+export const isleColor = (out, h, slope, d) => planetColor(out, h, slope, d).lerp(ISLE_GREEN, sm(SEA - 3.6, SEA + 0.2, h) * (1 - sm(0.6, 0.9, slope)));
 
 /*
  * The new world's ground (user): green grass, beige and eggshell-white soil and sand, white rock,

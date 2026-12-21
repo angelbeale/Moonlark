@@ -401,6 +401,82 @@ const PORTAL_STILL = 0.2; // the least of the pull felt there (none at all would
 const PORTAL_SHAPE = [[0.16, 2], [0.1, 3], [0.06, 5], [0.04, 7]]; // (amount, waves round)
 const PORTAL_KMAX = 1 + PORTAL_SHAPE.reduce((s, [k]) => s + k, 0);
 const PORTAL_SHORE = 3; // m: an opening's lip ring stays this far inside its pond's shore (user: shores untouched)
+// (User: much bigger, in whatever way fits: each pair takes the shape of its two ponds, stretched along
+// them, with a narrower rim than at first.)
+const PORTAL_RIM = 1.12; // (user: thin) the lip ring's distance from the axis, over the opening's
+const PORTAL_REACH_K = 2.2; // and the reach's
+const PORTAL_FIT_N = 96; // directions round the middle measured
+// (User: an island in each opening, standing up out of the water on both sides, through the plane.)
+const PORTAL_ISLE = 0.8; // its radius at the plane, over the opening's (user: almost all of it; its own outline)
+const PORTAL_ISLE_GAP = 4; // m of water at least between it and the opening's edge, to swim through
+const PORTAL_ISLE_UP = 3; // m over the sea at its top
+const PORTAL_SHELF = 3.5; // m under the sea: the shelf it stands on (user: not just a cliff), deepening by PORTAL_SHELF_DROP at its edge
+const PORTAL_SHELF_DROP = 2.5;
+const PORTAL_TOP = 1; // m over the sea: its land, one low, nearly flat top (user: like the moons, not a hill)
+/** Smooth noise over a plane (0–1, a lump per unit), and three layers of it (about 0–1). */
+const hash2 = (x, y, s) => { let n = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(s, 1440662683); n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
+function lumps2(x, y, s) {
+  const i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j, f = (t) => t * t * (3 - 2 * t), a = f(u), b = f(v);
+  const p = hash2(i, j, s), q = hash2(i + 1, j, s), r = hash2(i, j + 1, s), w = hash2(i + 1, j + 1, s);
+  return p + (q - p) * a + (r - p) * b + (p - q - r + w) * a * b;
+}
+const fbm2 = (x, y, s) => (lumps2(x, y, s) * 0.55 + lumps2(x * 2.1 + 5.2, y * 2.1 - 1.7, s + 1) * 0.3 + lumps2(x * 4.3 - 3.1, y * 4.3 + 7.3, s + 2) * 0.15);
+const PORTAL_WOBBLE = 0.1; // how much of the fit the outline's own waves may take back (irregular)
+/** How far the shore is from u, in each of PORTAL_FIT_N directions round it (from a, toward b). */
+function shoreRoom(u, height, others = []) {
+  const a = new THREE.Vector3(0, 1, 0).cross(u).normalize(), b = new THREE.Vector3().crossVectors(u, a), d = new THREE.Vector3();
+  // (Nor more than halfway to another opening, less a strip of ground for both rims: where two
+  // ponds are one water, the two openings' rims grew into each other (user: a stripe across one).)
+  const near = others.map((m) => { const D = u.angleTo(m) * PLANET_RADIUS; return { D, phi: Math.atan2(m.dot(b), m.dot(a)) }; }).filter((o) => o.D < 320);
+  const out = new Float32Array(PORTAL_FIT_N);
+  for (let i = 0; i < PORTAL_FIT_N; i++) {
+    const th = (i / PORTAL_FIT_N) * Math.PI * 2;
+    let r = 1;
+    for (; r < 160; r += 1) {
+      d.copy(u).multiplyScalar(PLANET_RADIUS).addScaledVector(a, Math.cos(th) * r).addScaledVector(b, Math.sin(th) * r).normalize();
+      if (height(d) > SEA - 1) break;
+    }
+    for (const { D, phi } of near) {
+      const c = Math.cos(th - phi);
+      if (c > 0.05) r = Math.min(r, (D / 2 + PORTAL_SHORE - 2) / c); // (the rim ends PORTAL_SHORE in from this: 2 m short of halfway)
+    }
+    out[i] = r;
+  }
+  return out;
+}
+const fitAt = (arr, th) => { // (arr round the circle, read at angle th, in between linearly)
+  const n = arr.length, x = ((((th / (Math.PI * 2)) * n) % n) + n) % n, i = Math.floor(x), t = x - i;
+  return arr[i] * (1 - t) + arr[(i + 1) % n] * t;
+};
+/**
+ * One pair's opening radius (at the plane) in each direction, fitting both ponds: roomA read from
+ * A's frame, roomB from B's (whose frame, once linked, is turned by turnB and read the other way
+ * round, linkPortals). The turn chosen lines the two ponds up for the most room.
+ */
+function fitPair(roomA, roomB, shape) {
+  const n = PORTAL_FIT_N, rp = PLANET_RADIUS + SEA - PORTAL_DEPTH, toPlane = rp / (PLANET_RADIUS + SEA);
+  const fitOf = (room) => Float32Array.from(room, (r) => Math.max(1, ((r - PORTAL_SHORE) * toPlane) / PORTAL_RIM));
+  const fa = fitOf(roomA), fb = fitOf(roomB);
+  let best = -1, turn = 0, prof = null;
+  for (let k = 0; k < n; k++) {
+    const phi = (k / n) * Math.PI * 2, p = new Float32Array(n);
+    let area = 0;
+    for (let i = 0; i < n; i++) { const th = (i / n) * Math.PI * 2; p[i] = Math.min(fa[i], fitAt(fb, phi - th)); area += p[i] * p[i]; }
+    if (area > best) { best = area; turn = phi; prof = p; }
+  }
+  // Smooth, never past the fit: the least over a window, then averaged over the same window.
+  const w = 6, lo = new Float32Array(n), sm = new Float32Array(n);
+  for (let i = 0; i < n; i++) { let m = Infinity; for (let j = -w; j <= w; j++) m = Math.min(m, prof[(i + j + n) % n]); lo[i] = m; }
+  for (let i = 0; i < n; i++) { let t = 0; for (let j = -w; j <= w; j++) t += lo[(i + j + n) % n]; sm[i] = t / (2 * w + 1); }
+  // Its own waves (irregular), only ever taking a little back.
+  for (let i = 0; i < n; i++) {
+    const th = (i / n) * Math.PI * 2;
+    let k = 0;
+    for (let j = 0; j < PORTAL_SHAPE.length; j++) k += PORTAL_SHAPE[j][0] * Math.sin(PORTAL_SHAPE[j][1] * th + shape[j]);
+    sm[i] *= 1 - PORTAL_WOBBLE * (0.5 + (0.5 * k) / (PORTAL_KMAX - 1));
+  }
+  return { profile: sm, turn };
+}
 /**
  * How big an opening at u can be, as a share of the full size (at most 1): its lip ring, at its widest,
  * stays PORTAL_SHORE inside the shore all round (the water at least 1 m deep). Beyond the ring the
@@ -473,19 +549,31 @@ export function waterBodies(height) {
   return out.sort((a, b) => b.area - a.area);
 }
 
-/** An opening at direction u (frame a, b, u; shape: its waves' phases). Paired by linkPortals. */
-function makePortal(u, shape, size) {
-  const WAIST = PORTAL_WAIST * size, LIP = PORTAL_LIP * size, LIP_UP = PORTAL_LIP_UP * size, REACH = PORTAL_REACH * size;
-  const a = new THREE.Vector3(0, 1, 0).cross(u).normalize();
+/**
+ * An opening at direction u (frame a, b, u; shape: its waves' phases). Paired by linkPortals.
+ * own: the phases of its island's own shape, above the column it shares with its pair (the new
+ * world's differ, so the two halves aren't mirror images: user).
+ */
+function makePortal(u, shape, profile, turn = 0, own = shape) {
+  const WAIST = Math.max(...profile), size = WAIST / PORTAL_WAIST; // (WAIST: its widest; the outline, scale(th) of that)
+  const LIP = WAIST * PORTAL_RIM, REACH = WAIST * PORTAL_REACH_K, LIP_UP = Math.min(PORTAL_LIP_UP * 1.5, 0.5 * (LIP - WAIST));
+  const a = new THREE.Vector3(0, 1, 0).cross(u).normalize().applyAxisAngle(u, turn);
   const b = new THREE.Vector3().crossVectors(u, a);
   const rp = PLANET_RADIUS + SEA - PORTAL_DEPTH;
   const C = u.clone().multiplyScalar(rp);
   const t = new THREE.Vector3();
-  const cos = Math.cos(Math.atan((REACH * PORTAL_KMAX) / rp));
-  const scale = (th) => {
-    let k = 1;
-    for (let i = 0; i < PORTAL_SHAPE.length; i++) k += PORTAL_SHAPE[i][0] * Math.sin(PORTAL_SHAPE[i][1] * th + shape[i]);
-    return k;
+  const cos = Math.cos(Math.atan(REACH / rp)), COS_LIP = Math.cos(Math.atan((LIP + 2) / rp));
+  const scale = (th) => fitAt(profile, th) / WAIST;
+  // The island's humps of land (isleZ): where, how big, which way they're drawn out (the same for both of a pair).
+  const MEAN_W = profile.reduce((s, v) => s + v, 0) / profile.length, meanR = PORTAL_ISLE * MEAN_W, SEED = Math.round(own[0] * 1000);
+  const HUMP_L = 1.3, HUMP_C = Math.cos(own[2]), HUMP_S = Math.sin(own[2]);
+  const LAND_R0 = 0.26 * meanR, LAND_R1 = 0.6 * meanR, LAND_R2 = 0.8 * meanR; // (flat top to here, beach to here, shelf by here)
+  const H1 = [Math.cos(own[1]) * 0.15 * meanR, Math.sin(own[1]) * 0.15 * meanR];
+  // (The island's outline from phases ph: its own (own) above, the pair's shared one (shape) for the column.)
+  const isleOf = (th, ph) => {
+    const w = WAIST * scale(th);
+    const k = 1 + 0.13 * Math.sin(2 * th + ph[3]) + 0.1 * Math.sin(3 * th + ph[2]) + 0.07 * Math.sin(5 * th + ph[1]) + 0.05 * Math.sin(8 * th + ph[0]) + 0.03 * Math.sin(13 * th + ph[2] * 2);
+    return Math.max(0, Math.min(PORTAL_ISLE * (0.5 * w + 0.5 * MEAN_W) * k, w - PORTAL_ISLE_GAP));
   };
   const P = {
     u, a, b, C, rp, shape, scale,
@@ -504,8 +592,51 @@ function makePortal(u, shape, size) {
     calm: (p) => {
       t.copy(p).sub(C);
       const h = t.dot(u);
-      if (h > PORTAL_CALM || t.addScaledVector(u, -h).length() > LIP * PORTAL_KMAX) return 1;
+      if (h > PORTAL_CALM || t.addScaledVector(u, -h).length() > LIP) return 1;
       return PORTAL_STILL + (1 - PORTAL_STILL) * THREE.MathUtils.smoothstep(Math.abs(h), 0, PORTAL_CALM);
+    },
+    /** The island's radius at the plane at angle th, and the middle of the water round it there. */
+    // (Its shelf's edge: its own wobbly outline, only partly following the opening's (user: not tracing
+    // it); beneath, the rock tucks back to a narrower stem where it meets the other side's.)
+    isleAt: (th) => isleOf(th, own),
+    // (The column: the same on both sides, so the two halves meet; kept well inside either's own outline.)
+    stemAt: (th) => Math.min(isleOf(th, shape) * (0.5 + 0.06 * Math.sin(3 * th + shape[1]) + 0.04 * Math.sin(7 * th + shape[3])), 0.85 * Math.min(isleOf(th, shape), P.isleAt(th), P.other ? P.other.isleAt(th) : Infinity)),
+    ringAt: (th) => 0.5 * (P.isleAt(th) + WAIST * scale(th)),
+    /** The underside of its shelf, rho from the axis (between the stem and the edge): from the plane at
+     * the stem up to just under the top at the edge, where the shelf thins to nothing. */
+    isleUnder: (rho, th) => {
+      const S = P.stemAt(th), E = P.isleAt(th), t = Math.min(1, Math.max(0, (rho - S) / Math.max(E - S, 1e-3)));
+      return Math.max(0, P.isleZ(E * 0.9999, th) - 0.35) * Math.sqrt(t);
+    },
+    /** The island's height over the plane, rho from the axis at angle th (user: natural, not an
+     * extrusion): a rough shelf under the water, out of which one or two low humps of land rise, their
+     * shores wherever they come up through the sea; only at its very edge, deep down, a drop to the
+     * plane (upright there, meeting the other side's). */
+    isleZ: (rho, th) => {
+      const ri = P.isleAt(th), s = Math.min(1, rho / Math.max(ri, 1e-3)), sm = THREE.MathUtils.smoothstep;
+      const x = rho * Math.cos(th), y = rho * Math.sin(th);
+      // (One piece of land (user): drawn out one way, its outline wobbling; flat on top, a long gentle
+      // beach, then down to the rough shelf.)
+      const dx = x - H1[0], dy = y - H1[1], u1 = dx * HUMP_C + dy * HUMP_S, u2 = dy * HUMP_C - dx * HUMP_S;
+      const ang = Math.atan2(u2, u1);
+      const wob = 1 + 0.36 * (fbm2(Math.cos(ang) * 1.3 + own[0], Math.sin(ang) * 1.3 + own[1], SEED + 7) - 0.5);
+      const dist = Math.hypot(u1 / HUMP_L, u2 * HUMP_L) / wob;
+      const rough = fbm2(x / 9 + own[0], y / 9 + own[1], SEED) - 0.5; // (lumps some 9 m across, and smaller on them)
+      let rel = PORTAL_TOP + 0.35 * rough;
+      rel += (-0.8 - rel) * sm(dist, LAND_R0, LAND_R1); // (the beach)
+      rel += (-PORTAL_SHELF + 2 * rough - rel) * sm(dist, LAND_R1, LAND_R2); // (the shelf)
+      rel -= PORTAL_SHELF_DROP * sm(s, 0.55, 1); // (sloping away to its edge)
+      const sea = Math.sqrt((PLANET_RADIUS + SEA) ** 2 - rho * rho) - rp; // (the sea's height over the plane, rho out)
+      return Math.max(1, sea + rel);
+    },
+    /** Is direction d over the opening or its rim (out to the lip ring, and margin m more)? Nothing
+     * is planted there. (Not the whole reach, where the ground eases back to the pond floor: since
+     * the openings grew that took in the slopes round their ponds, and stripped them bare.) */
+    covers: (d, m = 2) => {
+      const c = d.x * u.x + d.y * u.y + d.z * u.z;
+      if (c < COS_LIP) return false;
+      const tan = Math.sqrt(Math.max(0, 1 - c * c)) / c, th = Math.atan2(d.dot(b), d.dot(a));
+      return rp * tan < LIP * scale(th) + m;
     },
     /** How far p is above the opening's plane (negative: past it). */
     above: (p) => t.copy(p).sub(C).dot(u),
@@ -536,14 +667,26 @@ function linkPortals(A, B) {
 /** The ground cut by the openings: inside one, a floor just past its plane (the bird always reaches
  * the plane; the window hides the floor); round it, the lip; out to its reach, back to the floor h. */
 function portalCut(portals, d, h, sink = 0) {
-  for (const P of portals) {
+  // (The nearest opening whose reach takes d in: where two are close, their reaches overlap, and the
+  // first found could be the other, shaping this one's island by its own.)
+  let P = null, best = -2;
+  for (const Q of portals) { const c = d.x * Q.u.x + d.y * Q.u.y + d.z * Q.u.z; if (c >= Q.cos && c > best) { best = c; P = Q; } }
+  if (P) {
     const { u, a, b, rp } = P;
-    const c = d.x * u.x + d.y * u.y + d.z * u.z;
-    if (c < P.cos) continue;
+    const c = best;
     const tan = Math.sqrt(Math.max(0, 1 - c * c)) / c;
     const th = Math.atan2(d.dot(b), d.dot(a)), k = P.scale(th);
     const W = P.waist * k, L = P.lip * k, REACH = P.reach * k;
-    if (rp * tan < W) return SEA - PORTAL_DEPTH - 0.6;
+    if (rp * tan < W) {
+      // The island (its top, along d), or else the floor just past the plane.
+      const ri = P.isleAt(th);
+      if (!sink && rp * tan < ri) {
+        let rho = rp * tan, z = 0;
+        for (let i = 0; i < 4; i++) { z = P.isleZ(rho, th); rho = (rp + z) * tan; }
+        if (rho < ri) return Math.hypot(rp + z, rho) - PLANET_RADIUS;
+      }
+      return SEA - PORTAL_DEPTH - 0.6;
+    }
     // Where the lip's surface is in this direction (its point, rho from the axis and z over the plane, lies along d).
     let rho = rp * tan;
     for (let i = 0; i < 3; i++) rho = Math.max(W, (rp + P.lipAt(rho, th)) * tan);
@@ -619,10 +762,10 @@ export const PORTALS_A = [], PORTALS_B = [];
   const r = rng(777);
   for (let i = 0; i < Math.min(PONDS_A.length, PONDS_B.length); i++) {
     const shape = PORTAL_SHAPE.map(() => r() * Math.PI * 2);
-    // (A pair is one size: the smaller pond's room, so their rims meet.)
+    // (A pair is one shape, fitting both ponds, so their rims meet.)
     // (Each in its pond's middle, the spot farthest from the shore, for the most room.)
-    const size = Math.min(PONDS_A[i].room, PONDS_B[i].room);
-    const A = makePortal(PONDS_A[i].middle, shape, size), B = makePortal(PONDS_B[i].middle, shape, size);
+    const { profile, turn } = fitPair(shoreRoom(PONDS_A[i].middle, plainHeight, PONDS_A.filter((_, k) => k !== i).map((p) => p.middle)), shoreRoom(PONDS_B[i].middle, rawHeightB, PONDS_B.filter((_, k) => k !== i).map((p) => p.middle)), shape);
+    const A = makePortal(PONDS_A[i].middle, shape, profile), B = makePortal(PONDS_B[i].middle, shape, profile, turn, shape.map((p, j) => p + 2.1 + 1.3 * j)); // (its island its own shape: user)
     linkPortals(A, B);
     PORTALS_A.push(A); PORTALS_B.push(B);
   }
@@ -650,7 +793,7 @@ export function nearestPortal(w, p) {
   return best;
 }
 /** Is direction d over one of world w's openings' funnels? (Nothing is planted there.) */
-export const inPortal = (d, w = WORLD_A) => w.portals.some((P) => d.dot(P.u) > P.cos);
+export const inPortal = (d, w = WORLD_A) => w.portals.some((P) => P.covers(d));
 /** The bird (Player.jsx): obj, its model; shown, whether it's drawn at all; past, whether it's in
  * the other world from the camera (then it's seen only through a window, Portal.jsx). */
 export const PORTAL_BIRD = { obj: null, shown: true, past: false };
@@ -992,7 +1135,11 @@ export function surfaceMatrix(body, d, sink, scale, twist) {
 }
 
 /** A dry, grassy spot near the point under the moon, so the moon is in view from the start. */
+// (The start (user: keep its look): the spot the search below found before the openings grew and
+// their islands were planted, which moved what it finds. Kept while it's still dry land.)
+const START_KEPT = new THREE.Vector3(0.881264108560795, 0.45277570210528717, -0.13552761543542147);
 export function startDirection(avoid = []) {
+  if (planetHeight(START_KEPT) > 1) return START_KEPT.clone();
   // On dry land near the moon side, in the most open spot found: as far as possible from every
   // plant and rock (taller ones need more room), so the bird starts in plain view.
   const r = rng(3);

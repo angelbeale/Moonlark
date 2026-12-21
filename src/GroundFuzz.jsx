@@ -267,8 +267,8 @@ export default function GroundFuzz({ world = WORLD_A }) {
 
 /** A moon's fur: where its ground mesh (island.js islandGeometry) carries a `fuzz` weight (the
  * first moon's clearing). Drawn in the moon's frame, so it moves with it. Unfogged, like its ground. */
-export function IslandFuzz({ geometry }) {
-  const material = useMemo(() => makeMaterial({ fog: false }), []);
+export function IslandFuzz({ geometry, fog = false }) {
+  const material = useMemo(() => makeMaterial(fog ? {} : { fog: false }), [fog]);
   const patches = useMemo(() => {
     const fuzz = geometry.attributes.fuzz;
     if (NO_FUZZ || !fuzz || !geometry.index || !fuzz.array.some((w) => w > 0.03)) return [];

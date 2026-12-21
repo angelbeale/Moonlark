@@ -149,7 +149,11 @@ const BUOYANCY = 1 + BUOYANCY_NET;
 // The openings' pull and launch (user): the pull reaches PORTAL_PULL_REACH times the lip's radius out from
 // the middle of the opening's plane, up to PORTAL_PULL m/s² near it; within PORTAL_HOLD m over the plane, over
 // the opening, it draws you in at PORTAL_DRAW m/s; out the other side you're launched at PORTAL_LAUNCH m/s.
-const PORTAL_PULL_REACH = 1.2, PORTAL_DEPTH_PULL = 14, PORTAL_PULL = 30, PORTAL_HOLD = 10, PORTAL_DRAW = 16, PORTAL_LAUNCH = 17, PORTAL_LAUNCH_TIME = 4, PORTAL_LAUNCH_TILT = 0.44, PORTAL_GRACE = 5;
+const PORTAL_PULL_REACH = 1.2, PORTAL_DEPTH_PULL = 14, PORTAL_PULL = 30, PORTAL_HOLD = 10, PORTAL_DRAW = 16, PORTAL_LAUNCH = 7, PORTAL_LAUNCH_TIME = 6, PORTAL_LAUNCH_TILT = 0.44, PORTAL_GRACE = 5;
+// (Out the other side it rises at PORTAL_LAUNCH m/s, slowly enough to watch it come up through the
+// water (user: it was over before you saw it), then leaps clear of the surface at PORTAL_LEAP m/s, splashing.)
+const PORTAL_LEAP = 9;
+const PORTAL_PULL_DEEP = 10, PORTAL_PULL_EASE = 2; // m (user): no pull till you've dived this deep; full within this much more
 let DEBUG_HOOKS = false; // (?debug: test hooks)
 const TRY_PORTAL = new THREE.Vector3(0.328, 0.602, -0.728); // (key 4: the opening in the deepest lake)
 /*
@@ -468,7 +472,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
           return;
         }
         const P = nearestPortal(k45, TRY_PORTAL);
-        s.pos.copy(P.u).multiplyScalar(PLANET.radius + SEA).addScaledVector(P.b, P.rp - PLANET.radius - SEA); // (far enough back that a straight dive, 45° down, goes through the middle)
+        s.pos.copy(P.u).multiplyScalar(PLANET.radius + SEA).addScaledVector(P.b, -P.ringAt(-Math.PI / 2) + P.rp - PLANET.radius - SEA); // (over the water round its island, far enough back that a straight dive, 45° down, goes through it there)
         s.up.copy(P.u);
         s.fwd.copy(P.b); s.face.copy(P.b);
         s.ground = null;
@@ -1131,16 +1135,19 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const toPortal = tmp.portalTo || (tmp.portalTo = new THREE.Vector3());
     if (s.under && !(s.launchT > 0) && !(s.pullGrace > 0)) {
       const P = birdPortal;
-      toPortal.copy(P.C).addScaledVector(P.u, -3).sub(s.pos);
+      // (Toward the water round its island, beside you: P.ringAt.)
+      const th = P.angle(s.pos), rr = P.ringAt(th);
+      toPortal.copy(P.C).addScaledVector(P.a, Math.cos(th) * rr).addScaledVector(P.b, Math.sin(th) * rr).addScaledVector(P.u, -3).sub(s.pos);
       const dist = toPortal.length(), range = P.lip * PORTAL_PULL_REACH + PORTAL_DEPTH_PULL;
-      if (dist < range && dist > 1e-3) { toPortal.divideScalar(dist); pulled = 1 - dist / range; }
+      const deep = THREE.MathUtils.smoothstep(PLANET.radius + SEA - s.pos.length(), PORTAL_PULL_DEEP, PORTAL_PULL_DEEP + PORTAL_PULL_EASE);
+      if (dist < range && dist > 1e-3 && deep > 0) { toPortal.divideScalar(dist); pulled = (1 - dist / range) * deep; }
     }
     if (pulled > 0) {
       s.vel.addScaledVector(toPortal, PORTAL_PULL * pulled * dt);
       s.vel.multiplyScalar(Math.exp(-0.8 * dt)); // (the water's drag)
       if (hasInput) s.vel.addScaledVector(wish, SWIM_PUSH * dt);
       const P = birdPortal;
-      if (P.inside(s.pos, 0) && P.above(s.pos) < PORTAL_HOLD) s.vel.lerp(toPortal.multiplyScalar(PORTAL_DRAW), 1 - Math.exp(-4 * dt)); // (taken hold of)
+      if (P.inside(s.pos, 0) && P.across(s.pos) > P.isleAt(P.angle(s.pos)) && P.above(s.pos) < PORTAL_HOLD) s.vel.lerp(toPortal.multiplyScalar(PORTAL_DRAW), 1 - Math.exp(-4 * dt)); // (taken hold of)
     }
     if (s.under && !(s.launchT > 0) && !pulled) {
       // Under water: flying turned over (see DIVE_SWIM_GAMMA).
@@ -1183,7 +1190,13 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     }
     // Launched: straight up through the water, swimming paused, a little drag, till you're out.
     if (s.launchT > 0 && s.under) { s.vel.addScaledVector(pullUp, gMag * gMult * dt); s.vel.multiplyScalar(Math.exp(-0.25 * dt)); } // (the water bears its weight, as ever under water)
-    if (s.launchT > 0 && !s.under) s.launchT = 0;
+    if (s.launchT > 0 && !s.under) {
+      // Breaking the surface: a leap out of it, and a splash.
+      const rise = s.vel.dot(pullUp);
+      if (rise < PORTAL_LEAP) s.vel.addScaledVector(pullUp, PORTAL_LEAP - rise);
+      emitSplash(tmp.splashAt.copy(s.pos).sub(PLANET.center).setLength(PLANET.radius + SEA).add(PLANET.center), pullUp, PORTAL_LEAP);
+      s.launchT = 0;
+    }
     s.pos.addScaledVector(s.vel, dt);
     // Back at the surface: afloat again.
     if (s.under && !diveKey && !stroke && rel.copy(s.pos).sub(PLANET.center).length() >= seaR - 0.05) s.under = false;
@@ -1372,10 +1385,10 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       // PORTAL_GRACE s the openings don't pull, so it isn't drawn straight back through.)
       const out = birdPortal.other.u;
       const ahead = tmp.launchAhead || (tmp.launchAhead = new THREE.Vector3());
-      ahead.copy(s.fwd).addScaledVector(out, -s.fwd.dot(out));
+      ahead.copy(s.pos).sub(birdPortal.other.C).addScaledVector(out, -s.pos.clone().sub(birdPortal.other.C).dot(out)); // (away from its island)
       if (ahead.lengthSq() < 1e-6) ahead.copy(birdPortal.other.a);
       ahead.normalize();
-      const speed = Math.max(s.vel.dot(out), PORTAL_LAUNCH);
+      const speed = PORTAL_LAUNCH; // (not the speed it was drawn in at: slow enough to watch it rise)
       s.vel.copy(out).multiplyScalar(Math.cos(PORTAL_LAUNCH_TILT) * speed).addScaledVector(ahead, Math.sin(PORTAL_LAUNCH_TILT) * speed);
       s.launchT = PORTAL_LAUNCH_TIME;
       s.pullGrace = PORTAL_GRACE;

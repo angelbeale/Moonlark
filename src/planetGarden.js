@@ -12,7 +12,8 @@ import * as THREE from 'three';
 import { PLANET, SEA, startDirection } from './world.js';
 import { rng, ISLAND_SCALE } from './island.js';
 import { PLANT_SIZE, SHRUB } from './islandPlants.js';
-import { FLORA } from './flora.js';
+import { FLORA, worldFlora } from './flora.js';
+import { WORLD_A } from './world.js';
 import { GARDEN_WAY_FROM, GARDEN_REMOVED, gardenGreen, gardenDir, gardenXZ } from './places.js';
 
 const pick = (rand, list) => new THREE.Color(list[Math.floor(rand() * list.length)]);
@@ -204,4 +205,90 @@ function grow() {
   // one of these spots.
   const gone = (it) => it.from && GARDEN_REMOVED.some((q) => q.angleTo(it.from) * PLANET.radius < 1);
   return { foliage: foliage.filter((v) => !gone(v)), flowers: flowers.filter((f) => !gone(f)), twigs };
+}
+
+/*
+ * The same planting on the islands in the openings (user: like the start; world.js isleZ, flora.js
+ * islePlants): drifts of the garden's kinds over each island's dry land, as thick as the garden's,
+ * thinning toward the beach and kept off the island's trees. Both halves of an island (one in each
+ * world) planted alike. In metres: x along the opening's a, z along its b.
+ */
+const ISLE_DENSITY = 0.025; // (user: fewer bushes, more grass) // plants per m² of dry land (about the garden's)
+const ISLE_GARDENS = new Map();
+export function isleGardens(w) {
+  if (w === WORLD_A) return { foliage: [], flowers: [], twigs: [] }; // (the old world's islands: no shrubs, grass only (user))
+  if (ISLE_GARDENS.has(w)) return ISLE_GARDENS.get(w);
+  const foliage = [], flowers = [];
+  const trees = worldFlora(w).filter((t) => t.isle && /broadleaf|tall|stonePine/.test(t.species));
+  const height = PLANET.height;
+  PLANET.height = w.height;
+  try {
+    w.portals.forEach((P, n) => {
+      const rand = rng(4300 + n);
+      const d = new THREE.Vector3();
+      const dirAt = (x, z) => d.copy(P.C).addScaledVector(P.a, x).addScaledVector(P.b, z).normalize();
+      const hAt = (x, z) => w.height(dirAt(x, z));
+      // (Its own land only: within the island's outline, not the pond's shore round it.)
+      const green = (x, z) => (Math.hypot(x, z) < P.isleAt(Math.atan2(z, x)) ? THREE.MathUtils.smoothstep(hAt(x, z), SEA + 0.3, SEA + 0.75) : 0);
+      const near = trees.filter((t) => t.dir.angleTo(P.u) * PLANET.radius < P.waist * 1.5).map((t) => t.dir);
+      const open = (x, z, r) => near.every((t) => t.angleTo(dirAt(x, z)) * PLANET.radius > 0.9 + r);
+      const volume = (x, z, r, lift, color, tex, kind) => {
+        if (green(x, z) <= 0 || !open(x, z, r)) return;
+        const up = dirAt(x, z).clone(), g = PLANET.radius + w.height(up);
+        foliage.push({ p: up.clone().multiplyScalar(g + lift), r, color, up, unit: 1 / S, tex, kind });
+      };
+      // (The garden's plant, in metres here: s its spread.)
+      const plant = (kind, x, z, s) => {
+        const color = () => pick(rand, kind.colors);
+        let top = s;
+        if (kind.shape === 'mound') {
+          const count = 7 + Math.floor(rand() * 10);
+          for (let i = 0; i < count; i++) { const ang = rand() * Math.PI * 2, dd = Math.sqrt(rand()) * s, r = s * (0.3 + rand() * 0.3); volume(x + Math.cos(ang) * dd, z + Math.sin(ang) * dd, r, r * 0.55, color(), kind.tex, kind.name); }
+        } else if (kind.shape === 'mat') {
+          const count = 10 + Math.floor(rand() * 10);
+          for (let i = 0; i < count; i++) { const ang = rand() * Math.PI * 2, dd = Math.sqrt(rand()) * s * 1.6, r = s * (0.12 + rand() * 0.1); volume(x + Math.cos(ang) * dd, z + Math.sin(ang) * dd, r, r * 0.3, color(), kind.tex, kind.name); }
+          top = s * 0.35;
+        } else {
+          const tall = s * (2.4 + rand() * 1.2), count = 4 + Math.floor(rand() * 3);
+          for (let i = 0; i < count; i++) { const f = i / (count - 1), r = s * (0.38 - 0.22 * f) * (0.9 + rand() * 0.2); volume(x + (rand() - 0.5) * s * 0.12, z + (rand() - 0.5) * s * 0.12, r, r * 0.6 + f * (tall - r * 1.2), color(), kind.tex, kind.name); }
+        }
+        if (kind.bloom && rand() < kind.bloom) {
+          const colors = BLOOMS[kind.blooms[Math.floor(rand() * kind.blooms.length)]], spread = kind.shape === 'mat' ? 1.6 : 1.1;
+          for (let i = 0; i < 10; i++) {
+            const ang = rand() * Math.PI * 2, dd = Math.sqrt(rand()) * s * spread, fx = x + Math.cos(ang) * dd, fz = z + Math.sin(ang) * dd;
+            if (green(fx, fz) <= 0 || !open(fx, fz, 0)) continue;
+            const up = dirAt(fx, fz).clone(), g = PLANET.radius + w.height(up);
+            flowers.push({ p: up.clone().multiplyScalar(g + top * (0.6 + rand() * 0.5)), size: (0.22 + rand() * 0.12) * K * S, color: pick(rand, colors), up });
+          }
+        }
+      };
+      // Its dry land: spots on it, and how much there is.
+      const R = P.waist * 1.1, spots = [], TRIES = 3000;
+      for (let i = 0; i < TRIES; i++) { const x = (rand() * 2 - 1) * R, z = (rand() * 2 - 1) * R; if (green(x, z) > 0.5) spots.push([x, z]); }
+      if (!spots.length) return;
+      const land = (spots.length / TRIES) * (2 * R) ** 2; // (m²: the share of the square round it that's land)
+      // Drifts of a kind, blending at their edges, as in the garden.
+      const byShare = () => { let u = rand(); for (const k of KINDS) if ((u -= k.share) < 0) return k; return KINDS[0]; };
+      const drifts = [];
+      for (let i = 0; i < Math.max(3, Math.round(land / 40)); i++) { const [x, z] = spots[Math.floor(rand() * spots.length)]; drifts.push({ x, z, kind: byShare(), big: 0.75 + rand() * 0.5 }); }
+      const driftAt = (x, z) => {
+        const wts = drifts.map((q) => Math.exp(-((Math.hypot(q.x - x, q.z - z) / (1.6 * S)) ** 2)));
+        let u = rand() * wts.reduce((a, b) => a + b, 0);
+        for (let i = 0; i < drifts.length; i++) if ((u -= wts[i]) <= 0) return drifts[i];
+        return drifts[drifts.length - 1];
+      };
+      const N = Math.round(land * ISLE_DENSITY);
+      for (let k = 0; k < N; k++) {
+        const [x0, z0] = spots[Math.floor(rand() * spots.length)], x = x0 + (rand() - 0.5) * 2, z = z0 + (rand() - 0.5) * 2;
+        const g = green(x, z);
+        if (!(rand() < g * g)) continue;
+        const drift = driftAt(x, z), kind = rand() < 0.7 ? drift.kind : byShare();
+        const [lo, hi] = kind.size;
+        plant(kind, x, z, (lo + (hi - lo) * rand() ** 1.5) * drift.big * 0.575 * K * SHRUB * S * (0.7 + 0.3 * g));
+      }
+    });
+  } finally { PLANET.height = height; }
+  const out = { foliage, flowers, twigs: [] };
+  ISLE_GARDENS.set(w, out);
+  return out;
 }

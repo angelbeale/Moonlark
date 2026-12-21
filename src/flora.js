@@ -2,7 +2,7 @@
 // broadleaf/birch/pine forest in the lowlands (denser in forest patches), pines, birches and
 // dead snags higher up, bare rock on steep and alpine ground, and boulders on the moon.
 import * as THREE from 'three';
-import { PLANET, SEA, rng, randomUnit, shoreType, PLANET_RAW_HEIGHT, PLANET_PLAIN_HEIGHT, inPortal, startDirection, WORLD_A, WORLD_B, onBirdWorld } from './world.js';
+import { PLANET, SEA, rng, randomUnit, shoreType, PLANET_RAW_HEIGHT, PLANET_PLAIN_HEIGHT, inPortal, startDirection, WORLD_A, WORLD_B, onBirdWorld, ISLES_B } from './world.js';
 import { forestNoise, canopyMask, zones } from './canopy.js';
 import { gardenGreenAt } from './places.js';
 import { inMarsh } from './pool.js';
@@ -503,6 +503,7 @@ function thinLayer(list) {
   }
 }
 if (FRESH) thinLayer(FLORA);
+FLORA.push(...islePlants(WORLD_A));
 /** The lone bushes (not drawn): where Grass.jsx grows a patch of grass instead. */
 export const LONE_BUSHES = FLORA.filter((t) => t.lone);
 export { forestNoise, slopeAt };
@@ -604,10 +605,69 @@ function rockGardens(out) {
   }
 }
 const TREES_B = new Set(['broadleaf', 'birch', 'pine', 'spreader', 'palm', 'dead', 'giant', 'tall', 'savanna', 'stonePine']);
+/**
+ * The new world's ocean islands (world.js ISLES_B; user): their scattered trees and shrubs cleared;
+ * the two smallest left sand, pebbles and rocks; each of the others given one tree, a heap of rocks
+ * and (round the tree: clusters.js) some grass, all to one side. (Worked out before baking, so the
+ * saved planting has it.) PLANET.height is the new world's here.
+ */
+const GREEN_KINDS = new Set(['bush', 'flowerBush', 'twig', 'cliffBush', 'broadleaf', 'tall', 'savanna', 'stonePine', 'giant', 'birch', 'pine', 'spreader', 'palm', 'dead']);
+function oceanIsles(out, w) {
+  const isleOf = (d) => {
+    let best = -1, bq = Infinity;
+    ISLES_B.forEach((I, i) => { const q = (d.angleTo(I.d) * PLANET.radius) / I.r; if (q < bq) { bq = q; best = i; } });
+    return bq < 2.2 ? best : -1;
+  };
+  // Each one's land, on a 1 m grid.
+  const lands = ISLES_B.map(() => []);
+  ISLES_B.forEach((I, i) => {
+    const t1 = new THREE.Vector3(0, 1, 0).cross(I.d).normalize(), t2 = I.d.clone().cross(t1);
+    for (let x = -2.2 * I.r; x <= 2.2 * I.r; x += 1) for (let y = -2.2 * I.r; y <= 2.2 * I.r; y += 1) {
+      const d = I.d.clone().addScaledVector(t1, x / PLANET.radius).addScaledVector(t2, y / PLANET.radius).normalize();
+      if (isleOf(d) === i && w.height(d) > SEA + 0.2) lands[i].push(d);
+    }
+  });
+  // Cleared of trees and shrubs.
+  for (let k = out.length - 1; k >= 0; k--) {
+    const t = out[k];
+    if (GREEN_KINDS.has(t.species) && isleOf(t.dir) >= 0 && w.height(t.dir) > SEA - 1) out.splice(k, 1);
+  }
+  const bySize = ISLES_B.map((_, i) => i).sort((a, b) => lands[a].length - lands[b].length);
+  const bare = new Set(bySize.slice(0, 2));
+  ISLES_B.forEach((I, i) => {
+    const land = lands[i], r = rng(4800 + i);
+    if (!land.length) return;
+    if (bare.has(i)) { // Sand, pebbles and rocks.
+      const n = Math.round(land.length * 0.5);
+      for (let k = 0; k < n; k++) {
+        const d = land[Math.floor(r() * land.length)].clone().addScaledVector(randomUnit(r), 0.5 / PLANET.radius).normalize();
+        out.push(makeItem(r() < 0.5 ? 'desertShard' : 'desertBoulder', PLANET, d, r, 0.06 + r() ** 2 * 0.18));
+      }
+      return;
+    }
+    // One side of it: the land farthest that way, then back in a little.
+    const side = randomUnit(r).addScaledVector(I.d, -randomUnit(r).dot(I.d)).normalize();
+    const high = land.filter((d) => w.height(d) > SEA + 0.6 && slopeAt(PLANET, d) < 0.45);
+    const pool = high.length ? high : land;
+    let far = pool[0];
+    for (const d of pool) if (d.dot(side) > far.dot(side)) far = d;
+    const spot = far.clone().lerp(I.d, 0.3).normalize();
+    const pick = (d0, m) => { // (a spot on land within m metres of d0)
+      for (let t = 0; t < 40; t++) {
+        const d = d0.clone().addScaledVector(randomUnit(r), (m * r()) / PLANET.radius).normalize();
+        if (w.height(d) > SEA + 0.3) return d;
+      }
+      return d0;
+    };
+    out.push(makeItem(r() < 0.5 ? 'stonePine' : 'broadleaf', PLANET, spot, r, 0.6 + r() * 0.2));
+    for (let k = 0; k < 6; k++) out.push(makeItem(r() < 0.4 ? 'desertShard' : 'desertBoulder', PLANET, pick(spot, 4.5), r, k < 2 ? 0.7 + r() * 0.4 : 0.25 + r() * 0.3));
+  });
+}
+
 export function worldFlora(w) {
   if (FLORA_OF.has(w)) return FLORA_OF.get(w);
   // (The new world's, worked out in advance like this one's (scripts/bake.mjs), when the file has it.)
-  if (w === WORLD_B && BAKED?.floraB) { const out = decodeFlora(BAKED.floraB); FLORA_OF.set(w, out); return out; }
+  if (w === WORLD_B && BAKED?.floraB) { const out = decodeFlora(BAKED.floraB); out.push(...islePlants(w)); FLORA_OF.set(w, out); return out; }
   const height = PLANET.height;
   let out;
   try {
@@ -622,7 +682,9 @@ export function worldFlora(w) {
     markLone(out);
     thinLayer(out);
     if (w !== WORLD_A) rockGardens(out);
+    if (w === WORLD_B) oceanIsles(out, w);
   } finally { PLANET.height = height; }
+  out.push(...islePlants(w));
   FLORA_OF.set(w, out);
   return out;
 }
@@ -637,6 +699,101 @@ onBirdWorld((w) => {
  * on the ground) and heights to the millimetre; sizes to 1/8000, angles to 1/65535 of a turn, tints and the like to a few parts in 100,000.
  */
 // (Functions, not constants: FLORA is decoded above, before constants down here would be set.)
+/**
+ * The plants on the islands in the openings (user; world.js isleZ): a few trees, bushes round them
+ * and stones by the water, each island planted for its size. Not saved in advance (scripts/bake.mjs
+ * leaves out what's marked isle): there are few, and they're placed here in a moment.
+ */
+export function islePlants(w) {
+  const out = [], height = PLANET.height, B = w !== WORLD_A;
+  const TREES = B ? ['broadleaf', 'broadleaf', 'stonePine'] : ['broadleaf', 'broadleaf', 'broadleaf']; // (user: only each world's own trees, those round the start; no palms; none of the tall ones)
+  PLANET.height = w.height;
+  try {
+    w.portals.forEach((P, n) => {
+      const r = rng(9100 + n); // (the same in both worlds: the two halves of one island match)
+      const spot = () => { // (a random spot on its land)
+        for (let t = 0; t < 60; t++) {
+          const th = r() * Math.PI * 2, rho = P.isleAt(th) * Math.sqrt(r());
+          const d = P.C.clone().addScaledVector(P.a, Math.cos(th) * rho).addScaledVector(P.b, Math.sin(th) * rho).normalize();
+          const h = w.height(d);
+          if (h > SEA + 0.5 && slopeAt(PLANET, d) < 0.45) return { d, h };
+        }
+        return null;
+      };
+      let land = 0; // (its dry land, m²: from a grid over it)
+      for (let x = -40; x < 40; x += 2) for (let y = -40; y < 40; y += 2) {
+        const d = P.C.clone().addScaledVector(P.a, x).addScaledVector(P.b, y).normalize();
+        if (P.across(d.clone().multiplyScalar(P.rp)) < P.waistAt(P.angle(d.clone().multiplyScalar(P.rp))) && w.height(d) > SEA + 0.5) land += 4;
+      }
+      const trees = [];
+      const nTrees = Math.max(1, Math.min(3, Math.round(land / 70)));
+      for (let i = 0, tries = 0; i < nTrees && tries < 40; tries++) {
+        const s = spot();
+        if (!s || trees.some((t) => t.dir.angleTo(s.d) * PLANET.radius < 5)) continue;
+        const it = makeItem(TREES[Math.floor(r() * TREES.length)], PLANET, s.d, r, 0.5 + r() * 0.2); // (short: user)
+        it.isle = true;
+        trees.push(it); out.push(it); i++;
+      }
+      const nBush = 0; // (the garden's planting takes their place, as at the start: planetGarden.js isleGardens)
+      for (let i = 0; i < nBush; i++) {
+        const s = spot();
+        if (!s || trees.some((t) => t.dir.angleTo(s.d) * PLANET.radius < 1.5)) continue;
+        const it = makeItem(!B && r() < 0.4 ? 'flowerBush' : 'bush', PLANET, s.d, r, 0.6 + r() * 0.6);
+        it.isle = true;
+        out.push(it);
+      }
+      // Stones by the water: round its shore, a few big, some half in the sea.
+      const nRock = B ? Math.round(land / 90) + 3 : 0; // (the old world's: all in one cluster, below)
+      for (let i = 0, t = 0; i < nRock && t < 400; t++) {
+        const th = r() * Math.PI * 2, rho = P.isleAt(th) * Math.sqrt(r());
+        const d = P.C.clone().addScaledVector(P.a, Math.cos(th) * rho).addScaledVector(P.b, Math.sin(th) * rho).normalize();
+        const h = w.height(d);
+        if (h < SEA - 1.2 || h > SEA + 0.4) continue; // (by the water's edge)
+        i++;
+        const it = makeItem(B ? 'desertBoulder' : r() < 0.4 ? 'shard' : 'boulder', PLANET, d, r, 0.5 + r() ** 2 * 1.8);
+        it.isle = true;
+        out.push(it);
+      }
+      // The old world's: its boulders and stones in one cluster just off the middle of its land (user),
+      // big ones in the middle leaning together, smaller round them; their own random numbers.
+      if (!B) {
+        const q = rng(9300 + n);
+        const top = new THREE.Vector3(); // (the middle of its dry land)
+        for (let x = -30; x <= 30; x += 1) for (let y = -30; y <= 30; y += 1) {
+          if (Math.hypot(x, y) > 0.8 * P.isleAt(Math.atan2(y, x))) continue; // (on the island, not the pond's shore)
+          const d = P.C.clone().addScaledVector(P.a, x).addScaledVector(P.b, y).normalize();
+          if (w.height(d) > SEA + 0.5) top.add(d);
+        }
+        top.normalize();
+        const t1 = new THREE.Vector3().crossVectors(top, P.a).normalize(), t2 = new THREE.Vector3().crossVectors(top, t1);
+        const at = (ang, dist) => top.clone().addScaledVector(t1, (Math.cos(ang) * dist) / PLANET.radius).addScaledVector(t2, (Math.sin(ang) * dist) / PLANET.radius).normalize();
+        let mid = null; // (2-3 m off the middle, clear of the trees)
+        for (let t = 0; t < 40 && !mid; t++) { const c = at(q() * Math.PI * 2, 2 + q()); if (!trees.some((tr) => tr.dir.angleTo(c) * PLANET.radius < 3.5)) mid = c; }
+        mid = mid || at(0, 2.5);
+        const u1 = new THREE.Vector3().crossVectors(mid, P.a).normalize(), u2 = new THREE.Vector3().crossVectors(mid, u1);
+        const ROCKS = [[0, 0, 'boulder', 0.8], [2.9, 0.4, 'boulder', 0.6], [2.7, 2.6, 'shard', 0.65], [4.3, 1.5, 'boulder', 0.32], [3.9, 3.9, 'boulder', 0.28], [3.9, 5.2, 'shard', 0.26], [2.9, 4.6, 'boulder', 0.22], [5.0, 0.9, 'boulder', 0.18], [5.2, 2.2, 'boulder', 0.15]];
+        // (Sizes here x1.9: a boulder of size 1 is about 1.5 m across; they lean on one another.)
+        for (const [dist, ang, kind, size] of ROCKS) {
+          const a2 = ang + q() * 0.4, r2 = dist * (0.9 + q() * 0.2);
+          const d = mid.clone().addScaledVector(u1, (Math.cos(a2) * r2) / PLANET.radius).addScaledVector(u2, (Math.sin(a2) * r2) / PLANET.radius).normalize();
+          const it = makeItem(kind, PLANET, d, q, 1.9 * size * (0.9 + q() * 0.2));
+          it.isle = true;
+          out.push(it);
+        }
+        // One large shrub nestled against the rocks (user).
+        {
+          const a2 = -1.1, r2 = 3.3;
+          const d = mid.clone().addScaledVector(u1, (Math.cos(a2) * r2) / PLANET.radius).addScaledVector(u2, (Math.sin(a2) * r2) / PLANET.radius).normalize();
+          const it = makeItem('bush', PLANET, d, q, 1.9 + q() * 0.3);
+          it.isle = true;
+          out.push(it);
+        }
+      }
+    });
+  } finally { PLANET.height = height; }
+  return out;
+}
+
 function KINDS() { return Object.keys(SPECIES); }
 function FLAGS() { return ['scree', 'layer', 'lone', 'thinned', 'garden']; }
 const TURN = Math.PI * 2;

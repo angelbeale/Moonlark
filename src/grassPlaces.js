@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { PLANET, SEA, rng, randomUnit, WORLD_A } from './world.js';
 import { slopeAt, forestNoise, LONE_BUSHES, worldFlora } from './flora.js';
 import { zones } from './canopy.js';
-import { planetColor, planetColorB } from './groundColor.js';
+import { planetColor, planetColorB, isleColor } from './groundColor.js';
 import { BAKED } from './baked.js';
 import { clusters } from './clusters.js';
 
@@ -126,6 +126,10 @@ function placeTufts(lone = LONE_BUSHES) {
  *   [{ tufts: [{ d, h, scale, twist, pick, green }], ground: Float32Array (rgb per tuft) }]
  */
 export function grassPatches(w = WORLD_A) {
+  return [...grassPatchesSaved(w), ...isleGrass(w)];
+}
+/** Those saved in advance (scripts/bake.mjs) or worked out the same way: all but the islands'. */
+export function grassPatchesSaved(w = WORLD_A) {
   if (w !== WORLD_A && BAKED?.grassB) return decodeGrass(BAKED.grassB); // (worked out in advance: scripts/bake.mjs)
   if (w !== WORLD_A) {
     // The new world's (world.js WORLD_B): on its ground, round its lone bushes, in its colours.
@@ -135,6 +139,98 @@ export function grassPatches(w = WORLD_A) {
   }
   if (BAKED?.grass) return decodeGrass(BAKED.grass);
   return patchesOf(placeTufts(), planetColor);
+}
+/** The islands' grass (in the openings: world.js isleZ, flora.js islePlants): over their dry land, tall in the middle, short by the water. */
+const MARSH = 3; // m: how deep the old world's island grass grows out under the sea
+const ISLE_TUFTS = 10; // (about 20 tufts a m² on its land: thick, hiding the ground (user))
+function isleGrass(w) {
+  const r = rng(5150), out = [], height = PLANET.height;
+  // (Kept off the islands' rocks, which it would hide: just round each one.)
+  const rocks = worldFlora(w).filter((t) => t.isle && /boulder|shard/i.test(t.species)).map((t) => [t.dir, (0.9 * Math.max(t.scale.x, t.scale.z)) / PLANET.radius]);
+  const onRock = (d) => rocks.some(([rd, rr]) => rd.angleTo(d) < rr);
+  PLANET.height = w.height;
+  try {
+    for (const P of w.portals) {
+      if (w === WORLD_A) { isleMeadow(P, w, r, onRock, out); continue; }
+      let area = 0;
+      for (let j = 0; j < 64; j++) area += 0.5 * P.isleAt((j / 64) * Math.PI * 2) ** 2 * ((Math.PI * 2) / 64);
+      const n = Math.round(area * ISLE_TUFTS * 1.6);
+      for (let i = 0; i < n; i++) {
+        const th = r() * Math.PI * 2, ri = P.isleAt(th), rho = ri * Math.sqrt(r());
+        const d = P.C.clone().addScaledVector(P.a, Math.cos(th) * rho).addScaledVector(P.b, Math.sin(th) * rho).normalize();
+        const h = PLANET.height(d);
+        // (In the old world it runs out into the shallows, a marsh (user): thinning out with depth,
+        // every tuft standing well out of the water.)
+        if (onRock(d)) continue;
+        const wet = MARSH && w === WORLD_A ? MARSH : 0;
+        if (h < SEA + 0.35 - wet || slopeAt(PLANET, d) > 0.5) continue;
+        const deep = wet ? THREE.MathUtils.clamp((SEA + 0.1 - h) / wet, 0, 1) : 0; // (0 at the shore, 1 at its deepest)
+        if (deep > 0 && r() < deep ** 1.5) continue; // (thinning out, little by little, as it goes deeper: user)
+        // (Sizes as round the start, mostly short with a few tall, packed thick (user).)
+        let scale = TALL * (0.12 + 0.88 * r() ** 2.2);
+        if (h < SEA + 0.1) scale = scale * (1 - 0.8 * deep) + (SEA + 0.1 - h); // (in the water: tapering, less and less of it above the surface (user))
+        out.push({ d, h, scale, twist: r() * Math.PI * 2, pick: r(), green: w === WORLD_A ? 0 : 1 }); // (the old world's: the start's straw blades, on the start's ground colour: groundColor.js isleColor)
+      }
+    }
+  } finally { PLANET.height = height; }
+  return patchesOf(out, w === WORLD_A ? isleColor : planetColorB);
+}
+/**
+ * The old world's island grass (user): laid out from the island's top outward, the water's edge not
+ * minded at all. It reaches a smooth outline ISLE_REACH past the shore (the shore's distance round
+ * the top, averaged over its neighbours so its ins and outs don't show), and its tips slope down
+ * steadily from about a metre over the top to just above the water at that outline, so the grass
+ * looks shorter and shorter all the way out, on land and in the water alike.
+ */
+const ISLE_REACH = 2.5; // m past the shore
+const ISLE_TALL_TOP = 1.0, ISLE_TALL_SHORE = 0.55, ISLE_TIP_EDGE = 0.15; // m: tufts' height at the top and at the shore, and their tips over the water at the outline
+function isleMeadow(P, w, r, onRock, out) {
+  const dirAt = (x, y) => P.C.clone().addScaledVector(P.a, x).addScaledVector(P.b, y).normalize();
+  // The top: its highest ground.
+  let tx = 0, ty = 0, topH = -Infinity;
+  for (let x = -30; x <= 30; x += 0.5) for (let y = -30; y <= 30; y += 0.5) {
+    if (Math.hypot(x, y) > 0.8 * P.isleAt(Math.atan2(y, x))) continue;
+    const h = w.height(dirAt(x, y));
+    if (h > topH) { topH = h; tx = x; ty = y; }
+  }
+  // The outline, round the top.
+  const N = 64, shore = new Float32Array(N), reach = new Float32Array(N);
+  for (let k = 0; k < N; k++) {
+    const a = (k / N) * Math.PI * 2;
+    let rr = 0;
+    while (rr < 40 && w.height(dirAt(tx + Math.cos(a) * rr, ty + Math.sin(a) * rr)) > SEA) rr += 0.1;
+    shore[k] = rr;
+  }
+  for (let k = 0; k < N; k++) { let t = 0; for (let j = -5; j <= 5; j++) t += shore[(k + j + N) % N]; reach[k] = t / 11 + ISLE_REACH; }
+  const reachAt = (a) => { const x = ((a / (Math.PI * 2)) * N + N) % N, i = Math.floor(x), f = x - i; return reach[i % N] * (1 - f) + reach[(i + 1) % N] * f; };
+  let area = 0;
+  for (let k = 0; k < N; k++) area += 0.5 * reach[k] ** 2 * ((Math.PI * 2) / N);
+  const n = Math.round(area * ISLE_TUFTS * 2);
+  // Grass on only about half of it (user: fewer tufts, as thick where they are): the side one way
+  // across from the top, its border wandering wildly (large and small noise, warped).
+  const half = r() * Math.PI * 2, hc = Math.cos(half), hs = Math.sin(half), seed = r() * 100;
+  const R0 = reach.reduce((a, v) => a + v, 0) / N;
+  const grassy = (x, y) => {
+    const wx = x + 3 * (lumps(x / 4 + seed, y / 4, 7) - 0.5), wy = y + 3 * (lumps(x / 4, y / 4 + seed, 13) - 0.5);
+    return (wx * hc + wy * hs) / R0 + 1.1 * (lumps(wx / 3.5 + seed, wy / 3.5, 3) - 0.5) + 0.5 * (lumps(wx / 1.3, wy / 1.3 + seed, 5) - 0.5) > 0;
+  };
+  for (let i = 0; i < n; i++) {
+    const a = r() * Math.PI * 2, R = reachAt(a), rho = R * Math.sqrt(r()), t = rho / R;
+    if (!grassy(Math.cos(a) * rho, Math.sin(a) * rho)) continue;
+    const d = dirAt(tx + Math.cos(a) * rho, ty + Math.sin(a) * rho);
+    if (onRock(d)) continue;
+    const h = w.height(d);
+    if (h < SEA - 2.5) continue; // (not out over the opening's deep water)
+    if (r() < t ** 3 * 0.6) continue; // (a little thinner towards the outline)
+    // (Shorter steadily from the top to the (averaged) shore, then, out in the water, less and less
+    // of it above the surface out to the outline.)
+    const S = R - ISLE_REACH, k = 0.75 + r() * 0.5;
+    let scale;
+    if (rho < S) scale = THREE.MathUtils.lerp(ISLE_TALL_TOP, ISLE_TALL_SHORE, (rho / S) ** 1.2) * k;
+    else scale = SEA + THREE.MathUtils.lerp(ISLE_TALL_SHORE, ISLE_TIP_EDGE, (rho - S) / ISLE_REACH) * k - h;
+    scale = Math.max(scale, SEA + 0.1 - h, 0.12); // (never drowned)
+    out.push({ d, h, scale, twist: r() * Math.PI * 2, pick: r(), green: 0 });
+  }
 }
 /**
  * The new world's grass (user): only in its clusters of trees and shrubs (clusters.js), and thicker

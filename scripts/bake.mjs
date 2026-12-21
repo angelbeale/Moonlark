@@ -9,12 +9,12 @@ import { fileURLToPath } from 'node:url';
 const t0 = performance.now();
 const { FLORA, encodeFlora, worldFlora } = await import('../src/flora.js');
 const { WORLD_B } = await import('../src/world.js');
-const { grassPatches, encodeGrass } = await import('../src/grassPlaces.js');
+const { grassPatchesSaved: grassPatches, encodeGrass } = await import('../src/grassPlaces.js');
 const patches = grassPatches();
 // (The new world's too: its plants and stones, and its grass.)
-const floraB = worldFlora(WORLD_B), patchesB = grassPatches(WORLD_B);
+const floraB = worldFlora(WORLD_B).filter((t) => !t.isle), patchesB = grassPatches(WORLD_B);
 const { writeParts } = await import('../src/baked.js');
-const bytes = writeParts({ flora: encodeFlora(FLORA), grass: encodeGrass(patches) });
+const bytes = writeParts({ flora: encodeFlora(FLORA.filter((t) => !t.isle)), grass: encodeGrass(patches) });
 const packed = gzipSync(bytes, { level: 9 });
 const file = fileURLToPath(new URL('../public/placements.bin', import.meta.url));
 writeFileSync(file, packed);

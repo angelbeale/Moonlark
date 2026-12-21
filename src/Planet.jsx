@@ -10,6 +10,7 @@ import GroundFuzz, { IslandFuzz } from './GroundFuzz.jsx';
 import IslandPlants, { ROCK_MATERIAL as ISLAND_ROCK } from './IslandPlants.jsx';
 import { recolorMaterial, islandRockShape } from './Props.jsx';
 import PlanetGarden from './PlanetGarden.jsx';
+import { isleGardens } from './planetGarden.js';
 import Beam from './Beam.jsx';
 import Portal from './Portal.jsx';
 import Clouds from './Clouds.jsx';
@@ -28,7 +29,7 @@ import { MOONS, MOON_B, MOON_B2, MOON_B3, DEBRIS_B, WORLDS, OCEAN_B, OCEAN_DROP,
 import { worldFlora } from './flora.js';
 import { loadBakedB } from './baked.js';
 
-import { C, sm, planetColor, planetColorB } from './groundColor.js';
+import { C, sm, planetColor, planetColorB, isleColor } from './groundColor.js';
 export { planetColor };
 
 /** Moon ground, in the planet's colours: grass and dry grass with sandy stretches, green meadow
@@ -111,7 +112,121 @@ export const PLANET_TERRAIN = { geometry: null, baseR: null };
 /** Every body's terrain geometry, by body (GroundFuzz.jsx lays the new world's fur on it). */
 export const TERRAIN_OF = new Map();
 
-function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = false }) {
+/**
+ * The ground cut away under each opening's rock rim (Portal.jsx draws the rim) and stitched to the
+ * rim's outer edge (user: one surface, no seam): the triangles reaching in under the rim go, and a
+ * strip joins the edge left round the hole to the rim's outermost ring of points, point for point the
+ * same as the rim's own, so nothing overlaps there to flicker and nothing is left open.
+ */
+const RIM_AROUND = 160; // (Portal.jsx AROUND: the rim's points round)
+function stitchPortals(geo, portals, heights, radius) {
+  const pos = geo.attributes.position, idx = geo.index.array;
+  const d = new THREE.Vector3();
+  // The rim's outer ring, as directions' angle and the point itself, for each opening.
+  const rings = portals.map((P) => {
+    const pts = [];
+    for (let j = 0; j < RIM_AROUND; j++) {
+      const th = (j / RIM_AROUND) * Math.PI * 2, l = P.lip * P.scale(th);
+      pts.push({ th, p: P.C.clone().addScaledVector(P.a, Math.cos(th) * l).addScaledVector(P.b, Math.sin(th) * l).addScaledVector(P.u, P.lipAt(l, th)) });
+    }
+    return pts;
+  });
+  // (Is a point of the ground in under a rim: nearer the axis than the rim's edge, seen along it?)
+  const inside = new Uint8Array(pos.count), owner = new Int16Array(pos.count).fill(-1);
+  const angleOf = (P, v) => Math.atan2(v.dot(P.b), v.dot(P.a));
+  for (let i = 0; i < pos.count; i++) {
+    d.fromBufferAttribute(pos, i).normalize();
+    // (Every opening asked, not just the nearest centre: the openings are drawn out long, and two
+    // close together left a strip of ground over one's rim (user: a dark stripe across it).)
+    portals.forEach((P, k) => {
+      const c = d.dot(P.u);
+      if (inside[i] || c < P.cos) return;
+      const th = angleOf(P, d), l = P.lip * P.scale(th), tan = Math.sqrt(Math.max(0, 1 - c * c)) / c;
+      if (tan < l / (P.rp + P.lipAt(l, th))) { inside[i] = 1; owner[i] = k; }
+    });
+  }
+  // (Each point left on a hole's edge belongs to the hole it borders, not just the nearest opening.)
+  const edgeOwner = new Int16Array(pos.count).fill(-1);
+  const keep = [];
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = idx[t], b = idx[t + 1], c = idx[t + 2];
+    if (!inside[a] && !inside[b] && !inside[c]) { keep.push(a, b, c); continue; }
+    const k = inside[a] ? owner[a] : inside[b] ? owner[b] : owner[c];
+    for (const i of [a, b, c]) if (!inside[i]) edgeOwner[i] = k;
+  }
+  // The edge left round each hole, in order: the kept triangles' sides with nothing on their other side.
+  const sides = new Set();
+  for (let t = 0; t < keep.length; t += 3) for (let e = 0; e < 3; e++) sides.add(keep[t + e] * 4194304 + keep[t + ((e + 1) % 3)]);
+  const after = portals.map(() => new Map());
+  for (const q of sides) {
+    const p = Math.floor(q / 4194304), r = q % 4194304;
+    if (sides.has(r * 4194304 + p)) continue;
+    const k = edgeOwner[p] >= 0 ? edgeOwner[p] : edgeOwner[r];
+    if (k < 0) continue;
+    // (Walked backwards, so the ground lies on the same side of each step as the zip's triangles need.)
+    const m = after[k];
+    if (!m.has(r)) m.set(r, []);
+    m.get(r).push(p);
+  }
+  // New points: the rims' rings (added to the ground's own).
+  const extra = [], extraH = [];
+  let next = pos.count;
+  const ringIndex = rings.map((r) => r.map(({ p }) => { extra.push(p.x, p.y, p.z); extraH.push(p.length() - radius); return next++; }));
+  const v = new THREE.Vector3(), A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3();
+  const point = (i) => (i < pos.count ? A.fromBufferAttribute(pos, i) : A.fromArray(extra, (i - pos.count) * 3)).clone();
+  const TAU = Math.PI * 2;
+  portals.forEach((P, k) => {
+    const m = after[k];
+    if (!m.size) return;
+    // Walk the loop (the longest, should a stray bit of edge stand apart).
+    let loop = [];
+    const seen = new Set();
+    for (const start of m.keys()) {
+      if (seen.has(start)) continue;
+      const l = [];
+      let i = start;
+      while (i !== undefined && !seen.has(i)) { seen.add(i); l.push(i); const nx = m.get(i); i = nx && (nx.find((x) => !seen.has(x)) ?? nx[0]); }
+      if (l.length > loop.length) loop = l;
+    }
+    // Each edge point faces the rim's nearest point (not the one at the same angle round the opening:
+    // the edge bends, and matching by angle linked points far apart: long slivers, gaps). Kept going
+    // round one way, so no two joins cross.
+    const ring = ringIndex[k], n = ring.length, R = rings[k];
+    const near = loop.map((i) => { v.fromBufferAttribute(pos, i); let bj = 0, bd = Infinity; for (let j = 0; j < n; j++) { const q = v.distanceToSquared(R[j].p); if (q < bd) { bd = q; bj = j; } } return bj; });
+    // (Which way round the loop runs, against the ring: by the majority of steps.)
+    let fwd = 0;
+    for (let j = 0; j < near.length; j++) { const d = (near[(j + 1) % near.length] - near[j] + n * 1.5) % n - n / 2; fwd += Math.sign(d); }
+    const flip = fwd < 0;
+    if (flip) { loop.reverse(); near.reverse(); }
+    // Start where the loop's match is smallest jump, then unwind the matches so they only climb.
+    const e = loop.length, J = new Array(e);
+    J[0] = near[0];
+    for (let j = 1; j < e; j++) { const d = (near[j] - near[j - 1] + n * 1.5) % n - n / 2; J[j] = Math.max(J[j - 1], J[j - 1] + d); }
+    const end = J[0] + n; // (back round to the start)
+    for (let j = 0; j < e; j++) J[j] = Math.min(J[j], end);
+    // (Facing the same way as the ground they join: the loop runs against the ground's own
+    // triangles' sides, so these, written in its order, turn the same way. Not judged by facing up:
+    // where the shore is steep, a join is a wall and faces sideways (user: missing triangles).)
+    const zip = [];
+    const tri3 = (tri) => { if (flip) [tri[1], tri[2]] = [tri[2], tri[1]]; zip.push(tri); };
+    for (let j = 0; j < e; j++) {
+      const j0 = J[j], j1 = j + 1 < e ? J[j + 1] : end;
+      for (let q = j0; q < j1; q++) tri3([loop[j], ring[(q + 1) % n], ring[q % n]]); // (a fan to the rim)
+      tri3([loop[j], loop[(j + 1) % e], ring[j1 % n]]);
+    }
+    for (const t of zip) keep.push(...t);
+  });
+  const all = new Float32Array(pos.count * 3 + extra.length);
+  all.set(pos.array); all.set(extra, pos.count * 3);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(all, 3));
+  g.setIndex(keep);
+  const h = new Float32Array(heights.length + extraH.length);
+  h.set(heights); h.set(extraH, heights.length);
+  return [g, h];
+}
+
+function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = false, portals = null }) {
   const geometry = useMemo(() => {
     let geo = new THREE.IcosahedronGeometry(1, detail);
     geo.deleteAttribute('normal');
@@ -127,6 +242,7 @@ function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = fa
       v.multiplyScalar(body.radius + h);
       pos.setXYZ(i, v.x, v.y, v.z);
     }
+    if (portals?.length && !flat) { [geo, heights] = stitchPortals(geo, portals, heights, body.radius); pos = geo.attributes.position; }
     if (flat) {
       // Faceted: each triangle keeps its own normal (and its own copy of each corner).
       const index = geo.index.array;
@@ -175,16 +291,71 @@ ${ISLES_B.map((I) => `  { float m = acos( min( 1.0, dot( d, vec3( ${I.d.toArray(
   return shoreShapeB( h, d );
 }
 `;
+/**
+ * The islands in the openings, for the sea's depth there (and so its surf lapping their shores, user):
+ * for each opening, all round, how far out from its axis its island's shore lies, and how far the
+ * water there is a metre deep (ISLE_TEX_N angles, a row per opening; read between, smoothly).
+ */
+const ISLE_TEX_N = 128;
+function isleShoreTexture(w) {
+  const n = ISLE_TEX_N, rows = Math.max(1, w.portals.length), data = new Uint16Array(n * rows * 4);
+  const d = new THREE.Vector3(), R = PLANET.radius, half = THREE.DataUtils.toHalfFloat;
+  w.portals.forEach((P, k) => {
+    for (let j = 0; j < n; j++) {
+      const th = (j / n) * Math.PI * 2, ca = Math.cos(th), sa = Math.sin(th);
+      const h = (rho) => w.height(d.copy(P.u).multiplyScalar(R).addScaledVector(P.a, ca * rho).addScaledVector(P.b, sa * rho).normalize());
+      let r0 = h(0) > SEA ? -1 : 0, r1 = -1;
+      for (let rho = 0; rho < P.waist * 1.2 && r1 < 0; rho += 0.1) {
+        const z = h(rho);
+        if (r0 < 0 && z < SEA) r0 = rho;
+        if (r0 >= 0 && z < SEA - 1) r1 = rho;
+      }
+      if (r0 < 0) r0 = 0;
+      if (r1 < 0) r1 = r0 + 0.1; // (no shallows that way)
+      const o = (k * n + j) * 4;
+      data[o] = half(r0); data[o + 1] = half(Math.max(r1, r0 + 0.1)); data[o + 2] = 0; data[o + 3] = half(1);
+    }
+  });
+  const t = new THREE.DataTexture(data, n, rows, THREE.RGBAFormat, THREE.HalfFloatType);
+  t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.ClampToEdgeWrapping;
+  t.magFilter = t.minFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  return t;
+}
+function isleGlsl(w) {
+  const ps = w.portals, n = ps.length, v = (x) => `vec3( ${x.x.toFixed(6)}, ${x.y.toFixed(6)}, ${x.z.toFixed(6)} )`;
+  if (!n) return 'float isleDepth( vec3 up ) { return 1e3; }';
+  return /* glsl */ `
+const vec3 ISLE_U[${n}] = vec3[]( ${ps.map((P) => v(P.u)).join(', ')} );
+const vec3 ISLE_A[${n}] = vec3[]( ${ps.map((P) => v(P.a)).join(', ')} );
+const vec3 ISLE_B[${n}] = vec3[]( ${ps.map((P) => v(P.b)).join(', ')} );
+// The water's depth by the islands (isleShoreTexture): 0 at the shore, a metre where the texture says, on down.
+float isleDepth( vec3 up ) {
+  float best = 1e3;
+  for ( int k = 0; k < ${n}; k++ ) {
+    float c = dot( up, ISLE_U[k] );
+    if ( c < 0.9 ) continue;
+    vec2 q = vec2( dot( up, ISLE_A[k] ), dot( up, ISLE_B[k] ) ) / c * ${PLANET.radius.toFixed(1)};
+    float rho = length( q );
+    vec2 sh = texture2D( uIsle, vec2( atan( q.y, q.x ) / 6.28318, ( float( k ) + 0.5 ) / ${n}.0 ) ).rg;
+    best = min( best, max( 0.0, rho - sh.x ) / max( sh.y - sh.x, 0.1 ) );
+  }
+  return best;
+}`;
+}
+
 /** b: the new world's sea (its own depths, no giant's pond, turquoise over pale sand: user). */
 function makeWaterMaterial(b = false) {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.06, metalness: 0, transparent: true, side: THREE.DoubleSide, depthWrite: false });
   mat.customProgramCacheKey = () => (b ? 'water-b' : 'water');
-  mat.userData.uniforms = { uTime: { value: 0 }, uSky: { value: new THREE.Color('#9cc3e0') }, uWake: { value: wakePlanet }, uCrocBody: { value: crocBody }, uCrocTrail: { value: crocTrailPts }, uDeepen: { value: DEEPEN_TEXTURE() } };
+  mat.userData.uniforms = { uTime: { value: 0 }, uSky: { value: new THREE.Color('#9cc3e0') }, uWake: { value: wakePlanet }, uCrocBody: { value: crocBody }, uCrocTrail: { value: crocTrailPts }, uDeepen: { value: DEEPEN_TEXTURE() }, uIsle: { value: isleShoreTexture(b ? WORLD_B : WORLD_A) } };
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, mat.userData.uniforms);
     shader.fragmentShader = /* glsl */ `uniform float uTime;
 uniform vec3 uSky;
 uniform sampler2D uDeepen; // the giant's pond, deepened (world.js): by latitude and longitude
+uniform sampler2D uIsle; // the islands' shores (isleShoreTexture)
+${isleGlsl(b ? WORLD_B : WORLD_A)}
 ${WAKE_GLSL}
 ${CROC_WAKE_GLSL}
 ` + shader.fragmentShader.replace('#include <lights_pars_begin>', `#include <lights_pars_begin>
@@ -212,6 +383,7 @@ float wRipple( vec3 p ) {
         // (Sea level is 0. The giant's pond is deeper than the waves make it: world.js pondDeepening.)
         vec2 wLL = vec2( fract( atan( wUp.z, wUp.x ) / 6.28318 + 1.0 ), asin( clamp( wUp.y, -1.0, 1.0 ) ) / 3.14159 + 0.5 );
         float wDepth = ${b ? 'max( 0.0, -cnpHeightB( wUp ) )' : `max( 0.0, -cnpHeight( wUp ) + texture2D( uDeepen, wLL ).r * ${DEEPEN_SCALE.toFixed(3)} )`};
+        wDepth = min( wDepth, isleDepth( wUp ) ); // (shallow by the islands, as by any shore)
         float wCosV = dot( wUp, normalize( cameraPosition - vPlanetWorld ) ); // 1 looking straight down, 0 grazing
         {
           // Open ocean, not a lagoon: dark slate-green over the black sand, falling away fast to
@@ -564,11 +736,12 @@ export default function World() {
   return (
     <group>
       <Layer layer={WORLD_A.layer}>
-        <Terrain body={PLANET} detail={110} colorFn={planetColor} />
-        {WORLD_A.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL} colorFn={planetColor} />)}
+        <Terrain body={PLANET} detail={110} colorFn={planetColor} portals={WORLD_A.portals} />
+        {WORLD_A.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL} colorFn={planetColor} isleColorFn={isleColor} />)}
         <Water />
         <Flora body={PLANET} />
         <PlanetGarden />
+        <PlanetGarden plants={isleGardens(WORLD_A)} />
         <Grass />
         <Marsh />
         <GroundFuzz />
@@ -578,10 +751,11 @@ export default function World() {
       </Layer>
       <AfterStart>
       <Layer layer={WORLD_B.layer}>
-        <Terrain body={PLANET_B} detail={110} colorFn={planetColorB} material={TERRAIN_MATERIAL_B} />
+        <Terrain body={PLANET_B} detail={110} colorFn={planetColorB} material={TERRAIN_MATERIAL_B} portals={WORLD_B.portals} />
         {WORLD_B.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL_B} colorFn={planetColorB} />)}
         <Water material={WATER_MATERIAL_B} />
         <FloraB />
+        <PlanetGarden plants={isleGardens(WORLD_B)} />
         <Grass world={WORLD_B} />
         <GroundFuzz world={WORLD_B} />
         {[MOON_B, MOON_B2, MOON_B3].map((m) => <Moon key={m.name} moon={m} />)}

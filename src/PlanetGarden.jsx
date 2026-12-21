@@ -28,8 +28,9 @@ function buildTwigs(twigs) {
   return { wood: wood.length ? mergeGeometries(wood) : null, leaves: leaves.length ? mergeGeometries(leaves) : null };
 }
 
-export default function PlanetGarden() {
-  const { foliage, flowers, twigs } = gardenPlants();
+/** The start's garden, or (plants) another such planting: the islands' (planetGarden.js isleGardens). */
+export default function PlanetGarden({ plants }) {
+  const { foliage, flowers, twigs } = plants ?? gardenPlants();
   // (The moon's card sizes and densities, from the study's units to metres.)
   // (Broad leaves on bigger cards, fewer of them.)
   const shrubs = useMemo(
