@@ -3,7 +3,7 @@
 // to the other world's opening (portal.mat), with only that world's layer seen and everything on this
 // side of that opening's plane cut away (an oblique near plane, so no material needs changing), drawn
 // into a texture each frame and laid on the window where it falls on the screen. Only the opening
-// nearest the camera, and only when it's near enough to see through the water.
+// nearest the camera, from as far off as the sky (FAR).
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -11,7 +11,22 @@ import { PLANET, SEA, WORLDS, PORTAL_BIRD, nearestPortal } from './world.js';
 
 // (One picture for every window: only the nearest opening draws one.)
 let TARGET = null;
-const NEAR = 90; // m from the opening: nearer than this, the window is drawn
+const PLAIN = 30; // m (user): farther than this, the other world's plants are left out of the view (looking down
+// from the sky the narrow view through goes up out of the pond there, into its sky: they'd hardly show)
+const FAR = 2500; // m from the opening: nearer than this, the window is drawn (user: seen from the sky too)
+// (Only the part of the screen the window covers is drawn into: from high up that's little, and most of
+// the other world falls outside that narrow view and isn't drawn at all.)
+
+/** Cut the camera's view off at the plane (normal n, point p, world): an oblique near plane. */
+function nearPlaneAt(cam, n, p, plane, clip, q) {
+  plane.setFromNormalAndCoplanarPoint(n, p).applyMatrix4(cam.matrixWorldInverse);
+  const e = cam.projectionMatrix.elements;
+  clip.set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
+  q.set((Math.sign(clip.x) + e[8]) / e[0], (Math.sign(clip.y) + e[9]) / e[5], -1, (1 + e[10]) / e[14]);
+  clip.multiplyScalar(2 / clip.dot(q));
+  e[2] = clip.x; e[6] = clip.y; e[10] = clip.z + 1; e[14] = clip.w;
+  cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+}
 const RINGS = 40, AROUND = 160;
 
 /** The lip: from just under the plane at the waist, up and out to the lip ring; facing the water. */
@@ -68,11 +83,17 @@ export default function Portal({ portal: P, material, colorFn }) {
     cam.matrixAutoUpdate = false;
     cam.matrixWorldAutoUpdate = false;
     // The window: the opening's own outline, a little over its rim.
+    // (Round its outline: for where the window falls on the screen.)
+    let R = 0;
+    for (let j = 0; j < AROUND; j++) R = Math.max(R, P.waistAt((j / AROUND) * Math.PI * 2) + 0.3);
+    const ring = [];
+    for (let j = 0; j < 24; j++) { const th = (j / 24) * Math.PI * 2; ring.push(P.C.clone().addScaledVector(P.a, Math.cos(th) * R * 1.09).addScaledVector(P.b, Math.sin(th) * R * 1.09)); }
     const discGeo = (() => {
-      const v = [0, 0, 0], idx = [];
+      const v = [0, 0, 0], idx = [], o = new THREE.Vector3();
       for (let j = 0; j < AROUND; j++) {
         const th = (j / AROUND) * Math.PI * 2, r = P.waistAt(th) + 0.3;
-        v.push(...new THREE.Vector3().addScaledVector(P.a, Math.cos(th) * r).addScaledVector(P.b, Math.sin(th) * r).toArray());
+        o.set(0, 0, 0).addScaledVector(P.a, Math.cos(th) * r).addScaledVector(P.b, Math.sin(th) * r);
+        v.push(o.x, o.y, o.z);
         idx.push(0, 1 + j, 1 + ((j + 1) % AROUND));
       }
       const g = new THREE.BufferGeometry();
@@ -82,7 +103,7 @@ export default function Portal({ portal: P, material, colorFn }) {
       return g;
     })();
     const discQ = new THREE.Quaternion();
-    return { target, windowMat, cam, discGeo, discQ, size: new THREE.Vector2(), plane: new THREE.Plane(), clip: new THREE.Vector4(), q: new THREE.Vector4(), sphere: new THREE.Sphere(P.C, P.waist * 1.4 + 1), frustum: new THREE.Frustum(), m: new THREE.Matrix4(), hidden: [] };
+    return { ring, v4: new THREE.Vector4(), sub: new THREE.Matrix4(), target, windowMat, cam, discGeo, discQ, size: new THREE.Vector2(), plane: new THREE.Plane(), clip: new THREE.Vector4(), q: new THREE.Vector4(), sphere: new THREE.Sphere(P.C, P.waist * 1.4 + 1), frustum: new THREE.Frustum(), m: new THREE.Matrix4(), hidden: [] };
   }, [P]);
 
   useFrame(({ gl, scene, camera }) => {
@@ -90,8 +111,9 @@ export default function Portal({ portal: P, material, colorFn }) {
     if (!d) return;
     it.m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     it.frustum.setFromProjectionMatrix(it.m);
-    const on = WORLDS.cam === P.world && nearestPortal(P.world, camera.position) === P
-      && camera.position.distanceTo(P.C) < NEAR && P.above(camera.position) > 0 && it.frustum.intersectsSphere(it.sphere);
+    const seen = WORLDS.cam === P.world && P.above(camera.position) > 0 && it.frustum.intersectsSphere(it.sphere);
+    const dist = camera.position.distanceTo(P.C);
+    const on = seen && dist < (window.portalNear ?? FAR) && nearestPortal(P.world, camera.position) === P;
     d.visible = on;
     if (!on) return;
     gl.getDrawingBufferSize(it.size);
@@ -104,22 +126,37 @@ export default function Portal({ portal: P, material, colorFn }) {
     cam.matrixWorld.multiplyMatrices(P.mat, camera.matrixWorld);
     cam.layers.mask = 1 | (1 << P.other.world.layer);
     cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
-    cam.projectionMatrix.copy(camera.projectionMatrix);
+    // (Where the window falls on the screen: only that is drawn, a view narrowed to it.)
+    const W = it.size.x, H = it.size.y;
+    let x0 = 1, x1 = -1, y0 = 1, y1 = -1, all = false;
+    for (const p of it.ring) {
+      const v = it.v4.set(p.x, p.y, p.z, 1).applyMatrix4(it.m);
+      if (v.w < 0.5) { all = true; break; }
+      x0 = Math.min(x0, v.x / v.w); x1 = Math.max(x1, v.x / v.w); y0 = Math.min(y0, v.y / v.w); y1 = Math.max(y1, v.y / v.w);
+    }
+    let px0 = 0, py0 = 0, px1 = W, py1 = H;
+    if (!all) {
+      px0 = Math.max(0, Math.floor(((x0 + 1) / 2) * W) - 2); px1 = Math.min(W, Math.ceil(((x1 + 1) / 2) * W) + 2);
+      py0 = Math.max(0, Math.floor(((y0 + 1) / 2) * H) - 2); py1 = Math.min(H, Math.ceil(((y1 + 1) / 2) * H) + 2);
+      if (px1 <= px0 || py1 <= py0) { d.visible = false; return; }
+    }
+    const nx0 = (px0 / W) * 2 - 1, nx1 = (px1 / W) * 2 - 1, ny0 = (py0 / H) * 2 - 1, ny1 = (py1 / H) * 2 - 1;
+    const sx = 2 / (nx1 - nx0), sy = 2 / (ny1 - ny0);
+    it.sub.set(sx, 0, 0, -sx * (nx0 + nx1) / 2, 0, sy, 0, -sy * (ny0 + ny1) / 2, 0, 0, 1, 0, 0, 0, 0, 1);
+    cam.projectionMatrix.multiplyMatrices(it.sub, camera.projectionMatrix);
+    it.target.viewport.set(px0, py0, px1 - px0, py1 - py0);
+    it.target.scissor.copy(it.target.viewport);
+    it.target.scissorTest = true;
     // Its near plane: the other opening's plane (what's past it there is that world's far side, not this view's).
-    it.plane.setFromNormalAndCoplanarPoint(P.other.u, P.other.C).applyMatrix4(cam.matrixWorldInverse);
-    const { clip, q } = it, e = cam.projectionMatrix.elements;
-    clip.set(it.plane.normal.x, it.plane.normal.y, it.plane.normal.z, it.plane.constant);
-    q.set((Math.sign(clip.x) + e[8]) / e[0], (Math.sign(clip.y) + e[9]) / e[5], -1, (1 + e[10]) / e[14]);
-    clip.multiplyScalar(2 / clip.dot(q));
-    e[2] = clip.x; e[6] = clip.y; e[10] = clip.z + 1; e[14] = clip.w;
-    cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+    nearPlaneAt(cam, P.other.u, P.other.C, it.plane, it.clip, it.q);
     // (Not in its own view: the window, and what's drawn for the real camera's sky alone. Under the
     // water, nothing the fog doesn't reach either (the sky, sun and stars): the far side fades into
     // the murk, as all round it does; seen through the window the sky would give the trick away.)
     d.visible = false;
     it.hidden.length = 0;
     const under = !!window.portalMurk && !!scene.fog && camera.position.length() < PLANET.radius + SEA; // (user: the window drawn as this side is, sky and all, so it doesn't turn murky going under; portalMurk: the old way, for tests)
-    scene.traverseVisible((o) => { if (o.userData.portalHide || (under && o.material && !Array.isArray(o.material) && !o.material.fog)) it.hidden.push(o); });
+    const plain = dist > (window.portalPlain ?? PLAIN) && !window.portalFullFar, only = 1 << P.other.world.layer;
+    scene.traverseVisible((o) => { if (o.userData.portalHide || (plain && o.isInstancedMesh && o.layers.mask === only) || (under && o.material && !Array.isArray(o.material) && !o.material.fog)) it.hidden.push(o); });
     const background = scene.background;
     if (under) scene.background = scene.fog.color;
     for (const o of it.hidden) o.visible = false;

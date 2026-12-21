@@ -714,11 +714,14 @@ const MOONS_A = [...MOONS];
  */
 const MOON_B_DIR = MOON_DIR.clone().applyAxisAngle(MOON_AXIS, -0.5);
 const MOON_B_GAP = 120, MOON_B_ROLL = THREE.MathUtils.degToRad(5);
+// The smaller half (user): a little nearer the planet, and turned 30° about its own face.
+const MOON_B2_NEARER = 60, MOON_B2_YAW = THREE.MathUtils.degToRad(30);
 const ISLAND_B_X = MOON_B_DIR.clone().negate().cross(ISLAND_X).normalize(); // (along the orbit)
-function moonHalf(name, island, roll, along) {
-  const Y = MOON_B_DIR.clone().negate().applyAxisAngle(ISLAND_B_X, roll), Z = ISLAND_B_X.clone().cross(Y).normalize();
-  const m = makeMoon(name, island, MOON_B_DIR, ISLAND_B_X, Y, Z, 1, MOON_DISTANCE * 2);
-  m.offset = ISLAND_B_X.clone().multiplyScalar(along);
+function moonHalf(name, island, roll, along, yaw = 0, nearer = 0) {
+  const Y = MOON_B_DIR.clone().negate().applyAxisAngle(ISLAND_B_X, roll);
+  const X = ISLAND_B_X.clone().applyAxisAngle(Y, yaw), Z = X.clone().cross(Y).normalize(); // (yaw: turned about its own face)
+  const m = makeMoon(name, island, MOON_B_DIR, X, Y, Z, 1, MOON_DISTANCE * 2);
+  m.offset = ISLAND_B_X.clone().multiplyScalar(along).addScaledVector(MOON_B_DIR, -nearer);
   m.center.add(m.offset);
   m.recolor = true; // (the new world's colours on its plants: Planet.jsx)
   return m;
@@ -727,19 +730,26 @@ function moonHalf(name, island, roll, along) {
 const B1_END = Math.max(...ISLAND_B.rimPoints(240).map((p) => p.x)), B2_END = Math.min(...ISLAND_B2.rimPoints(240).map((p) => p.x));
 const B_SEP = B1_END - B2_END + MOON_B_GAP; // centre to centre
 export const MOON_B = moonHalf('great moon', ISLAND_B, MOON_B_ROLL, -B_SEP / 2);
-export const MOON_B2 = moonHalf('great moon (far half)', ISLAND_B2, -MOON_B_ROLL, B_SEP / 2);
-// The little moon in the gap (user), at the middle of it, a little below the halves and turned askew.
-const B_MID = -B_SEP / 2 + B1_END + MOON_B_GAP / 2;
-export const MOON_B3 = moonHalf('little moon', ISLAND_B3, THREE.MathUtils.degToRad(-12), B_MID);
-MOON_B3.offset.addScaledVector(MOON_B_DIR, 6);
-MOON_B3.center.addScaledVector(MOON_B_DIR, 6);
+export const MOON_B2 = moonHalf('great moon (far half)', ISLAND_B2, -MOON_B_ROLL, B_SEP / 2, MOON_B2_YAW, MOON_B2_NEARER);
+// The ends facing each other across the gap, as offsets from the pair's middle: the great half's far
+// end, and the point of the smaller half's rim nearest it (as it is now turned and lowered).
+const atOffset = (m, p) => m.offset.clone().addScaledVector(m.X, p.x).addScaledVector(m.Y, p.y).addScaledVector(m.Z, p.z);
+const B1_TIP = atOffset(MOON_B, ISLAND_B.rimPoints(240).reduce((a, p) => (p.x > a.x ? p : a)));
+const B2_TIP = ISLAND_B2.rimPoints(240).map((p) => atOffset(MOON_B2, p)).reduce((a, p) => (p.distanceTo(B1_TIP) < a.distanceTo(B1_TIP) ? p : a));
+// The little moon in the gap (user): midway between the two ends (as far from the one as the other),
+// a little below them, and turned askew.
+export const MOON_B3 = moonHalf('little moon', ISLAND_B3, THREE.MathUtils.degToRad(-12), 0);
+MOON_B3.center.sub(MOON_B3.offset);
+MOON_B3.offset.copy(B1_TIP).add(B2_TIP).multiplyScalar(0.5).addScaledVector(MOON_B_DIR, 6);
+MOON_B3.center.add(MOON_B3.offset);
 /** The rock debris floating in the gap, round the little moon (Planet.jsx draws it): in MOON_B's own
  * frame (metres), each { p, size, spin }. */
 export const DEBRIS_B = (() => {
   const r = rng(8888), out = [];
   for (let i = 0; i < 35; i++) { // (spread along the whole gap, sparse: user)
-    const x = B1_END + 2 + r() * (MOON_B_GAP - 4);
-    const p = new THREE.Vector3(x, -10 + (r() - 0.5) * 26, (r() - 0.5) * 30);
+    // (Along the gap from the one end to the other, in the great half's own frame.)
+    const along = B1_TIP.clone().lerp(B2_TIP, 0.03 + r() * 0.94).sub(MOON_B.offset);
+    const p = new THREE.Vector3(along.dot(MOON_B.X), along.dot(MOON_B.Y) - 10 + (r() - 0.5) * 26, along.dot(MOON_B.Z) + (r() - 0.5) * 30);
     out.push({ p, size: 0.6 + r() ** 2.2 * 5, spin: new THREE.Euler(r() * 6.3, r() * 6.3, r() * 6.3), shape: Math.floor(r() * 6) });
   }
   return out;

@@ -12,8 +12,9 @@ import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { PLANET, SEA, WORLDS, WORLD_B, nearestPortal, rng, surfaceNormal } from './world.js';
+import { PLANET, SEA, WORLDS, WORLD_B, nearestPortal, rng, surfaceNormal, onBirdWorld } from './world.js';
 import { THREAT } from './threats.js';
+import { crocBody, crocTrailPts, CROC_BODY_N, CROC_TRAIL_N, CROC_MAX, updateCrocTrail } from './wake.js';
 
 const BASE = import.meta.env.BASE_URL;
 const MODEL_URL = `${BASE}models/wilddog.glb`;
@@ -33,6 +34,27 @@ const SCATTER_CHANCE = 0.25; // each time a pack sets off again: instead, it sca
 const SCATTER_TIME = [60, 120]; // s
 const GROUND = { radius: PLANET.radius, height: WORLD_B.height }; // (the new world's ground, for its slope)
 const DOGS = { list: [] }; // (for tests)
+/*
+ * Froth round a swimming dog (user), drawn by the water as it draws the crocodiles' (wake.js): each dog
+ * has a crocodile's place in that list (in the new world only the sea crocodile uses one: the first), its
+ * outline at the waterline (FROTH: nose to tail, along it, m at its size, and the half-width there), and
+ * a trail of froth behind it.
+ */
+const FROTH = [[2.1, 0.25], [1.4, 0.55], [0.4, 0.75], [-0.6, 0.75], [-1.5, 0.55], [-2.2, 0.3]];
+const _fp = new THREE.Vector3();
+// (Off the water when the bird changes world: the old world's crocodiles draw theirs in these places.)
+onBirdWorld(() => { for (let k = 1; k < CROC_MAX; k++) for (let i = 0; i < CROC_TRAIL_N; i++) crocTrailPts[k * CROC_TRAIL_N + i].w = 0; });
+function froth(dog, dt, swimming) {
+  const slot = 1 + dog.key;
+  if (slot >= CROC_MAX) return;
+  for (let i = 0; i < CROC_BODY_N; i++) {
+    const v = crocBody[slot * CROC_BODY_N + i];
+    if (!swimming || i >= FROTH.length) { v.w = -1; continue; }
+    _fp.copy(dog.pos).addScaledVector(dog.fwd, FROTH[i][0]).sub(PLANET.center).setLength(PLANET.radius + SEA).add(PLANET.center);
+    v.set(_fp.x, _fp.y, _fp.z, FROTH[i][1]);
+  }
+  updateCrocTrail(slot, dt, dog.pos, swimming && dog.speed > 0.3);
+}
 
 const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), v3 = new THREE.Vector3();
 const heightAt = (d) => WORLD_B.height(d);
@@ -334,6 +356,7 @@ function stepPack(pack, dt) {
           }
         }
       }
+      froth(dog, dt, swimming);
       dog.mixer?.update(dt);
     }
 }
