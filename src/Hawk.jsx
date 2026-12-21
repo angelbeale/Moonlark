@@ -46,11 +46,16 @@ import { hawkCall } from './hawkCall.js';
 import { skyColour } from './Sky.jsx';
 import { cloudDepth, cloudColourNear, CLOUD_FIELD, CLOUD_NEAR } from './PuffClouds.jsx';
 
-const SCALE = 7.8; // the eagle model is life size (3.4 m across its spread wings): ×7.8 is six times the bird (the cormorant ×3)
+// How big and how fast (user, 2026-12-21: half as big again, and faster). Everything measured on its
+// body (its feet, its talons' reach, its wings' room and the blows they take) is in proportion to SIZE;
+// its flight speeds go with FAST, and so does the pull it turns with (so it turns as tightly as before).
+const SIZE = 1.5;
+const FAST = 1.25;
+const SCALE = 7.8 * SIZE; // the eagle model is life size (3.4 m across its spread wings): ×7.8 was six times the bird (the cormorant ×3)
 
 // Prowling: circling over the planet, the circle wandering about at random.
 const PROWL_ALT = 60; // m above sea level
-const PROWL_SPEED = 19; // m/s
+const PROWL_SPEED = 19 * FAST; // m/s
 const CIRCLE_R = 36; // m
 // It soars, as eagles do: round in rising air with still wings till it's SOAR_UP over its usual height,
 // then a long straight glide, sinking, to the next. It beats its wings only when it has to.
@@ -108,7 +113,7 @@ const HOVER_FROM = 38; // m across the ground from the bird, at most, to hover (
 const HOVER_TIME = [4, 7]; // s
 const HOVER_HIGH = 24; // m above the bird
 const COVER_BORED = [25, 45]; // s over a bird in cover, hovering and circling, before it gives up
-const PATH_CLEAR = 3; // m: its wings' room: a crown this near its way to the bird is in the way
+const PATH_CLEAR = 3 * SIZE; // m: its wings' room: a crown this near its way to the bird is in the way
 const TREE_LOOK = 0.1; // s between looks for trees in the way
 const AVOID_AHEAD = 1.3; // s of flight ahead that it looks for crowns, to climb over them
 const COVER_TRUNKS = 3; // or at least this many tree trunks…
@@ -127,14 +132,14 @@ const CLOUD_CLOSE = 50; // m: this close, no cloud hides the bird from it (else 
 const GUESS_AHEAD = 3; // s: out of sight, it guesses the bird has gone on as it was going, up to this long
 const REACT = 0.25; // s: it reacts to what the bird was doing this long ago (carried on as it was going then)
 const REACT_STRIKE = 0.08; // s: the same, at the last, talons out
-const CHASE_SPEED = 32; // m/s, beating its wings after the bird (at least)
-const CHASE_MAX = 58;
+const CHASE_SPEED = 32 * FAST; // m/s, beating its wings after the bird (at least)
+const CHASE_MAX = 58 * FAST;
 // Stalking: circles round where the bird roughly is (followed slowly, STALK_LAG, so a jink doesn't show).
 const STALK_FIRST = 12; // s: the first time, at least
 const STALK_MIN = 5, STALK_MAX = 14; // s: after that, longer the harder it has been pressing
 const STALK_R = [38, 55]; // m round
 const STALK_HIGH = 26; // m above the bird
-const STALK_PACE = 19; // m/s round the circle
+const STALK_PACE = 19 * FAST; // m/s round the circle
 const STALK_LAG = 1.6; // s
 // The approaches: [along the bird's line from it (m, + ahead), m above it]. All along its line, never
 // from the side.
@@ -154,7 +159,7 @@ const LINE_IN = Math.sin(THREE.MathUtils.degToRad(25)); // within this of the bi
 const LINE_LONG = Math.sin(THREE.MathUtils.degToRad(40)); // (the same, after POSITION_LONG)
 const TELL_TIME = 0.8; // s: the warning, before it drops
 const PN_GAIN = 1.1, PP_GAIN = 1.7; // the pursuit law: turning with the bird's swing across its view, and toward it (/s)
-const STOOP_CLOSE = 22; // m/s faster than the bird, at most
+const STOOP_CLOSE = 22 * FAST; // m/s faster than the bird, at most
 const GIVE_UP = 3; // misses in a row before it gives up for a while…
 const TIRED = 45; // …s
 const RUN_ON = 1; // s carried on past after a miss
@@ -171,10 +176,10 @@ const MOON_WAIT_MIN = 120, MOON_WAIT_MAX = 180; // s
 const RUN_HIGH = 25; // m over the bird it starts down from…
 const RUN_INS = [60, 48, 38, 28]; // …this far off: the longest with a clear way in (its talons' height falls with the square of the distance to go)
 const RUN_OUTS = [0.3, 0.6, 1.1]; // and how steeply it climbs away after
-const RUN_FAST = 36, RUN_GRAB = 25; // m/s: down the curve, and as it takes the bird
+const RUN_FAST = 36 * FAST, RUN_GRAB = 25 * FAST; // m/s: down the curve, and as it takes the bird
 const RUN_TRACK = 8, RUN_LATE = 1.5; // m/s its aim shifts after a moving bird; within RUN_SET m to go, hardly
 const RUN_SET = 14;
-const RUN_WING = 3.5; // m to either side clear of trees, all the way
+const RUN_WING = 3.5 * SIZE; // m to either side clear of trees, all the way
 // Over a bird in the water it only makes as if to: the same swoop, its talons passing MOCK_OVER m above the
 // bird, never touching it. Once soon after the bird comes down in the water, then again every MOCK_TURNS
 // times round, circling overhead (user).
@@ -192,19 +197,19 @@ const SHORE_LANDING = false;
 
 const HUNTING = new Set(['stalk', 'position', 'stoop', 'strike', 'line', 'swoop']);
 const MOON_FROM = new Set(['prowl', 'line', 'swoop', 'stalk', 'position', 'stoop', 'strike', 'leave', 'wait', 'shore', 'perch']);
-const STOOP_MAX = 64; // m/s, wings folded
-const STOOP_ACC = 26; // m/s² gained in the stoop
+const STOOP_MAX = 64 * FAST; // m/s, wings folded
+const STOOP_ACC = 26 * FAST; // m/s² gained in the stoop
 const STOOP_TURN = 1.4; // rad/s: how fast it can bend its stoop (a late swerve beats it)
 const FLARE_DIST = 18; // m from the talons to the bird: wings open, feet forward
 const STRIKE_TURN = 2.6; // rad/s in the strike, at most…
-const STRIKE_G = 60; // m/s²: …and no tighter than this allows at its speed
-const STRIKE_CLOSE = 14; // m/s faster than the bird in the strike (from its tail it has to catch up: was 6)
+const STRIKE_G = 60 * FAST; // m/s²: …and no tighter than this allows at its speed
+const STRIKE_CLOSE = 14 * FAST; // m/s faster than the bird in the strike (from its tail it has to catch up: was 6)
 const STRIKE_TIME = 2.2; // s at most (was 1.6)
-const TALON_REACH = 0.85; // m: the talons must come this close to the bird's middle
+const TALON_REACH = 0.85 * SIZE; // m: the talons must come this close to the bird's middle
 const MISS = 0.2; // of strikes that touch, this many still miss
 const BIRD_MIDDLE = 0.8; // m above the bird's feet
-const FEET = 5.25; // m from the hawk's origin down to its feet, standing (before the bones say where they are)
-const BODY_MIN = 2.7; // m: its origin never lower than this over the ground, even with its feet thrown forward
+const FEET = 5.25 * SIZE; // m from the hawk's origin down to its feet, standing (before the bones say where they are)
+const BODY_MIN = 2.7 * SIZE; // m: its origin never lower than this over the ground, even with its feet thrown forward
 const COOL_MISS = 9; // s after a miss before it hunts again
 const COOL_CATCH = 30; // s after a catch
 
@@ -223,8 +228,8 @@ const ATTACK_REACH = 0.55; // s into the attack clip: wings swept back, legs thr
 // Divebombed (user; the reaction larger than life): the bird hitting it knocks it off balance and it falls.
 // A struck wing crumples and it goes over to that side, slipping round that way; struck on the body, it
 // pitches over. Then it rights itself, wobbling, beating hard, and breaks off.
-const HIT_WIDE = 2.6, HIT_FLAT = 3; // m from a wing's midline the bird touches it, and how many times less through its thickness
-const HIT_BODY = 1.9; // m from its spine
+const HIT_WIDE = 2.6 * SIZE, HIT_FLAT = 3; // m from a wing's midline the bird touches it, and how many times less through its thickness
+const HIT_BODY = 1.9 * SIZE; // m from its spine
 const HIT_AGAIN = 0.8; // s before it can be hit again
 const DIVEBOMB = 0.5; // a blow this hard (0–1; any dive) breaks off its attack and counts toward BLOWS
 const FALL_TIME = [0.4, 2.2]; // s it falls, from a bump to the hardest blow
@@ -732,7 +737,7 @@ function divebombed(g, inst, dt) {
         const A = t.x.copy(hb.pts[j]), B = t.y.copy(hb.pts[j + 1]), C = t.a.copy(hb.p);
         const mid = (A.y + B.y) / 2;
         A.y = (A.y - mid) * HIT_FLAT; B.y = (B.y - mid) * HIT_FLAT; C.y = (C.y - mid) * HIT_FLAT;
-        if (offLine(C, A, B, hb.n) < HIT_WIDE * HIT_WIDE) { side = Math.abs(hb.p.x) < 1.6 ? 0 : hb.p.x > 0 ? 1 : -1; // (between the shoulders: its back)
+        if (offLine(C, A, B, hb.n) < HIT_WIDE * HIT_WIDE) { side = Math.abs(hb.p.x) < 1.6 * SIZE ? 0 : hb.p.x > 0 ? 1 : -1; // (between the shoulders: its back)
           hb.best.set(0, hb.a.y >= mid ? 1 : -1, 0); }
       }
     }
@@ -1044,7 +1049,7 @@ function step(dt) {
     flatten(want, up).normalize().multiplyScalar(Math.max(H.speed, 12)).addScaledVector(up, rise).normalize();
     turnRate = 1.7;
     H.flapping = true;
-    H.speed += ((R.lined ? 24 : 28) - H.speed) * (1 - Math.exp(-1.8 * dt));
+    H.speed += ((R.lined ? 24 : 28) * FAST - H.speed) * (1 - Math.exp(-1.8 * dt));
     if (R.lined && back < RUN_IN + 1) {
       if (wide < 7 && H.dir.dot(R.F) > 0.85 && Math.abs(r - radius(R.goal) - top) < 9 && !H.covered) {
         R.aim.copy(R.goal);
@@ -1138,7 +1143,7 @@ function step(dt) {
     turnRate = 1.5;
     H.flapping = true;
     const lying = H.approach === 'cloud' && gap < 20; // (in its cloud, waiting: round and round, slowly)
-    const goal = lying ? 14 : THREE.MathUtils.clamp(hu.vel.length() + Math.min(20, gap * 0.5), CHASE_SPEED, CHASE_MAX);
+    const goal = lying ? 14 : THREE.MathUtils.clamp(hu.vel.length() + Math.min(20 * FAST, gap * 0.5), CHASE_SPEED, CHASE_MAX);
     H.speed += (goal - H.speed) * (1 - Math.exp(-1.8 * dt));
     // Ready: over the bird, near its line, where the approach wants it.
     const rel = hu.w.copy(H.pos).sub(hu.pos);
@@ -1167,7 +1172,7 @@ function step(dt) {
     if (telling) {
       want.copy(gap).addScaledVector(hu.vel, Math.min(1, dist / Math.max(H.speed, 10))).normalize();
       turnRate = 1.9;
-      H.speed += (Math.max(16, hu.vel.length()) - H.speed) * (1 - Math.exp(-1.5 * dt));
+      H.speed += (Math.max(16 * FAST, hu.vel.length()) - H.speed) * (1 - Math.exp(-1.5 * dt));
     } else {
       // The pursuit law: turn with the swing of the bird across its view, and toward the bird.
       const turnV = hu.w.copy(hu.vel).sub(H.vel);
