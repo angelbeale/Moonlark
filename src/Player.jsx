@@ -356,7 +356,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
   const { camera, gl } = useThree();
   const refs = useCharacterRefs();
   const keys = useRef({});
-  const look = useRef({ yaw: 0, pitch: 0.3, dist: 9 });
+  // (On phones and tablets, higher and tilted further down, to show more of the ground (user).)
+  const look = useRef(TOUCH.device ? { yaw: 0, pitch: 0.55, dist: 10 } : { yaw: 0, pitch: 0.3, dist: 9 });
   const st = useRef(null);
   const paused = useRef(true); // the game starts paused, behind "Click to play"
   if (!st.current) st.current = spawnState();
