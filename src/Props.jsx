@@ -604,7 +604,7 @@ export default function Flora({ body }) {
     const out = [];
     for (const [species, info] of Object.entries(SPECIES)) {
       for (let v = 0; v < info.variants; v++) {
-        const items = FLORA.filter((it) => it.body === body && it.species === species && it.variant === v);
+        const items = FLORA.filter((it) => it.body === body && it.species === species && it.variant === v && !it.lone && !it.thinned);
         if (!items.length) continue;
         const parts = speciesParts(species, v);
         const geometry = mergeGeometries(parts);

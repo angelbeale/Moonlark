@@ -14,3 +14,6 @@ Thumbs.db
 # Purchased model sources (licensed; only the converted GLB is shipped)
 public/models/PLAYER_CORMORANT/
 public/models/Crocodile/
+
+# Placements worked out in advance (scripts/bake.mjs, run by `npm run build`)
+public/placements.bin

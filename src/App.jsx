@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import * as THREE from 'three';
 import Sky from './Sky.jsx';
 import { modelsLoaded } from './loaded.js';
 import Planet from './Planet.jsx';
@@ -184,20 +185,36 @@ function FlightGuide({ started, paused }) {
  * Holds a cover over the canvas until the whole scene is ready: every material compiled (which
  * the graphics driver can finish one by one, so the first frames drew the bird before the
  * world), then a few frames drawn. Then the cover fades away.
+ *
+ * Nothing is drawn until then (the canvas's frame loop is held: onGo starts it). Drawn as it
+ * loaded, each frame waited on every new material's shaders in turn; held, they're all handed to
+ * the driver at once and it prepares them side by side (compileAsync), the world's while the
+ * models are still loading, then the models'.
  */
-function Ready({ onReady }) {
+function Ready({ onReady, onGo }) {
   const { gl, scene, camera } = useThree();
   const state = useRef({ compiled: false, frames: 0, done: false });
   useEffect(() => {
     let live = true;
     const done = () => { if (live) state.current.compiled = true; };
-    // First the bird and the crocodiles (they load on their own), then compile everything.
-    modelsLoaded()
-      .then(() => (gl.compileAsync ? gl.compileAsync(scene, camera) : gl.compile(scene, camera)))
-      .then(done, done);
-    const fallback = setTimeout(done, 20000);
+    // (Into an offscreen target, as the effects draw the scene: on the screen itself three would
+    // build each material for its tone mapping and colour space, and the frames need others.)
+    const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
+    const compile = () => {
+      const prev = gl.getRenderTarget();
+      gl.setRenderTarget(target);
+      try { return gl.compileAsync ? gl.compileAsync(scene, camera) : Promise.resolve(gl.compile(scene, camera)); } finally { gl.setRenderTarget(prev); }
+    };
+    const go = () => { target.dispose(); if (live) { onGo(); done(); } };
+    // The world now, then the bird, the crocodiles and the hawk once they're in (they load on their own).
+    compile()
+      .catch(() => {})
+      .then(modelsLoaded)
+      .then(compile)
+      .then(go, go);
+    const fallback = setTimeout(go, 20000);
     return () => { live = false; clearTimeout(fallback); };
-  }, [gl, scene, camera]);
+  }, [gl, scene, camera, onGo]);
   useFrame((_, dt) => {
     const s = state.current;
     if (s.done || !s.compiled) return;
@@ -216,6 +233,8 @@ export default function App() {
   const [started, setStarted] = useState(false); // play has begun (the first time it's unpaused)
   const [ready, setReady] = useState(false); // the scene has been prepared and drawn (see Ready)
   const onReady = useCallback(() => setReady(true), []);
+  const [drawing, setDrawing] = useState(false); // frames are being drawn (see Ready)
+  const onGo = useCallback(() => setDrawing(true), []);
   // While it loads the screen stays black: "tap to play" waits for the scene and for its font
   // (at most 4 s for the font), so it never shows early or in a stand-in font.
   const [fontIn, setFontIn] = useState(false);
@@ -251,7 +270,7 @@ export default function App() {
 
   return (
     <div className="app">
-      <Canvas camera={{ fov: 60, near: 0.1, far: 3000 }} dpr={[1, 1.25]} onCreated={onCreated}>
+      <Canvas camera={{ fov: 60, near: 0.1, far: 3000 }} dpr={[1, 1.25]} frameloop={drawing ? 'always' : 'never'} onCreated={onCreated}>
         <color attach="background" args={['#05070d']} />
         <Sky />
         <Planet />
@@ -261,7 +280,7 @@ export default function App() {
         <Effects />
         <Player hudRef={hudRef} chargeRef={chargeRef} warnRef={warnRef} onPauseChange={onPauseChange} />
         {BENCH && <Bench />}
-        <Ready onReady={onReady} />
+        <Ready onReady={onReady} onGo={onGo} />
       </Canvas>
       <div className={'cover' + (ready ? ' gone' : '')} />
       {lost && (

@@ -6,6 +6,7 @@ import { PLANET, SEA, rng, randomUnit, shoreType, PLANET_RAW_HEIGHT, startDirect
 import { forestNoise, canopyMask, zones } from './canopy.js';
 import { gardenGreenAt } from './places.js';
 import { inMarsh } from './pool.js';
+import { BAKED } from './baked.js';
 
 /** variants: how many distinct shapes are generated; collide: trunk/rock radius at scale 1 (0 = walk through). */
 export const SPECIES = {
@@ -237,7 +238,7 @@ function zonedPasses(out, makeItem, addRock) {
         const species = 'broadleaf';
         out.push(makeItem(species, PLANET, d, r, 0.7 + r() * 0.55));
       } else if (u < tree + shrub) {
-        out.push(makeItem(r() < 0.25 ? 'flowerBush' : 'bush', PLANET, d, r, 1.0 + r() * 0.8));
+        out.push(Object.assign(makeItem(r() < 0.25 ? 'flowerBush' : 'bush', PLANET, d, r, 1.0 + r() * 0.8), { layer: true }));
       } else if (u < tree + shrub + 0.004) {
         addRock(d, false); // a boulder in among the shrubs
       }
@@ -297,7 +298,9 @@ function placedOnRawGround() {
   for (const it of out) if (it.body === PLANET) it.base.copy(it.dir).multiplyScalar(PLANET.radius + PLANET.height(it.dir));
   return out;
 }
-export const FLORA = placedOnRawGround() // the island moon's plants are its own (see IslandPlants.jsx)
+// Worked out in advance (scripts/bake.mjs; see baked.js) when the game is built; here, only if that's missing.
+const FRESH = !BAKED?.flora;
+export const FLORA = (FRESH ? placedOnRawGround() : decodeFlora(BAKED.flora)) // the island moon's plants are its own (see IslandPlants.jsx)
   .filter((t) => !(t.body === PLANET && REMOVED.some((d) => d.angleTo(t.dir) < 1e-4)))
   .filter((t) => !(t.body === PLANET && /ush|twig/.test(t.species) && gardenGreenAt(t.dir) > 0.05));
 
@@ -445,12 +448,112 @@ function coverFaces(planted, out, free, add, feet) {
   }
   for (const d of faces) if (r() < FACE.shrubsUp) shrub(d, 0.8 + r() * 0.6);
 }
-FLORA.push(...generateScree(FLORA));
+if (FRESH) FLORA.push(...generateScree(FLORA));
 // Rocks on the faces are darker, like the damp earth round them; down at the foot they pale again.
-for (const t of FLORA) {
+if (FRESH) for (const t of FLORA) {
   if (t.body === PLANET && ROCKS.has(t.species)) t.tint *= (t.scree ? 0.62 : 1) * (1 - 0.5 * THREE.MathUtils.smoothstep(slopeAt(PLANET, t.dir), 0.4, 0.7));
 }
+/*
+ * Bushes standing on their own, away from any cluster of trees and bushes, are not drawn (they cost
+ * far more to draw than grass): a patch of grass grows in their place instead (Grass.jsx). They stay
+ * in the list, marked lone, so the bird's start (world.js startDirection) comes out as before.
+ * (The cliffs' shrubs are left as they are.)
+ */
+const LONE_NEAR = 5, LONE_FEW = 2; // m; fewer neighbours than this within it: on its own
+if (FRESH) {
+  const BUSHES = new Set(['bush', 'flowerBush', 'twig']);
+  const CLUMP = new Set(['bush', 'flowerBush', 'twig', 'cliffBush', 'broadleaf', 'tall', 'savanna', 'stonePine']);
+  const cell = (p) => Math.floor(p.x / LONE_NEAR) + ',' + Math.floor(p.y / LONE_NEAR) + ',' + Math.floor(p.z / LONE_NEAR);
+  const grid = new Map();
+  const plants = FLORA.filter((t) => t.body === PLANET && CLUMP.has(t.species));
+  for (const t of plants) { const k = cell(t.base); if (!grid.has(k)) grid.set(k, []); grid.get(k).push(t); }
+  for (const t of plants) {
+    if (!BUSHES.has(t.species)) continue;
+    const cx = Math.floor(t.base.x / LONE_NEAR), cy = Math.floor(t.base.y / LONE_NEAR), cz = Math.floor(t.base.z / LONE_NEAR);
+    let n = 0;
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) {
+      for (const o of grid.get((cx + i) + ',' + (cy + j) + ',' + (cz + k)) || []) if (o !== t && o.base.distanceTo(t.base) < LONE_NEAR) n++;
+    }
+    if (n < LONE_FEW) t.lone = true;
+  }
+}
+/*
+ * The shrub layer under the trees in the green zones, thinned (user): fewer, bigger bushes, with
+ * grass between them (Grass.jsx grassChance). The rest stay in the list, marked thinned and not drawn.
+ */
+const LAYER_KEEP = 0.3, LAYER_GROW = 1.45;
+if (FRESH) {
+  const r = rng(6464);
+  for (const t of FLORA) {
+    if (!t.layer || t.lone) continue;
+    if (r() >= LAYER_KEEP) { t.thinned = true; continue; }
+    t.scale.multiplyScalar(LAYER_GROW);
+    t.sink *= LAYER_GROW;
+    t.height *= LAYER_GROW;
+  }
+}
+/** The lone bushes (not drawn): where Grass.jsx grows a patch of grass instead. */
+export const LONE_BUSHES = FLORA.filter((t) => t.lone);
 export { forestNoise, slopeAt };
 
 /** Things you bump into: tree trunks and sizeable rocks. */
 export const COLLIDERS = FLORA.filter((it) => it.radius > 0.15);
+
+/*
+ * Saved compactly (scripts/bake.mjs): each field for every item in turn. Directions to 1/32767 (3 mm
+ * on the ground) and heights to the millimetre; sizes to 1/8000, angles to 1/65535 of a turn, tints and the like to a few parts in 100,000.
+ */
+// (Functions, not constants: FLORA is decoded above, before constants down here would be set.)
+function KINDS() { return Object.keys(SPECIES); }
+function FLAGS() { return ['scree', 'layer', 'lone', 'thinned']; }
+const TURN = Math.PI * 2;
+export function encodeFlora(items) {
+  const n = items.length;
+  const kind = new Uint8Array(n), variant = new Uint8Array(n), flags = new Uint8Array(n);
+  const dir = new Int16Array(n * 3), h = new Int16Array(n), scale = new Uint16Array(n * 3), sink = new Uint16Array(n);
+  const twist = new Uint16Array(n), leanAxis = new Uint16Array(n), lean = new Int16Array(n), tint = new Uint16Array(n), hue = new Int16Array(n);
+  const radius = new Uint16Array(n), height = new Uint16Array(n);
+  const turn = (a) => Math.round((((a % TURN) + TURN) % TURN / TURN) * 65535);
+  items.forEach((t, i) => {
+    if (t.body !== PLANET) throw new Error('only the planet\'s plants are saved');
+    kind[i] = KINDS().indexOf(t.species); variant[i] = t.variant;
+    flags[i] = FLAGS().reduce((a, f, b) => a | (t[f] ? 1 << b : 0), 0);
+    dir[i * 3] = Math.round(t.dir.x * 32767); dir[i * 3 + 1] = Math.round(t.dir.y * 32767); dir[i * 3 + 2] = Math.round(t.dir.z * 32767);
+    h[i] = Math.round((t.base.length() - PLANET.radius) * 1000);
+    scale[i * 3] = Math.round(t.scale.x * 8000); scale[i * 3 + 1] = Math.round(t.scale.y * 8000); scale[i * 3 + 2] = Math.round(t.scale.z * 8000);
+    sink[i] = Math.round(t.sink * 8000);
+    twist[i] = turn(t.twist); leanAxis[i] = turn(t.leanAxis);
+    lean[i] = Math.round((t.lean / 0.4) * 32767);
+    tint[i] = Math.round(t.tint * 40000);
+    hue[i] = Math.round((t.hue / 0.05) * 32767);
+    radius[i] = Math.round(t.radius * 8000);
+    height[i] = Math.round(t.height * 1000);
+  });
+  for (const [name, a] of Object.entries({ scale, sink, tint, radius, height })) if (a.some((v) => v > 65535)) throw new Error(name + ' too big to save');
+  return [kind, variant, flags, dir, h, scale, sink, twist, leanAxis, lean, tint, hue, radius, height];
+}
+function decodeFlora(parts) {
+  const [kind, variant, flags, dir, h, scale, sink, twist, leanAxis, lean, tint, hue, radius, height] = parts;
+  const kinds = KINDS(), names = FLAGS(), TURN = Math.PI * 2;
+  return Array.from(kind, (k, i) => {
+    const d = new THREE.Vector3(dir[i * 3], dir[i * 3 + 1], dir[i * 3 + 2]).normalize();
+    const it = {
+      species: kinds[k],
+      variant: variant[i],
+      body: PLANET,
+      dir: d,
+      base: d.clone().multiplyScalar(PLANET.radius + h[i] / 1000),
+      scale: new THREE.Vector3(scale[i * 3] / 8000, scale[i * 3 + 1] / 8000, scale[i * 3 + 2] / 8000),
+      sink: sink[i] / 8000,
+      twist: (twist[i] / 65535) * TURN,
+      lean: (lean[i] / 32767) * 0.4,
+      leanAxis: (leanAxis[i] / 65535) * TURN,
+      tint: tint[i] / 40000,
+      hue: (hue[i] / 32767) * 0.05,
+      radius: radius[i] / 8000,
+      height: height[i] / 1000,
+    };
+    names.forEach((f, b) => { if (flags[i] & (1 << b)) it[f] = true; });
+    return it;
+  });
+}

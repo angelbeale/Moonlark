@@ -1,0 +1,209 @@
+// Where the planet's grass grows (Grass.jsx draws it): the grassy regions, every tuft in them, and
+// the patches they're drawn in. No React here, so scripts/bake.mjs can work it all out in advance
+// (see baked.js); the game reads it from there, and works it out itself only if that's missing.
+import * as THREE from 'three';
+import { PLANET, SEA, rng, randomUnit } from './world.js';
+import { slopeAt, forestNoise, LONE_BUSHES } from './flora.js';
+import { zones } from './canopy.js';
+import { planetColor } from './groundColor.js';
+import { BAKED } from './baked.js';
+
+const TUFTS = 170000; // at most
+const TRIES = 900000; // random spots looked at (about 7 per square metre): how thick the grass is
+const CELLS = 8; // patches: the planet is cut into a CELLS³ grid of direction cells (~12 m across; each patch costs the processor, more than its grass does the graphics)
+
+const TALL = 1.35; // m: a typical tuft in the middle of a region (the moons': 1.8)
+const SHORT = 0.16; // its size at the region's border, as a share of that
+const hash3 = (x, y, z) => { let n = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(z, 1440662683); n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
+/** Smooth noise (0–1), one lump per unit. */
+function lumps(x, y, z) {
+  const i = Math.floor(x), j = Math.floor(y), k = Math.floor(z);
+  const s = (t) => t * t * (3 - 2 * t), mix = (a, b, t) => a + (b - a) * t;
+  const u = s(x - i), v = s(y - j), w = s(z - k);
+  const row = (b, c) => mix(hash3(i, j + b, k + c), hash3(i + 1, j + b, k + c), u);
+  return mix(mix(row(0, 0), row(1, 0), v), mix(row(0, 1), row(1, 1), v), w);
+}
+/**
+ * Where the grass is, at d: 0 on bare ground, rising from a region's border to 1 a few metres
+ * inside it. Regions some 10–25 m across with winding, ragged edges and small clearings in them.
+ */
+export function grassRegion(d) {
+  const x = d.x * PLANET.radius, y = d.y * PLANET.radius, z = d.z * PLANET.radius;
+  // (Bent by a second noise, so the borders wind.)
+  const bx = x + 7 * (lumps(x / 9 + 31, y / 9, z / 9) - 0.5), by = y + 7 * (lumps(x / 9, y / 9 + 57, z / 9) - 0.5), bz = z + 7 * (lumps(x / 9, y / 9, z / 9 + 83) - 0.5);
+  const n = 0.68 * lumps(bx / 13 + 5, by / 13, bz / 13) + 0.32 * lumps(bx / 5, by / 5 + 11, bz / 5);
+  return THREE.MathUtils.clamp((n - 0.43) / 0.2, 0, 1);
+}
+/** How tall the grass grows here, beyond its region: taller and shorter stretches, and low by the water. */
+function grassHeight(d, h, chance) {
+  const stretch = lumps(d.x * PLANET.radius / 8 + 91, d.y * PLANET.radius / 8, d.z * PLANET.radius / 8);
+  return (0.6 + 0.8 * stretch) * THREE.MathUtils.lerp(0.4, 1, THREE.MathUtils.smoothstep(h, SEA + 0.4, SEA + 2)) * THREE.MathUtils.lerp(0.6, 1, THREE.MathUtils.smoothstep(chance, 0, 0.5));
+}
+/**
+ * How likely a tuft is at d (0–1): dry land below the snow, thinner on beaches, slopes and under
+ * trees. (Also read by the ground fuzz, which grows where this is low.)
+ */
+export function grassChance(d, h, slope) {
+  if (h < SEA + 0.25 || h > 8.3 || slope > 0.5) return 0;
+  const z = zones(d);
+  const low = SEA + 0.9 - 0.65 * z.veg; // on vegetated shores grass grows to the water
+  const beach = THREE.MathUtils.smoothstep(h, low, low + 0.7);
+  const forest = THREE.MathUtils.smoothstep(forestNoise(d), 0.5, 0.85);
+  // As on the island: none on the walkways, grass between the (thinned) shrubs, sparse on arid sand.
+  return beach * (1 - slope * 1.6) * (1 - 0.55 * forest) * (1 - z.path) * (1 - 0.1 * z.green) * (1 - 0.7 * z.arid);
+}
+
+/** Where the grass grows (see grassChance and grassRegion), and how tall. */
+function placeTufts() {
+  const r = rng(8080);
+  const out = [];
+  /** The tuft at d, or null: on bare ground, or by chance. */
+  const tuftAt = (d, sure) => {
+    const region = grassRegion(d);
+    if (region <= 0) return null;
+    const h = PLANET.height(d);
+    if (h < SEA + 0.25 || h > 8.3) return null;
+    if (sure) return { region, h };
+    const slope = slopeAt(PLANET, d);
+    const chance = Math.pow(Math.max(0, grassChance(d, h, slope)), 0.6); // (more of it under the trees and on the sand than there was)
+    // Closer together where it's small, at the borders, than where it's tall and covers more.
+    return r() < chance * (1 - 0.3 * region) ? { region, h, chance } : null;
+  };
+  const add = (d, at, chance, z) => {
+    const size = TALL * THREE.MathUtils.lerp(SHORT, 1, Math.pow(at.region, 0.8)) * grassHeight(d, at.h, chance) * (0.75 + r() * 0.5);
+    out.push({ d, h: at.h, scale: size, twist: r() * Math.PI * 2, pick: r(), green: z.green });
+  };
+  // Half of them found the full way (a random spot, kept by the grass's chance there), the other
+  // half cheaply: each of those gets a neighbour a short step away (on dry land), which is much
+  // quicker to load than searching the planet twice as long.
+  const t1 = new THREE.Vector3(), t2 = new THREE.Vector3();
+  for (let i = 0; i < TRIES && out.length < TUFTS; i++) {
+    const d = randomUnit(r);
+    const at = tuftAt(d, false);
+    if (!at) continue;
+    const z = zones(d);
+    add(d, at, at.chance, z);
+    // Its neighbour: 0.35–1.1 m away in a random direction.
+    t1.set(0, 1, 0).cross(d);
+    if (t1.lengthSq() < 1e-6) t1.set(1, 0, 0);
+    t1.normalize();
+    t2.crossVectors(d, t1);
+    const a = r() * Math.PI * 2, step = (0.35 + r() * 0.75) / PLANET.radius;
+    const d2 = d.clone().addScaledVector(t1, Math.cos(a) * step).addScaledVector(t2, Math.sin(a) * step).normalize();
+    const at2 = tuftAt(d2, true);
+    if (at2) add(d2, at2, at.chance, z);
+  }
+  // A patch of grass where each lone bush would have stood (flora.js), 3–5 m across and wider for a
+  // bigger bush: tall in the middle, shorter toward its edge, filling in what grass isn't already there.
+  const tw = new THREE.Vector3();
+  for (const b of LONE_BUSHES) {
+    const R = 1.6 + 1.1 * b.scale.x;
+    t1.set(0, 1, 0).cross(b.dir);
+    if (t1.lengthSq() < 1e-6) t1.set(1, 0, 0);
+    t1.normalize();
+    t2.crossVectors(b.dir, t1);
+    const n = Math.round(Math.PI * R * R * 2.6);
+    for (let i = 0; i < n; i++) {
+      const a = r() * Math.PI * 2, dist = R * Math.sqrt(r());
+      const d = tw.copy(b.dir).addScaledVector(t1, (Math.cos(a) * dist) / PLANET.radius).addScaledVector(t2, (Math.sin(a) * dist) / PLANET.radius).normalize().clone();
+      const h = PLANET.height(d);
+      if (h < SEA + 0.25 || h > 8.3 || slopeAt(PLANET, d) > 0.5) continue;
+      const region = Math.max(grassRegion(d), 1 - Math.pow(dist / R, 2));
+      if (r() < grassRegion(d)) continue; // (grass already grows here)
+      add(d, { region, h }, 0.5, zones(d));
+    }
+  }
+  return out;
+}
+
+
+/**
+ * The patches: the tufts grouped by direction (a CELLS³ grid of direction cells), each patch's in
+ * random order (so drawing the first n of them thins it evenly), with the ground's colour under
+ * each tuft (as the terrain has it, at its texture's average shade; flat ground as far as its
+ * colour goes: grass grows only where the slope is too gentle to show rock).
+ *   [{ tufts: [{ d, h, scale, twist, pick, green }], ground: Float32Array (rgb per tuft) }]
+ */
+export function grassPatches() {
+  if (BAKED?.grass) return decodeGrass(BAKED.grass);
+  const map = new Map();
+  for (const t of placeTufts()) {
+    const key = `${Math.round(t.d.x * CELLS)},${Math.round(t.d.y * CELLS)},${Math.round(t.d.z * CELLS)}`;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(t);
+  }
+  const shuffle = rng(17);
+  const c = new THREE.Color();
+  return [...map.values()].map((tufts) => {
+    for (let i = tufts.length - 1; i > 0; i--) { const j = Math.floor(shuffle() * (i + 1)); [tufts[i], tufts[j]] = [tufts[j], tufts[i]]; }
+    const ground = new Float32Array(tufts.length * 3);
+    tufts.forEach((t, i) => planetColor(c, t.h, 0, t.d).multiplyScalar(0.92).toArray(ground, i * 3));
+    return { tufts, ground };
+  });
+}
+
+/*
+ * Saved compactly (scripts/bake.mjs). For each patch, its number of tufts and a reference direction;
+ * for each tuft, where it stands as two offsets on a flat frame laid on the planet at the patch's
+ * reference (to about half a millimetre), its height to the millimetre, its size to 1/90 m, its turn
+ * to 1/256 of a full turn, which of the grass colours it has, and the ground's colour under it to 1/255.
+ */
+const DRY_N = 4, GREEN_N = 3; // (the colour lists in Grass.jsx: GRASS_DRY, GRASS_GREEN)
+const SPAN = 0.15; // the offsets' range (radians either way; a patch is well within it)
+function frame(ref) {
+  const t1 = new THREE.Vector3(0, 1, 0).cross(ref);
+  if (t1.lengthSq() < 1e-6) t1.set(1, 0, 0);
+  t1.normalize();
+  return [t1, new THREE.Vector3().crossVectors(ref, t1)];
+}
+export function encodeGrass(patches) {
+  const n = patches.reduce((a, p) => a + p.tufts.length, 0);
+  const sizes = Uint32Array.from(patches, (p) => p.tufts.length);
+  const refs = new Float32Array(patches.length * 3);
+  const ab = new Int16Array(n * 2), h = new Int16Array(n), scale = new Uint8Array(n), twist = new Uint8Array(n), look = new Uint8Array(n), ground = new Uint8Array(n * 3);
+  const v = new THREE.Vector3(), ref = new THREE.Vector3();
+  let i = 0;
+  patches.forEach((p, pi) => {
+    v.set(0, 0, 0);
+    for (const t of p.tufts) v.add(t.d);
+    v.normalize().toArray(refs, pi * 3);
+    ref.fromArray(refs, pi * 3); // (as the file has it: float32)
+    const [t1, t2] = frame(ref);
+    p.tufts.forEach((t, k) => {
+      const s = t.d.dot(ref);
+      const oa = t.d.dot(t1) / s, ob = t.d.dot(t2) / s;
+      if (Math.abs(oa) > SPAN || Math.abs(ob) > SPAN) throw new Error('a tuft too far from its patch');
+      ab[i * 2] = Math.round((oa / SPAN) * 32767); ab[i * 2 + 1] = Math.round((ob / SPAN) * 32767);
+      h[i] = Math.round(t.h * 1000);
+      if (t.scale * 90 > 255) throw new Error('a tuft too big to save');
+      scale[i] = Math.round(t.scale * 90);
+      twist[i] = Math.round((t.twist / (Math.PI * 2)) * 256) & 255;
+      look[i] = t.green > 0.4 ? DRY_N + Math.floor(t.pick * GREEN_N) : Math.floor(t.pick * DRY_N);
+      for (let j = 0; j < 3; j++) ground[i * 3 + j] = Math.round(THREE.MathUtils.clamp(p.ground[k * 3 + j], 0, 1) * 255);
+      i++;
+    });
+  });
+  return [sizes, refs, ab, h, scale, twist, look, ground];
+}
+function decodeGrass(parts) {
+  const [sizes, refs, ab, h, scale, twist, look, ground] = parts;
+  let i = 0;
+  return Array.from(sizes, (size, pi) => {
+    const ref = new THREE.Vector3().fromArray(refs, pi * 3);
+    const [t1, t2] = frame(ref);
+    const tufts = new Array(size), g = new Float32Array(size * 3);
+    for (let k = 0; k < size; k++, i++) {
+      const green = look[i] >= DRY_N;
+      tufts[k] = {
+        d: ref.clone().addScaledVector(t1, (ab[i * 2] / 32767) * SPAN).addScaledVector(t2, (ab[i * 2 + 1] / 32767) * SPAN).normalize(),
+        h: h[i] / 1000,
+        scale: scale[i] / 90,
+        twist: (twist[i] / 256) * Math.PI * 2,
+        pick: green ? (look[i] - DRY_N + 0.5) / GREEN_N : (look[i] + 0.5) / DRY_N,
+        green: green ? 1 : 0,
+      };
+      for (let j = 0; j < 3; j++) g[k * 3 + j] = ground[i * 3 + j] / 255;
+    }
+    return { tufts, ground: g };
+  });
+}

@@ -1,7 +1,7 @@
 // Atmosphere and sky: a sky dome whose colour depends on where you stand (day side, sunset,
 // night side) and how high you are, a starfield that fades out in daylight, the sun, haze (fog)
 // and ambient light that follow the same day/night logic.
-import { useMemo, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOONS, nearestMoon, rng, randomUnit } from './world.js';
@@ -356,6 +356,7 @@ export default function Sky() {
   const skyMaterial = useMemo(makeSkyMaterial, []);
   const sunMaterial = useMemo(makeSunMaterial, []);
   const fog = useMemo(() => new THREE.FogExp2('#a9c8e8', 0.003), []);
+  useLayoutEffect(() => { scene.fog = fog; }, [scene, fog]); // (in place before the first frame, so the materials are prepared with it: App.jsx Ready)
   const tmp = useMemo(() => ({ up: new THREE.Vector3(), haze: new THREE.Color(), moonDir: new THREE.Vector3(), v: new THREE.Vector3(), c2: new THREE.Vector3(), c: new THREE.Color() }), []);
 
   useFrame(({ camera }, delta) => {

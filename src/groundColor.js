@@ -1,0 +1,61 @@
+// The planet's ground colour (Planet.jsx draws the terrain with it; the grass takes the colour
+// under each tuft from it). No React here, so scripts/bake.mjs can run it under Node.
+import * as THREE from 'three';
+import { zones } from './canopy.js';
+import { SEA, shoreType } from './world.js';
+
+export const C = {
+  // Volcanic shores: grey and black sand, darker where wet, a dark seabed under deep water.
+  seabed: new THREE.Color('#2c2b2a'),
+  wetSand: new THREE.Color('#3a3835'),
+  sand: new THREE.Color('#827e77'),
+  grass: new THREE.Color('#5f8743'),
+  grassDry: new THREE.Color('#9b9a64'),
+  forest: new THREE.Color('#3e6235'),
+  rock: new THREE.Color('#77706a'),
+  rockDark: new THREE.Color('#57524d'),
+  // Zones (from the floating island): meadow under the planting, pale walkways, arid sand.
+  meadow: new THREE.Color('#76803f'),
+  path: new THREE.Color('#e6d9bb'),
+  desert: new THREE.Color('#d8c18c'),
+  desertDark: new THREE.Color('#b99d6c'),
+  moonLow: new THREE.Color('#4a4a4f'),
+  moonMid: new THREE.Color('#626267'),
+  moonHigh: new THREE.Color('#7a7a7f'),
+};
+
+export const sm = (a, b, x) => THREE.MathUtils.smoothstep(x, a, b);
+
+/** Cheap smooth noise from a direction, for colour variation (0..1). */
+const colorNoise = (d, f) =>
+  0.5 + 0.25 * Math.sin(d.x * f + 1.3) * Math.cos(d.y * f * 1.1 + 0.7) + 0.25 * Math.sin(d.z * f * 0.9 + d.x * f * 0.5);
+
+/** Planet ground colour from height, slope (0 flat … 1 cliff) and position. */
+export function planetColor(out, h, slope, d) {
+  const n = colorNoise(d, 23);
+  const n2 = colorNoise(d, 61);
+  // Vegetation: lush in the lowlands, drier higher up, patches of darker forest floor.
+  out.copy(C.grass).lerp(C.forest, sm(0.45, 0.75, n) * 0.8).lerp(C.grassDry, sm(4, 8, h) * 0.7 + n2 * 0.15);
+  // Zones: meadow green under the planting, sand on arid ground, pale bare walkways.
+  const z = zones(d);
+  out.lerp(C.meadow, z.green * 0.6);
+  out.lerp(C.desert.clone().lerp(C.desertDark, n2), z.arid * 0.9);
+  out.lerp(C.path, z.path * 0.9);
+  // Beaches and the seabed.
+  // Grey sand (no sand on vegetated shores).
+  // Sandy ground near the sea (desert running down to the water too) turns to it.
+  const shoreSand = Math.max(1 - sm(SEA + 0.6, SEA + 1.6, h), z.arid * (1 - sm(SEA + 1.5, SEA + 3.5, h)));
+  out.lerp(C.sand.clone().multiplyScalar(0.9 + 0.2 * n2), shoreSand * (1 - 0.85 * z.veg)); // grey sand, a little patchy (no black)
+  out.lerp(C.wetSand, 1 - sm(SEA - 0.2, SEA + 0.35, h));
+  out.multiplyScalar(1 - 0.22 * (1 - sm(SEA - 0.05, SEA + 0.25, h)) * sm(SEA - 0.6, SEA - 0.05, h)); // damp band at the waterline
+  out.lerp(C.seabed, 1 - sm(SEA - 2.5, SEA - 0.3, h));
+  // Steep ground is bare rock.
+  const rock = sm(0.12, 0.28, slope) * sm(SEA + 0.2, SEA + 1.2, h);
+  out.lerp(C.rock.clone().lerp(C.rockDark, n2), rock);
+  // Cliff shores: grey rock from below the water up to the cliff top, in rough bands.
+  const cliff = shoreType(d).cliff * sm(-2.5, -0.5, h) * Math.max(sm(0.1, 0.3, slope), 1 - sm(0.8, 2.0, h)); // on the steep faces, grass on ledges and tops
+  out.lerp(C.rock.clone().lerp(C.rockDark, 0.3 + 0.5 * n2 + 0.2 * Math.sin(h * 5.3 + n * 4)), cliff);
+  // High ground: weathered rock and scree showing through thin grass.
+  out.lerp(C.rock.clone().lerp(C.grassDry, 0.35 + 0.3 * n), sm(8, 10.5, h + n * 1.5) * 0.75);
+  return out;
+}
