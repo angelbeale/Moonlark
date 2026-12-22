@@ -20,7 +20,7 @@
 // the bird is eaten if it's within reach), otherwise it holds still and watches a few seconds and
 // decides again. Under a bird flying high it waits. A bird that flies off fast enough gets away.
 // The model is a rigged crocodile (converted GLB: ten clips, played in place; see the commit notes).
-import { Suspense, useEffect, useMemo, useRef } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { useGLTF, useTexture } from '@react-three/drei';
 import { LoadedMark } from './loaded.js';
@@ -128,8 +128,67 @@ function zoneOf(d) {
   }
   return { z, edge };
 }
-const zoneMine = (c) => (c.kind !== 'sea' || c.lake ? -1 : c.zone ?? 0);
+// (Only while little ones share the ocean with it: alone there (they were taken out for speed), the big one
+// may go anywhere deep enough; fenced into its half, it couldn't follow the bird across (user).)
+const zoneMine = (c) => (c.kind !== 'sea' || c.lake || !(THREAT.sharks ?? []).some((o) => o.zone > 0) ? -1 : c.zone ?? 0);
 const inZone = (c, d) => { const m = zoneMine(c); if (m < 0) return true; const q = zoneOf(d); return q.z === m && q.edge > ZONE_GAP / 2; };
+/*
+ * The ocean water the big one can reach (user: it was put down in pools cut off by land or shallows,
+ * and stayed trapped there): the deep water it may swim in, on a 3 m spread of points, and which
+ * of it joins up. Worked out a little at a time once the new world is made (SeaCroc), in the new
+ * world's own ground; till then none (any deep water will do, as before).
+ */
+const SEA_MAP_STEP = 3, SEA_MAP_LINK = 4.5; // m
+let SEA_MAP = null;
+function* seaMapSteps(c) {
+  const N = Math.round((4 * Math.PI * R * R) / (SEA_MAP_STEP * SEA_MAP_STEP)), ga = Math.PI * (3 - Math.sqrt(5));
+  const pts = [], d = new THREE.Vector3(), e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), h = new THREE.Vector3();
+  for (let i = 0; i < N; i++) {
+    const y = 1 - (2 * (i + 0.5)) / N, r = Math.sqrt(1 - y * y), t = ga * i;
+    d.set(Math.cos(t) * r, y, Math.sin(t) * r);
+    if (WORLD_B.height(d) >= SEA - SEA_DEEP) continue;
+    // (In the new world's ground, whichever world the bird is in: PLANET.height is the bird's.)
+    const was = PLANET.height; PLANET.height = WORLD_B.height;
+    e1.set(0, 1, 0).cross(d).normalize(); e2.crossVectors(d, e1);
+    let ok = false;
+    for (let k = 0; k < 8 && !ok; k++) ok = mayGo(c, d, h.copy(e1).multiplyScalar(Math.cos(k * 0.785)).addScaledVector(e2, Math.sin(k * 0.785)));
+    PLANET.height = was;
+    if (ok) pts.push(d.clone());
+    if (i % 64 === 0) yield;
+  }
+  const cell = new Map(), key = (x, y, z) => tkey(x, y, z), at = (p, a) => Math.floor((p.getComponent(a) * R) / SEA_MAP_LINK);
+  pts.forEach((p, i) => { const k = key(at(p, 0), at(p, 1), at(p, 2)); let l = cell.get(k); if (!l) cell.set(k, (l = [])); l.push(i); });
+  const comp = new Int32Array(pts.length).fill(-1), size = [];
+  for (let i = 0; i < pts.length; i++) {
+    if (comp[i] >= 0) continue;
+    const id = size.length, q = [i];
+    comp[i] = id; let n = 0;
+    while (q.length) {
+      const j = q.pop(), p = pts[j], x = at(p, 0), y = at(p, 1), z = at(p, 2); n++;
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let g = -1; g <= 1; g++) {
+        const l = cell.get(key(x + a, y + b, z + g));
+        if (l) for (const m of l) if (comp[m] < 0 && pts[m].angleTo(p) * R < SEA_MAP_LINK) { comp[m] = id; q.push(m); }
+      }
+    }
+    size.push(n);
+    yield;
+  }
+  let main = 0;
+  size.forEach((n, i) => { if (n > size[main]) main = i; });
+  SEA_MAP = { pts, comp, main, cell, at, key };
+}
+/** Is d in the water the big one can reach (or, the map not made yet, maybe)? */
+function inMainSea(d) {
+  const M = SEA_MAP;
+  if (!M) return true;
+  const x = M.at(d, 0), y = M.at(d, 1), z = M.at(d, 2);
+  let best = Infinity, comp = -1;
+  for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let g = -1; g <= 1; g++) {
+    const l = M.cell.get(M.key(x + a, y + b, z + g));
+    if (l) for (const m of l) { const s = M.pts[m].angleTo(d) * R; if (s < best) { best = s; comp = M.comp[m]; } }
+  }
+  return best < SEA_MAP_LINK && comp === M.main;
+}
 function seaSpot(r, away, apart = 0.6, self = null) {
   const t1 = new THREE.Vector3(0, 1, 0).cross(OCEAN_B).normalize(), t2 = OCEAN_B.clone().cross(t1), d = new THREE.Vector3();
   let best = null, bestA = -1; // (if none is far enough from `away`: the farthest found)
@@ -147,6 +206,7 @@ function seaSpot(r, away, apart = 0.6, self = null) {
     if (self && (THREAT.sharks ?? []).some((o) => o !== self && !o.lake && o.world === self.world && o.dir.angleTo(d) * R < (o.avoid ? AVOID_SMALL : AVOID_BIG) + 15)) continue; // (a little one's: clear of the others)
     if (ISLES_B.some((I) => d.angleTo(I.d) * PLANET.radius < I.r * 2.5)) continue;
     if (self && !inZone(self, d)) continue; // (in its own part of the ocean)
+    if (self && !self.calm && !inMainSea(d)) continue; // (the big one: in water joined to the rest, never a pool cut off)
     if (away && d.angleTo(away) < apart) { if (d.angleTo(away) > bestA) { bestA = d.angleTo(away); best = d.clone(); } continue; }
     return d.clone();
   }
@@ -337,7 +397,7 @@ const LITTLE_DEEP = 3.5, LITTLE_EDGE = 2.5, INLET = [3.5, 9], INLET_FAR = 90, IN
 const SEA_HUNT = { active: null }, SEA_SWITCH = 20; // m
 function seaHunter(bird) {
   const bz = zoneOf(bird).z;
-  const may = THREAT.sharks.filter((o) => o.kind === 'sea' && !o.lake && o.world === WORLDS.bird && (!o.rainOnly || o.raining) && zoneMine(o) === bz); // (only the one whose part of the ocean the bird is over)
+  const may = THREAT.sharks.filter((o) => o.kind === 'sea' && !o.lake && o.world === WORLDS.bird && (!o.rainOnly || o.raining) && (zoneMine(o) < 0 || zoneMine(o) === bz)); // (only the one whose part of the ocean the bird is over)
   if (!may.length) return (SEA_HUNT.active = null);
   const dist = (o) => o.dir.angleTo(bird) * R;
   let near = may[0];
@@ -399,10 +459,9 @@ function seaWorst(c, dir, heading, margin = SEA_ROOM) {
     worst = Math.max(worst, PLANET.height(_sq));
     const rc = margin > 0 && rockCells();
     if (rc && rc.has(rockKey(_sq.x * R, _sq.y * R, _sq.z * R))) near++; // (a rock: as bad as an opening)
-    // (An opening counts as ground rising the nearer it is, so that backing away from one always helps.)
-    // (The opening and its rim, as world.js covers() tells them, with SEA_PORTAL to spare: no closer.)
-    // (Counted over its body, so that easing away from one always helps.)
-    if (margin > 0) for (const Q of PORTALS_B) if (Q.covers(_sq, SEA_PORTAL)) near++;
+    // (The openings: only their water's depth counts, like anywhere's. Kept off them and their rims
+    // altogether, it couldn't pass the straits they stand in, and the ocean was cut in pieces it
+    // couldn't follow the bird between (user). The bird coming through finds it far off: onBirdWorld.)
   }
   return near ? Math.max(worst, SEA + near) : worst;
 }
@@ -1376,7 +1435,7 @@ export default function Crocodiles() {
     const kinds = ['hunter', 'wanderer', 'giant', ...GUARD_POSTS.map(() => 'guard'), 'hunter', 'giant'];
     const list = homes.map((h, i) => (h ? makeCroc(h, i, kinds[i]) : null)).filter(Boolean);
     HUNT.active = null;
-    ALL_CROCS.splice(0, ALL_CROCS.length, ...list);
+    ALL_CROCS.splice(0, ALL_CROCS.length, ...list, ...ALL_CROCS.filter((c) => c.kind === 'sea')); // (the new world's sharks, if in already, kept: they come and go by their own)
     return list;
   }, []);
   useEffect(() => {
@@ -1400,14 +1459,27 @@ export function SeaCroc() {
     for (let k = 0; k < 30 && WORLD_B.portals.some((P) => P.u.angleTo(home) < SEA_CLEAR); k++) home = seaSpot(r0, null, 0.6, mine);
     const c = makeCroc(home, 50, 'sea');
     c.slot = 0;
-    ALL_CROCS.push(c);
-    if (new URLSearchParams(location.search).has('debug')) { window.seaCroc = c; window.seaWhy = (d) => ({ h: PLANET.height(d), ground: seaGround(d, c.size), water: waterNear(d).dist, trunks: clearOfTrunks(d, 0.6 * c.size), may: mayGo(c, d) }); window.seaWorstAt = (d, h) => seaWorst(c, d, h); window.sharkMay = (s, d, h) => mayGo(s, d, h); } // (for tests)
+    if (new URLSearchParams(location.search).has('debug')) { window.seaCroc = c; window.seaWhy = (d) => ({ h: PLANET.height(d), ground: seaGround(d, c.size), water: waterNear(d).dist, trunks: clearOfTrunks(d, 0.6 * c.size), may: mayGo(c, d) }); window.seaWorstAt = (d, h) => seaWorst(c, d, h); window.sharkMay = (s, d, h) => mayGo(s, d, h); window.seaMap = () => SEA_MAP; window.inMainSea = inMainSea; window.seaSpotT = (b) => seaSpot(c.r, b, SEA_CLEAR, c); } // (for tests)
     return c;
   }, []);
-  useEffect(() => () => { const i = ALL_CROCS.indexOf(croc); if (i >= 0) ALL_CROCS.splice(i, 1); }, [croc]);
+  useLayoutEffect(() => sharkIn(croc), [croc]);
   useEffect(() => { const t = setTimeout(rockCells, 2500); return () => clearTimeout(t); }, []); // (ready before it's needed)
+  // (Its reachable water, 2 ms a frame after that (phones: done in a minute or so; meanwhile any deep water); then, if where it was put isn't in it, put again.)
+  useEffect(() => {
+    let raf = 0, gen = null;
+    const step = () => {
+      gen ??= seaMapSteps(croc);
+      const t0 = performance.now();
+      while (performance.now() - t0 < 2) if (gen.next().done) {
+        if (!inMainSea(croc.dir)) croc.arrived = true; // (moved to good water when next it's about, as on the bird's coming)
+        return;
+      }
+      raf = requestAnimationFrame(step);
+    };
+    const t = setTimeout(() => { rockCells(); raf = requestAnimationFrame(step); }, 3500);
+    return () => { clearTimeout(t); cancelAnimationFrame(raf); };
+  }, [croc]);
   croc.hidden = true; // (a hammerhead now (user): SharkBody draws it)
-  if (!THREAT.sharks.includes(croc)) THREAT.sharks.push(croc); // (the wild dogs keep out of the water near it: user)
   return (
     <Suspense fallback={null}>
       <Croc croc={croc} />
@@ -1416,6 +1488,21 @@ export function SeaCroc() {
   );
 }
 THREAT.sharks ??= [];
+/**
+ * A shark into the lists (the crocodiles', and the sharks' the wild dogs keep clear of: user) once it's
+ * really in the game, and out again when it goes. (Put in as it was first worked out, a working-out
+ * React threw away (one still loading, or its checks) left one behind that never moved: the other
+ * kept clear of it, put far off in poor water, and it could be the one picked to hunt, so none did.)
+ */
+function sharkIn(c) {
+  if (!ALL_CROCS.includes(c)) ALL_CROCS.push(c);
+  if (!THREAT.sharks.includes(c)) THREAT.sharks.push(c);
+  return () => {
+    const i = ALL_CROCS.indexOf(c); if (i >= 0) ALL_CROCS.splice(i, 1);
+    const j = THREAT.sharks.indexOf(c); if (j >= 0) THREAT.sharks.splice(j, 1);
+    if (SEA_HUNT.active === c) SEA_HUNT.active = null;
+  };
+}
 /** A smaller hammerhead: in the new world's biggest lake (LAKE_B), or (ocean) one of the little ones in the sea. */
 export function LakeShark({ ocean = 0 }) {
   const croc = useMemo(() => {
@@ -1423,13 +1510,11 @@ export function LakeShark({ ocean = 0 }) {
     const c = makeCroc(ocean ? seaSpot(r0, null, 0.6, { kind: 'sea', zone: ocean }) : LAKE_B.clone(), 51 + ocean, 'sea');
     c.size = SEA_SIZE * LAKE_SIZE; c.calm = true; c.slot = 1 + ocean;
     if (ocean) { c.rainOnly = true; c.avoid = true; c.zone = ocean; } else c.lake = LAKE_B;
-    ALL_CROCS.push(c);
     if (new URLSearchParams(location.search).has('debug')) { if (ocean) (window.littleSharks ??= [])[ocean - 1] = c; else window.lakeShark = c; } // (for tests)
     return c;
   }, [ocean]);
-  useEffect(() => () => { const i = ALL_CROCS.indexOf(croc); if (i >= 0) ALL_CROCS.splice(i, 1); const j = THREAT.sharks.indexOf(croc); if (j >= 0) THREAT.sharks.splice(j, 1); }, [croc]);
+  useLayoutEffect(() => sharkIn(croc), [croc]);
   croc.hidden = true;
-  if (!THREAT.sharks.includes(croc)) THREAT.sharks.push(croc);
   return (
     <Suspense fallback={null}>
       <Croc croc={croc} />

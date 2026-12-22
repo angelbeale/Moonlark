@@ -17,6 +17,7 @@ import {
   AIR_DRAG, inPortal, WORLDS, WORLD_A, WORLD_B, nearestPortal, setBirdWorld, PORTAL_BIRD,
 } from './world.js';
 import { ISLAND_SCALE } from './island.js';
+
 import { islandPlants } from './islandPlants.js';
 import { PRESETS } from './islandTree.js';
 import { isRock, rocksNear, rockHit } from './rocks.js';
@@ -161,7 +162,7 @@ const BUOYANCY = 1 + BUOYANCY_NET;
 // break): it takes to the path over CAM_PATH_IN s as the bird is drawn in, keeps to it until the bird
 // is out of the water on the other side, then eases back to its usual place over CAM_PATH_OUT s.
 const CAM_PATH_IN = 0.5, CAM_PATH_OUT = 2.5, CAM_TRAIL = 120; // s, s, frames kept
-const VIEW_EASE = 4, VIEW_ROLL = THREE.MathUtils.degToRad(80); // /s, rad/s: the camera's up and aim, eased (the roll through an opening)
+const VIEW_ROLL = THREE.MathUtils.degToRad(80), VIEW_ROLL_END = 0.35, VIEW_ROLL_MIN = 0.6, VIEW_ROLL_KEEP = 3; // rad/s, rad, rad/s, rad/s: the camera's up, eased (the roll through an opening)
 const CAM_ROCK_GAP = 0.8; // m: in an opening's channel, the camera's distance kept from its rock
 const PORTAL_PULL_REACH = 1.2, PORTAL_DEPTH_PULL = 14, PORTAL_PULL = 30, PORTAL_HOLD = 10, PORTAL_DRAW = 16, PORTAL_LAUNCH = 7, PORTAL_LAUNCH_TIME = 6, PORTAL_LAUNCH_TILT = 0.44, PORTAL_GRACE = 5;
 // (Out the other side it rises at PORTAL_LAUNCH m/s, slowly enough to watch it come up through the
@@ -782,7 +783,12 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         const axis = ang > 2.0 ? tmp.upAxis.copy(s.fwd).projectOnPlane(s.up) : tmp.upAxis.crossVectors(s.up, d);
         if (axis.lengthSq() < 1e-10) axis.copy(s.fwd).projectOnPlane(s.up);
         axis.normalize();
-        s.up.applyAxisAngle(axis, ang * (1 - Math.exp(-(s.ground ? 20 : calm < 1 ? 0.2 + 1.0 * calm : ang > 1.5 ? 2.2 : 3) * dt)));
+        let turn = ang * (1 - Math.exp(-(s.ground ? 20 : calm < 1 ? 0.2 + 1.0 * calm : ang > 1.5 ? 2.2 : 3) * dt));
+        // (Come through an opening upside down: it turns over no faster than the camera does
+        // (VIEW_ROLL), so the two turn together and it holds still in view while the world turns
+        // round it (user: it spun, quicker than the view).)
+        if (s.launchT > 0) turn = Math.min(turn, VIEW_ROLL * Math.min(1, ang / VIEW_ROLL_END) * dt + 1e-4);
+        s.up.applyAxisAngle(axis, turn);
       }
     }
     s.up.normalize();
@@ -1579,6 +1585,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // the bird is seen through the window (Portal.jsx).
     const camUp = tmp.camUp || (tmp.camUp = new THREE.Vector3());
     camUp.copy(camAxis);
+    if (s.launchT > 0) camUp.copy(s.up); // (come through an opening: the view turns over with the bird, the same way at once, so it holds still in it)
     if (s.portalFlip) { nearPortal.point(desired); nearPortal.point(target); nearPortal.vector(camUp); VIEW.target.copy(target); }
     const viewSnap = !s.cameraPlaced || !s.viewUp || camera.position.distanceTo(desired) > 150; // (straight to its place: its up and aim too, below)
     if (held) { /* (held still) */ } else if (viewSnap) camera.position.copy(desired);
@@ -1627,21 +1634,19 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       if (WORLDS.bird !== WORLDS.cam) nearestPortal(WORLDS.bird, s.pos).point(birdCam);
       if (viewSnap) s.viewUp = camUp.clone();
       else {
-        // (Turned about the line of sight, toward the wanted up, both seen across it.)
-        const look = tmp.viewLook || (tmp.viewLook = new THREE.Vector3());
-        look.copy(birdCam).addScaledVector(s.viewUp, 1.6).sub(camera.position);
-        if (look.lengthSq() > 1e-6) {
-          look.normalize();
-          const a = tmp.viewA || (tmp.viewA = new THREE.Vector3()), b = tmp.viewB || (tmp.viewB = new THREE.Vector3());
-          a.copy(s.viewUp).addScaledVector(look, -s.viewUp.dot(look));
-          b.copy(camUp).addScaledVector(look, -camUp.dot(look));
-          if (a.lengthSq() > 1e-6 && b.lengthSq() > 1e-6) {
-            a.normalize(); b.normalize();
-            const c = tmp.viewC || (tmp.viewC = new THREE.Vector3());
-            const ang = Math.atan2(c.crossVectors(a, b).dot(look), a.dot(b));
-            const step = Math.sign(ang) * Math.min(Math.abs(ang) * (1 - Math.exp(-VIEW_EASE * dt)), VIEW_ROLL * dt);
-            s.viewUp.copy(a).applyAxisAngle(look, step);
-          } else s.viewUp.copy(camUp);
+        // (Its up itself, a direction in the world, turned toward the wanted one: not as seen across
+        // the line of sight, which changed as you looked round, rolling the view (user: dizzying). At
+        // VIEW_ROLL a second, slowing over the last VIEW_ROLL_END; never slower than VIEW_ROLL_MIN, so
+        // the up's own slow turn round the planet is kept to exactly and only an opening's shows.)
+        const ang = s.viewUp.angleTo(camUp);
+        // (Come through an opening, its wanted up is the bird's, already turning over gently: kept to closely.)
+        const step = Math.min(ang, Math.max(VIEW_ROLL * Math.min(1, ang / VIEW_ROLL_END), s.launchT > 0 ? VIEW_ROLL_KEEP : VIEW_ROLL_MIN) * dt);
+        if (step >= ang - 1e-9) s.viewUp.copy(camUp);
+        else {
+          const axis = tmp.viewAxis || (tmp.viewAxis = new THREE.Vector3());
+          axis.crossVectors(s.viewUp, camUp);
+          if (axis.lengthSq() < 1e-8) axis.copy(birdCam).sub(camera.position); // (straight opposite: about the line of sight)
+          s.viewUp.applyAxisAngle(axis.normalize(), step).normalize();
         }
       }
       target.copy(birdCam).addScaledVector(s.viewUp, 1.6); // (its aim: over the bird, by its up as it rolls)
