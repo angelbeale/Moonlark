@@ -161,6 +161,8 @@ const BUOYANCY = 1 + BUOYANCY_NET;
 // break): it takes to the path over CAM_PATH_IN s as the bird is drawn in, keeps to it until the bird
 // is out of the water on the other side, then eases back to its usual place over CAM_PATH_OUT s.
 const CAM_PATH_IN = 0.5, CAM_PATH_OUT = 2.5, CAM_TRAIL = 120; // s, s, frames kept
+const VIEW_EASE = 4, VIEW_ROLL = THREE.MathUtils.degToRad(80); // /s, rad/s: the camera's up and aim, eased (the roll through an opening)
+const CAM_ROCK_GAP = 0.8; // m: in an opening's channel, the camera's distance kept from its rock
 const PORTAL_PULL_REACH = 1.2, PORTAL_DEPTH_PULL = 14, PORTAL_PULL = 30, PORTAL_HOLD = 10, PORTAL_DRAW = 16, PORTAL_LAUNCH = 7, PORTAL_LAUNCH_TIME = 6, PORTAL_LAUNCH_TILT = 0.44, PORTAL_GRACE = 5;
 // (Out the other side it rises at PORTAL_LAUNCH m/s, slowly enough to watch it come up through the
 // water (user: it was over before you saw it), then leaps clear of the surface at PORTAL_LEAP m/s, splashing.)
@@ -1578,7 +1580,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const camUp = tmp.camUp || (tmp.camUp = new THREE.Vector3());
     camUp.copy(camAxis);
     if (s.portalFlip) { nearPortal.point(desired); nearPortal.point(target); nearPortal.vector(camUp); VIEW.target.copy(target); }
-    if (held) { /* (held still) */ } else if (!s.cameraPlaced || camera.position.distanceTo(desired) > 150) camera.position.copy(desired);
+    const viewSnap = !s.cameraPlaced || !s.viewUp || camera.position.distanceTo(desired) > 150; // (straight to its place: its up and aim too, below)
+    if (held) { /* (held still) */ } else if (viewSnap) camera.position.copy(desired);
     else camera.position.lerp(desired, 1 - Math.exp(-14 * dt));
     s.cameraPlaced = true;
     // The camera passes the edge's plane, through the opening: it's carried over too.
@@ -1589,7 +1592,60 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         WORLDS.cam = P.other.world;
         s.portalFlip = WORLDS.bird !== WORLDS.cam;
         P.point(target); P.vector(camUp);
+        if (s.viewUp) P.vector(s.viewUp); // (its eased up, below, carried over too)
       }
+    }
+    // In an opening's channel the camera keeps to its open water: not in the rim's rock past the
+    // waist, nor in the island's (user: glimpses through them, seen from inside). Following the
+    // bird's path, easing after it, it cut the channel's corners into them.
+    if (!held) {
+      const P = nearestPortal(WORLDS.cam, camera.position), cp = camera.position;
+      const z0 = P.above(cp);
+      if (z0 > -0.5 && z0 < 14 && P.inside(cp, 4)) {
+        const th = P.angle(cp), W = P.waistAt(th), I = P.isleAt(th), S = P.stemAt(th), M = CAM_ROCK_GAP;
+        let rho = P.across(cp), z = z0;
+        if (rho > W - M && z < P.lipAt(Math.max(rho, W), th) + M) rho = W - M; // (the rim)
+        if (rho < I + M && z < P.isleZ(Math.min(rho, I * 0.9999), th) + M) { // (the island: under its shelf, beside its column)
+          rho = Math.max(rho, Math.min(S + M, W - M));
+          if (rho < I) z = Math.min(z, Math.max(0.05, P.isleUnder(rho, th) - M));
+        }
+        if (rho !== P.across(cp) || z !== z0) {
+          const out = tmp.rimOut || (tmp.rimOut = new THREE.Vector3());
+          out.copy(cp).sub(P.C).addScaledVector(P.u, -z0);
+          if (out.lengthSq() < 1e-8) out.copy(P.a); else out.normalize();
+          cp.copy(P.C).addScaledVector(out, rho).addScaledVector(P.u, z);
+        }
+      }
+    }
+    // Its up and aim, eased (in the camera's own world): through an opening the far side's up is
+    // the other way round, and taken at once the view rolled over in a frame and lurched by the aim's
+    // lift (user: the path looked broken). It rolls round as the bird comes up on the far side, at
+    // most VIEW_ROLL a second.
+    {
+      const birdCam = tmp.birdCam || (tmp.birdCam = new THREE.Vector3());
+      birdCam.copy(s.pos);
+      if (WORLDS.bird !== WORLDS.cam) nearestPortal(WORLDS.bird, s.pos).point(birdCam);
+      if (viewSnap) s.viewUp = camUp.clone();
+      else {
+        // (Turned about the line of sight, toward the wanted up, both seen across it.)
+        const look = tmp.viewLook || (tmp.viewLook = new THREE.Vector3());
+        look.copy(birdCam).addScaledVector(s.viewUp, 1.6).sub(camera.position);
+        if (look.lengthSq() > 1e-6) {
+          look.normalize();
+          const a = tmp.viewA || (tmp.viewA = new THREE.Vector3()), b = tmp.viewB || (tmp.viewB = new THREE.Vector3());
+          a.copy(s.viewUp).addScaledVector(look, -s.viewUp.dot(look));
+          b.copy(camUp).addScaledVector(look, -camUp.dot(look));
+          if (a.lengthSq() > 1e-6 && b.lengthSq() > 1e-6) {
+            a.normalize(); b.normalize();
+            const c = tmp.viewC || (tmp.viewC = new THREE.Vector3());
+            const ang = Math.atan2(c.crossVectors(a, b).dot(look), a.dot(b));
+            const step = Math.sign(ang) * Math.min(Math.abs(ang) * (1 - Math.exp(-VIEW_EASE * dt)), VIEW_ROLL * dt);
+            s.viewUp.copy(a).applyAxisAngle(look, step);
+          } else s.viewUp.copy(camUp);
+        }
+      }
+      target.copy(birdCam).addScaledVector(s.viewUp, 1.6); // (its aim: over the bird, by its up as it rolls)
+      camUp.copy(s.viewUp);
     }
     // The camera sees its own world's things (and what's shared); the windows show the other's.
     camera.layers.mask = 1 | (1 << WORLDS.cam.layer);
@@ -1613,7 +1669,10 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // Stretch the view range with altitude so nothing gets clipped away.
     const camAlt = Math.max(0, nearestSurface(camera.position, d).alt);
     const far = 4000 + camera.position.length() * 4;
-    const nearPlane = Math.max(0.1, camAlt * 0.002);
+    // (At an opening's surface, passing through: a thin near cut, or it sliced through the window
+    // there for a frame, showing what's behind it.)
+    const atRim = nearestPortal(WORLDS.cam, camera.position);
+    const nearPlane = Math.abs(atRim.above(camera.position)) < 1.5 && atRim.inside(camera.position, 2) ? 0.02 : Math.max(0.1, camAlt * 0.002);
     if (Math.abs(camera.far - far) > far * 0.05 || Math.abs(camera.near - nearPlane) > nearPlane * 0.2) {
       camera.far = far;
       camera.near = nearPlane;

@@ -10,6 +10,7 @@ import { IslandFuzz } from './GroundFuzz.jsx';
 import * as THREE from 'three';
 import { PLANET, SEA, WORLDS, PORTAL_BIRD, nearestPortal, SUN_DIR } from './world.js';
 import { LIGHT, PORTAL_VIEW } from './quality.js';
+import { inSea, seaFog, LIGHT_AT } from './Sky.jsx';
 
 // (One picture for every window: only the nearest opening draws one.)
 let TARGET = null;
@@ -200,7 +201,7 @@ export default function Portal({ portal: P, material, colorFn, isleColorFn = col
       transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
     });
     const skyAt = P.C.clone().setLength(PLANET.radius + SEA);
-    return { skyGeo, skyMat, skyAt, mix: 0, ring, v4: new THREE.Vector4(), sub: new THREE.Matrix4(), target, windowMat, cam, discGeo, discQ, size: new THREE.Vector2(), plane: new THREE.Plane(), clip: new THREE.Vector4(), q: new THREE.Vector4(), sphere: new THREE.Sphere(P.C, P.waist * 1.4 + 1), frustum: new THREE.Frustum(), m: new THREE.Matrix4(), hidden: [] };
+    return { skyGeo, skyMat, skyAt, mix: 0, ring, v4: new THREE.Vector4(), sub: new THREE.Matrix4(), target, windowMat, cam, discGeo, discQ, size: new THREE.Vector2(), plane: new THREE.Plane(), clip: new THREE.Vector4(), q: new THREE.Vector4(), sphere: new THREE.Sphere(P.C, P.waist * 1.4 + 1), frustum: new THREE.Frustum(), m: new THREE.Matrix4(), hidden: [], fogWas: new THREE.Color(), camThere: new THREE.Vector3() };
   }, [P]);
 
   useFrame(({ gl, scene, camera }, delta) => {
@@ -279,6 +280,13 @@ export default function Portal({ portal: P, material, colorFn, isleColorFn = col
     scene.traverseVisible((o) => { if (o.userData.portalHide || (plain && o.isInstancedMesh && o.layers.mask === only) || (under && o.material && !Array.isArray(o.material) && !o.material.fog)) it.hidden.push(o); });
     const background = scene.background;
     if (under) scene.background = scene.fog.color;
+    // (The far side's own water: the view through, from under the water there, as murky as it is there
+    // and in its colour (its time of day), so the camera coming through finds it as it was in the window.)
+    const fog = scene.fog, fogWas = fog && it.fogWas.copy(fog.color), densityWas = fog && fog.density;
+    const camThere = it.camThere.setFromMatrixPosition(cam.matrixWorld);
+    if (fog && inSea(P.other.world, camThere)) fog.density = seaFog(camThere, fog.color);
+    LIGHT_AT.fn?.(camThere, P.other.world, null, cam.matrixWorld); // (and lit by its own sun, under its own sky)
+    WORLDS.drawing = P.other.world; // (its own air's tint: Planet.jsx)
     for (const o of it.hidden) o.visible = false;
     const bird = PORTAL_BIRD.obj, birdWas = bird && bird.visible;
     if (bird) bird.visible = PORTAL_BIRD.past && PORTAL_BIRD.shown; // (the bird once only: world.js PORTAL_BIRD)
@@ -288,6 +296,9 @@ export default function Portal({ portal: P, material, colorFn, isleColorFn = col
     gl.render(scene, cam);
     gl.setRenderTarget(prev);
     scene.background = background;
+    if (fog) { fog.color.copy(fogWas); fog.density = densityWas; }
+    WORLDS.drawing = null;
+    LIGHT_AT.fn?.(camera.position, WORLDS.cam, camera);
     for (const o of it.hidden) o.visible = true;
     if (bird) bird.visible = birdWas;
     d.visible = true;

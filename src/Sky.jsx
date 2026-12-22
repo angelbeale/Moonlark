@@ -1,10 +1,10 @@
 // Atmosphere and sky: a sky dome whose colour depends on where you stand (day side, sunset,
 // night side) and how high you are, a starfield that fades out in daylight, the sun, haze (fog)
 // and ambient light that follow the same day/night logic.
-import { useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOONS, nearestMoon, rng, randomUnit, WORLDS, WORLD_B } from './world.js';
+import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOONS, nearestMoon, rng, randomUnit, WORLDS, WORLD_B, nearestPortal } from './world.js';
 import { GLOW } from './glow.js';
 import { WEATHER, rainAt } from './weather.js';
 
@@ -113,6 +113,24 @@ function boltGlow(age) {
 const MOON_SKY_LIGHT = new THREE.Color('#8ea4d6'); // ambient under a bright moon
 const GROUND_BOUNCE = new THREE.Color('#8a9478');
 const UNDERWATER = new THREE.Color('#0f4a6b');
+const UNDER_UP = new THREE.Vector3();
+/** The light at a place (Sky's lightAt, while it's up): for the view through an opening. */
+export const LIGHT_AT = { fn: null };
+/** Is p (in world w) in the sea: under its surface and over its bed, or in an opening's water, under
+ * the island there too (its ground there is the island's top: the channel round and under it, all
+ * the way down to the opening's plane, is water)? */
+export function inSea(w, p) {
+  const r = p.length();
+  if (r >= PLANET_RADIUS + SEA) return false;
+  if (r > PLANET_RADIUS + w.height(UNDER_UP.copy(p).normalize()) - 0.5) return true;
+  const P = nearestPortal(w, p);
+  return P.above(p) > -1 && P.across(p) < P.lip * P.scale(P.angle(p));
+}
+/** The water's murk at p, for the fog: its colour (into out) and density. */
+export function seaFog(p, out) {
+  out.copy(UNDERWATER).multiplyScalar(0.6 + 0.4 * daylight(UNDER_UP.copy(p).normalize()));
+  return 0.07 * (window.fogScale ?? 1); // (fogScale: tests)
+}
 
 // The galaxy: a band of stars and glowing gas across the sky, brightest and warmest toward the
 // galactic core, split by dark dust lanes.
@@ -361,7 +379,91 @@ export default function Sky() {
   const sunMaterial = useMemo(makeSunMaterial, []);
   const fog = useMemo(() => new THREE.FogExp2('#a9c8e8', 0.003), []);
   useLayoutEffect(() => { scene.fog = fog; }, [scene, fog]); // (in place before the first frame, so the materials are prepared with it: App.jsx Ready)
-  const tmp = useMemo(() => ({ up: new THREE.Vector3(), haze: new THREE.Color(), moonDir: new THREE.Vector3(), v: new THREE.Vector3(), c2: new THREE.Vector3(), c: new THREE.Color() }), []);
+  const tmp = useMemo(() => ({ lu: new THREE.Vector3(), lh: new THREE.Color(), up: new THREE.Vector3(), haze: new THREE.Color(), moonDir: new THREE.Vector3(), v: new THREE.Vector3(), c2: new THREE.Vector3(), c: new THREE.Color() }), []);
+
+  // The light where pos is (in world w): the sun's, the moons', the sky's. For the camera each frame,
+  // and for the view through an opening, lit as the far side is (its time of day): seen in the window
+  // in this side's light, it changed all at once as the camera came through (Portal.jsx).
+  const lightAt = (pos, w, camera = null, view = null) => {
+    const up = tmp.lu.copy(pos).normalize(), haze = tmp.lh;
+    const density = Math.exp(-Math.max(0, pos.length() - (PLANET_RADIUS + SEA)) / AIR_SCALE_HEIGHT);
+    const day = daylight(up), sunH = up.dot(SUN_DIR), sunset = 1 - smoothstep(0, 0.4, Math.abs(sunH + 0.05));
+    const worldB = w === WORLD_B;
+    const rain = camera ? WEATHER.rain : rainAt(pos, WORLD_TIME.t), flash = camera ? WEATHER.flash : LIGHTNING ? boltGlow(bolt.age) * rain : 0;
+    if (camera) haze.copy(tmp.haze);
+    else {
+      haze.copy(NIGHT_HAZE).lerp(worldB ? DAY_HAZE_B : DAY_HAZE, day).lerp(SUNSET_HAZE, sunset * 0.45);
+      if (rain > 0) haze.lerp(tmp.c.copy(RAIN_MIST).multiplyScalar(0.4 + 0.6 * day), rain * 0.9);
+      if (flash > 0) haze.lerp(FLASH_SKY, flash * 0.75);
+    }
+    GLOW.night = 1 - day; // (night there: the fireflies, the air's glow)
+    // (Its sky, sun and stars, round it.)
+    dome.current.position.copy(pos);
+    stars.current.position.copy(pos);
+    sun.current.position.copy(pos).addScaledVector(SUN_DIR, SUN_DRAW_DISTANCE);
+    if (view) sun.current.quaternion.setFromRotationMatrix(view);
+    else if (camera) sun.current.quaternion.copy(camera.quaternion);
+    const su = skyMaterial.uniforms;
+    su.uUp.value.copy(up);
+    su.uDensity.value = density;
+    su.uWorldB.value = worldB ? 1 : 0;
+    su.uOvercast.value = rain * 0.95;
+    su.uGrey.value.copy(haze).convertLinearToSRGB();
+    starOpacity.value = (1 - density * day * 0.97) * (1 - rain);
+    // Sunlight: warm gold near sunrise/sunset, soft white at midday, fading through twilight.
+    const sunUp = smoothstep(-0.12, 0.25, sunH);
+    sunLight.current.color.copy(SUN_NOON).lerp(SUN_GOLDEN, sunset * 0.85);
+    sunLight.current.intensity = THREE.MathUtils.lerp(2.6, 2.6 * (0.35 + 0.65 * sunUp), density) * (1 - 0.8 * rain);
+    // Moonlight at night: cool light from wherever the moon is, stronger the fuller it is (lit
+    // side toward the planet when it's opposite the sun) and the higher it stands in the sky. Of
+    // the two moons, the one giving the more light (they're always on opposite sides, one waxing
+    // as the other wanes).
+    const { moonDir } = tmp;
+    let phase = 0, moonGlow = -1;
+    for (const m of MOONS) {
+      const dir = tmp.v.copy(m.center).sub(pos).normalize();
+      const ph = 0.5 * (1 - tmp.c2.copy(m.center).normalize().dot(SUN_DIR)); // 0 new … 1 full
+      const glow = (1 - day) * (0.3 + 0.7 * ph) * smoothstep(-0.15, 0.3, up.dot(dir)); // 0 … 1
+      if (glow > moonGlow) { moonGlow = glow; phase = ph; moonDir.copy(dir); }
+    }
+    moonLight.current.position.copy(moonDir).multiplyScalar(200);
+    // Always on (the planet's shadow keeps it off whatever the moon can't see); the sun drowns it by day.
+    moonLight.current.intensity = 0.6 * (0.3 + 0.7 * phase);
+
+    // Ambient light from the sky: bright by day; at night a dim blue starlight, lifted to a soft
+    // moonlit glow when the moon is up, so the night side is dark but readable.
+    const night = 1 - day;
+    hemi.current.intensity = THREE.MathUtils.lerp(0.06, 0.03 + 0.55 * day, density) + night * (0.16 + 0.16 * moonGlow); // (the night side's own moonlit glow is in planetShadow.js)
+    // (The new world's red haze tints the far distance, not its daylight.)
+    hemi.current.color.copy(NIGHT_SKY_LIGHT).lerp(MOON_SKY_LIGHT, moonGlow).lerp(worldB ? tmp.c.copy(DAY_HAZE) : haze, day).lerp(WHITE, 0.3 * day);
+    // Point the sky light along the local up where the camera is (the planet is round),
+    // with light bouncing up from the ground below.
+    hemi.current.position.copy(up);
+    hemi.current.groundColor.copy(GROUND_BOUNCE).multiplyScalar(0.15 + 0.85 * day).lerp(SUN_GOLDEN, sunset * 0.15);
+    if (rain > 0) hemi.current.color.lerp(tmp.c.copy(OVERCAST).lerp(WHITE, 0.2), rain * 0.7); // flat grey daylight
+    if (flash > 0) {
+      hemi.current.intensity += 2.4 * flash; // the lightning lights everything from above
+      hemi.current.color.lerp(FLASH_LIGHT, flash);
+    }
+
+    // On an island moon: it keeps its own air, so it gets daylight's sky light whenever the sun
+    // reaches it (whenever it's out of the planet's shadow), whatever the time of day below.
+    const MOON = nearestMoon(pos);
+    const atMoon = 1 - smoothstep(MOON.reach, MOON.reach + 70, pos.distanceTo(MOON.center));
+    if (atMoon > 0) {
+      const along = MOON.center.dot(SUN_DIR);
+      const off = tmp.v.copy(MOON.center).addScaledVector(SUN_DIR, -along).length();
+      const lit = along > 0 ? 1 : smoothstep(PLANET_RADIUS + 40, PLANET_RADIUS + 90, off);
+      hemi.current.intensity = THREE.MathUtils.lerp(hemi.current.intensity, 0.06 + 0.5 * lit, atMoon);
+      hemi.current.color.lerp(tmp.c.copy(DAY_HAZE).lerp(WHITE, 0.3), atMoon * lit);
+      hemi.current.groundColor.lerp(GROUND_BOUNCE, atMoon * lit);
+      hemi.current.position.lerp(tmp.v.copy(MOON.Y).applyQuaternion(MOON.quat), atMoon).normalize(); // sky above its planted top
+      moonLight.current.intensity *= 1 - atMoon; // (not its own moonlight, shining up out of it)
+      GLOW.night *= 1 - atMoon * lit;
+    }
+  };
+  LIGHT_AT.fn = lightAt;
+  useEffect(() => () => { LIGHT_AT.fn = null; }, []);
 
   useFrame(({ camera }, delta) => {
     scene.fog = fog;
@@ -418,71 +520,19 @@ export default function Sky() {
     fog.color.copy(haze);
     fog.density = 0.0085 * density * (1 + 2.5 * rain);
     // Under the sea surface (and above the seabed): murky blue water.
-    const camR = camera.position.length();
-    if (camR < PLANET_RADIUS + SEA && camR > PLANET_RADIUS + PLANET.height(up) - 0.5) {
-      fog.color.copy(UNDERWATER).multiplyScalar(0.6 + 0.4 * day);
-      fog.density = 0.07 * (window.fogScale ?? 1); // (fogScale: tests)
-    }
+    // (The camera's own world's ground: PLANET.height is the bird's, and they differ while the bird is
+    // past an opening and the camera not yet. In an opening's channel, under its island, it's water too:
+    // treated as dry there, the murk lifted as you swam under the island and fell again past it.)
+    if (inSea(WORLDS.cam, camera.position)) fog.density = seaFog(camera.position, fog.color);
 
     // Night where the camera is: the fireflies come out.
     GLOW.night = 1 - day;
-
-    // Sunlight: warm gold near sunrise/sunset, soft white at midday, fading through twilight.
-    const sunUp = smoothstep(-0.12, 0.25, sunH);
-    sunLight.current.color.copy(SUN_NOON).lerp(SUN_GOLDEN, sunset * 0.85);
     sunMaterial.uniforms.uTint.value.copy(SUN_NOON).lerp(SUN_GOLDEN, sunset * 0.7);
     sunMaterial.uniforms.uAir.value = 0.35 + 0.65 * density; // the halo is the air: faint from space
-    sunLight.current.intensity = THREE.MathUtils.lerp(2.6, 2.6 * (0.35 + 0.65 * sunUp), density) * (1 - 0.8 * rain);
     // Behind the cloud: no disc, no glare.
     sunMaterial.uniforms.uTint.value.multiplyScalar(1 - rain);
     sunMaterial.uniforms.uLook.value *= 1 - rain;
-    // Moonlight at night: cool light from wherever the moon is, stronger the fuller it is (lit
-    // side toward the planet when it's opposite the sun) and the higher it stands in the sky. Of
-    // the two moons, the one giving the more light (they're always on opposite sides, one waxing
-    // as the other wanes).
-    const { moonDir } = tmp;
-    let phase = 0, moonGlow = -1;
-    for (const m of MOONS) {
-      const dir = tmp.v.copy(m.center).sub(camera.position).normalize();
-      const ph = 0.5 * (1 - tmp.c2.copy(m.center).normalize().dot(SUN_DIR)); // 0 new … 1 full
-      const glow = (1 - day) * (0.3 + 0.7 * ph) * smoothstep(-0.15, 0.3, up.dot(dir)); // 0 … 1
-      if (glow > moonGlow) { moonGlow = glow; phase = ph; moonDir.copy(dir); }
-    }
-    moonLight.current.position.copy(moonDir).multiplyScalar(200);
-    // Always on (the planet's shadow keeps it off whatever the moon can't see); the sun drowns it by day.
-    moonLight.current.intensity = 0.6 * (0.3 + 0.7 * phase);
-
-    // Ambient light from the sky: bright by day; at night a dim blue starlight, lifted to a soft
-    // moonlit glow when the moon is up, so the night side is dark but readable.
-    const night = 1 - day;
-    hemi.current.intensity = THREE.MathUtils.lerp(0.06, 0.03 + 0.55 * day, density) + night * (0.16 + 0.16 * moonGlow); // (the night side's own moonlit glow is in planetShadow.js)
-    // (The new world's red haze tints the far distance, not its daylight.)
-    hemi.current.color.copy(NIGHT_SKY_LIGHT).lerp(MOON_SKY_LIGHT, moonGlow).lerp(worldB ? tmp.c.copy(DAY_HAZE) : haze, day).lerp(WHITE, 0.3 * day);
-    // Point the sky light along the local up where the camera is (the planet is round),
-    // with light bouncing up from the ground below.
-    hemi.current.position.copy(up);
-    hemi.current.groundColor.copy(GROUND_BOUNCE).multiplyScalar(0.15 + 0.85 * day).lerp(SUN_GOLDEN, sunset * 0.15);
-    if (rain > 0) hemi.current.color.lerp(tmp.c.copy(OVERCAST).lerp(WHITE, 0.2), rain * 0.7); // flat grey daylight
-    if (flash > 0) {
-      hemi.current.intensity += 2.4 * flash; // the lightning lights everything from above
-      hemi.current.color.lerp(FLASH_LIGHT, flash);
-    }
-
-    // On an island moon: it keeps its own air, so it gets daylight's sky light whenever the sun
-    // reaches it (whenever it's out of the planet's shadow), whatever the time of day below.
-    const MOON = nearestMoon(camera.position);
-    const atMoon = 1 - smoothstep(MOON.reach, MOON.reach + 70, camera.position.distanceTo(MOON.center));
-    if (atMoon > 0) {
-      const along = MOON.center.dot(SUN_DIR);
-      const off = tmp.v.copy(MOON.center).addScaledVector(SUN_DIR, -along).length();
-      const lit = along > 0 ? 1 : smoothstep(PLANET_RADIUS + 40, PLANET_RADIUS + 90, off);
-      hemi.current.intensity = THREE.MathUtils.lerp(hemi.current.intensity, 0.06 + 0.5 * lit, atMoon);
-      hemi.current.color.lerp(tmp.c.copy(DAY_HAZE).lerp(WHITE, 0.3), atMoon * lit);
-      hemi.current.groundColor.lerp(GROUND_BOUNCE, atMoon * lit);
-      hemi.current.position.lerp(tmp.v.copy(MOON.Y).applyQuaternion(MOON.quat), atMoon).normalize(); // sky above its planted top
-      moonLight.current.intensity *= 1 - atMoon; // (not its own moonlight, shining up out of it)
-      GLOW.night *= 1 - atMoon * lit;
-    }
+    lightAt(camera.position, WORLDS.cam, camera);
   });
 
   return (

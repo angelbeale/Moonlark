@@ -479,7 +479,7 @@ function Water({ material = WATER_MATERIAL }) {
   useFrame((_, dt) => {
     const u = material.userData.uniforms;
     u.uTime.value += dt;
-    if (scene.fog) u.uSky.value.copy(scene.fog.color);
+    if (scene.fog) u.uSky.value = scene.fog.color; // (the fog's own colour, as it is when drawn: the view through an opening sets it to the far side's, Portal.jsx)
   });
   return (
     <mesh material={material}>
@@ -531,10 +531,11 @@ function Atmosphere() {
     [],
   );
   // (The new world's air: reddish amber round the planet: user.)
-  useFrame(() => { material.uniforms.uTint.value.set(...(WORLDS.cam === WORLD_B ? [1.0, 0.5, 0.26] : [0.45, 0.72, 1.0])); });
+  // (As it's drawn: the view through an opening shows the far side's, Portal.jsx.)
+  const tint = () => { material.uniforms.uTint.value.set(...((WORLDS.drawing ?? WORLDS.cam) === WORLD_B ? [1.0, 0.5, 0.26] : [0.45, 0.72, 1.0])); };
   // (Before the clouds too, which cover it.)
   return (
-    <mesh material={material} renderOrder={0.5}>
+    <mesh material={material} renderOrder={0.5} onBeforeRender={tint}>
       <sphereGeometry args={[PLANET.radius + ATMOSPHERE_THICKNESS, 96, 64]} />
     </mesh>
   );
@@ -595,14 +596,15 @@ function HorizonGlow() {
       }),
     [],
   );
-  useFrame(() => {
+  // (As it's drawn: the view through an opening shows the far side's, at its time of day, Portal.jsx.)
+  const tint = () => {
     material.uniforms.uNight.value = GLOW.night;
-    material.uniforms.uTint.value.set(...(WORLDS.cam === WORLD_B ? [1.0, 0.28, 0.08] : [0.2, 0.55, 1.0])); // (the new world's: reddish amber: user)
-  });
+    material.uniforms.uTint.value.set(...((WORLDS.drawing ?? WORLDS.cam) === WORLD_B ? [1.0, 0.28, 0.08] : [0.2, 0.55, 1.0])); // (the new world's: reddish amber: user)
+  };
   // Drawn after the sea (0) but before the clouds (1), so the clouds cover it: it is the air near
   // the ground, below them (drawn after them, its blue washed the clouds out near the horizon).
   return (
-    <mesh material={material} renderOrder={0.5}>
+    <mesh material={material} renderOrder={0.5} onBeforeRender={tint}>
       <sphereGeometry args={[PLANET.radius + EDGE_SHELL, 96, 64]} />
     </mesh>
   );

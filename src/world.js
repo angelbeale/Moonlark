@@ -861,7 +861,7 @@ export const WORLD_B = { key: 'B', layer: 2, height: planetBHeight, shapeHeight:
 for (const P of PORTALS_A) P.world = WORLD_A;
 for (const P of PORTALS_B) P.world = WORLD_B;
 /** Which world the bird is in (its ground, plants and moons: setBirdWorld), and the camera. */
-export const WORLDS = { bird: WORLD_A, cam: WORLD_A, ready: false }; // (ready: the start is up, "tap to play" showing: App.jsx)
+export const WORLDS = { bird: WORLD_A, cam: WORLD_A, ready: false, drawing: null }; // (ready: the start is up, "tap to play" showing: App.jsx; drawing: the world the view through an opening shows, while it's drawn, Portal.jsx)
 export const otherWorld = (w) => (w === WORLD_A ? WORLD_B : WORLD_A);
 /** The opening of world w nearest p (by direction). */
 export function nearestPortal(w, p) {
