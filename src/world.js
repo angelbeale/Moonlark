@@ -976,6 +976,8 @@ export const DEBRIS_B = (() => {
   return out;
 })();
 const ALL_MOONS = [...MOONS_A, MOON_B, MOON_B2, MOON_B3];
+/** World w's moons. */
+export const moonsOf = (w) => (w === WORLD_A ? MOONS_A : [MOON_B, MOON_B2, MOON_B3]);
 /** The bird goes into world w: the planet's ground is w's from now on, and its moons (the new
  * world's: none yet). Everything listening (onBirdWorld) follows: plants, rocks, creatures. */
 export function setBirdWorld(w) {
@@ -983,7 +985,7 @@ export function setBirdWorld(w) {
   WORLDS.bird = w;
   PLANET.height = w.height;
   MOONS.length = 0;
-  MOONS.push(...(w === WORLD_A ? MOONS_A : [MOON_B, MOON_B2, MOON_B3]));
+  MOONS.push(...moonsOf(w));
   BODIES.length = 0;
   BODIES.push(PLANET, ...MOONS);
   for (const fn of worldListeners) fn(w);

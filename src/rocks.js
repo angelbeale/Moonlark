@@ -3,11 +3,11 @@
 // straight down finds the rock's top under its feet (to land, stand, walk and perch on), and a ray
 // across at its height finds the rock's side (to bump into). See Player.jsx standOnRocks.
 import * as THREE from 'three';
-import { COLLIDERS } from './flora.js';
+import { collidersOf } from './flora.js';
 import { speciesParts, instanceMatrix, islandRockShape } from './Props.jsx';
 import { islandPlants } from './islandPlants.js';
 import { ISLAND_SCALE } from './island.js';
-import { MOONS, PLANET, WORLDS } from './world.js';
+import { moonsOf, PLANET, WORLDS } from './world.js';
 
 const ROCK_KINDS = new Set(['boulder', 'shard', 'moonRock', 'desertBoulder', 'desertShard']);
 /** Is this collider (flora.js COLLIDERS) a rock? (Rocks are stood on; trunks only bumped into.) */
@@ -16,25 +16,25 @@ export const isRock = (it) => ROCK_KINDS.has(it.species);
 // Each rock: its geometry, its matrix (planet rocks: from the planet's centre, which stays put; moon
 // rocks: in the moon's frame), its bounding sphere there, and the body it's on.
 let ROCKS = null;
-const ROCKS_OF = new Map(); // (each world's: the bird's world's COLLIDERS and moons)
-function rocks() {
-  if (ROCKS_OF.has(WORLDS.bird)) return ROCKS_OF.get(WORLDS.bird);
+const ROCKS_OF = new Map(); // (each world's: its colliders and moons)
+function rocks(w = WORLDS.bird) {
+  if (ROCKS_OF.has(w)) return ROCKS_OF.get(w);
   ROCKS = [];
-  ROCKS_OF.set(WORLDS.bird, ROCKS);
+  ROCKS_OF.set(w, ROCKS);
   const sphere = new THREE.Sphere();
   const add = (geometry, local, body) => {
     if (!geometry.boundingSphere) geometry.computeBoundingSphere();
     sphere.copy(geometry.boundingSphere).applyMatrix4(local);
     ROCKS.push({ geometry, local, body, centre: sphere.center.clone(), size: sphere.radius });
   };
-  for (const it of COLLIDERS) {
+  for (const it of collidersOf(w)) {
     if (!isRock(it)) continue;
     const parts = speciesParts(it.species, it.variant);
     if (!parts?.[0]) continue;
     add(parts[0], instanceMatrix(it, new THREE.Matrix4()).clone(), it.body);
   }
   // The moons' boulders and stones, as IslandPlants.jsx places them (study units, under the moon's frame).
-  for (const moon of MOONS) {
+  for (const moon of moonsOf(w)) {
     const toMoon = new THREE.Matrix4()
       .copy(moon.toMoon)
       .multiply(new THREE.Matrix4().makeTranslation(0, moon.island.OFFSET_Y, 0))
@@ -55,9 +55,9 @@ function worldMatrix(R, out) {
   return out.multiplyMatrices(bodyM.compose(R.body.center, R.body.quat, one), R.local);
 }
 
-/** The rocks whose bounding sphere comes within `pad` of p. Calls fn(rock) for each. */
-export function rocksNear(p, pad, fn) {
-  for (const R of rocks()) {
+/** The rocks (of world w: the bird's unless given) whose bounding sphere comes within `pad` of p. Calls fn(rock) for each. */
+export function rocksNear(p, pad, fn, w) {
+  for (const R of rocks(w)) {
     if (R.body === PLANET) cW.copy(R.centre);
     else cW.copy(R.centre).applyQuaternion(R.body.quat).add(R.body.center);
     const reach = R.size + pad;

@@ -106,10 +106,30 @@ onBirdWorld((w) => {
   for (const c of ALL_CROCS) if (c.kind === 'sea' && w === c.world) c.arrived = true;
 });
 /** Somewhere deep in the new world's ocean, clear of its islands, at least `apart` rad from `away` (if given). */
+/*
+ * The ocean in three (user: the sharks must never swim together): round its middle (OCEAN_B), cut where
+ * there's least water, half of its deep water the big one's (zone 0), a quarter each the little ones'
+ * (1 and 2). None goes out of its own, nor within ZONE_GAP/2 of a border; each hunts only a bird over
+ * its own.
+ */
+const ZONE_CUTS = [70, -69, -10].map((a) => (a * Math.PI) / 180), ZONE_GAP = 25; // rad round OCEAN_B; m
+const _zt1 = new THREE.Vector3(0, 1, 0).cross(OCEAN_B).normalize(), _zt2 = OCEAN_B.clone().cross(_zt1);
+function zoneOf(d) {
+  const th = Math.atan2(d.dot(_zt2), d.dot(_zt1)), rho = Math.acos(Math.min(1, d.dot(OCEAN_B))) * R;
+  const z = th >= ZONE_CUTS[0] || th < ZONE_CUTS[1] ? 0 : th < ZONE_CUTS[2] ? 1 : 2;
+  let edge = Infinity;
+  for (const cut of ZONE_CUTS) {
+    const off = Math.abs(Math.atan2(Math.sin(th - cut), Math.cos(th - cut)));
+    edge = Math.min(edge, off < Math.PI / 2 ? rho * Math.sin(off) : rho);
+  }
+  return { z, edge };
+}
+const zoneMine = (c) => (c.kind !== 'sea' || c.lake ? -1 : c.zone ?? 0);
+const inZone = (c, d) => { const m = zoneMine(c); if (m < 0) return true; const q = zoneOf(d); return q.z === m && q.edge > ZONE_GAP / 2; };
 function seaSpot(r, away, apart = 0.6, self = null) {
   const t1 = new THREE.Vector3(0, 1, 0).cross(OCEAN_B).normalize(), t2 = OCEAN_B.clone().cross(t1), d = new THREE.Vector3();
   let best = null, bestA = -1; // (if none is far enough from `away`: the farthest found)
-  for (let k = 0; k < 200; k++) {
+  for (let k = 0; k < 600; k++) {
     const a = r() * Math.PI * 2, s = 0.3 + r() * 1.1;
     d.copy(OCEAN_B).addScaledVector(t1, Math.cos(a) * s).addScaledVector(t2, Math.sin(a) * s).normalize();
     // (Deep water all round, for the hammerhead's whole length, whichever way it heads.)
@@ -122,10 +142,18 @@ function seaSpot(r, away, apart = 0.6, self = null) {
     if (!room || PORTALS_B.some((Q) => Q.covers(d, SEA_PORTAL + 20))) continue;
     if (self && (THREAT.sharks ?? []).some((o) => o !== self && !o.lake && o.world === self.world && o.dir.angleTo(d) * R < (o.avoid ? AVOID_SMALL : AVOID_BIG) + 15)) continue; // (a little one's: clear of the others)
     if (ISLES_B.some((I) => d.angleTo(I.d) * PLANET.radius < I.r * 2.5)) continue;
+    if (self && !inZone(self, d)) continue; // (in its own part of the ocean)
     if (away && d.angleTo(away) < apart) { if (d.angleTo(away) > bestA) { bestA = d.angleTo(away); best = d.clone(); } continue; }
     return d.clone();
   }
-  return best ?? OCEAN_B.clone();
+  if (best || !self || zoneMine(self) < 0) return best ?? OCEAN_B.clone();
+  // (None with room enough in its own part: any deep water there.)
+  for (let k = 0; k < 2000; k++) {
+    const a = r() * Math.PI * 2, s = 0.2 + r() * 1.3;
+    d.copy(OCEAN_B).addScaledVector(t1, Math.cos(a) * s).addScaledVector(t2, Math.sin(a) * s).normalize();
+    if (WORLD_B.height(d) < SEA - LITTLE_DEEP - 1 && inZone(self, d)) return d.clone();
+  }
+  return OCEAN_B.clone();
 }
 const CARRY_SWIM = 5, CARRY_RUN = 5.5; // m/s: making off with its catch
 const SWIM_DEPTH = 1.35; // m of water: deeper than this it swims, shallower it walks on the bottom
@@ -273,7 +301,7 @@ if (typeof window !== 'undefined') window.crocHomes = () => CROC_HOMES.map((d) =
  * crocodile is in. (Land is open to them.)
  */
 function mayGo(c, dir, heading = c.heading) {
-  if (c.kind === 'sea') return PLANET.height(dir) < SEA - (c.calm ? LITTLE_DEEP : SEA_DEEP) && seaWorst(c, dir, heading) < SEA - (c.calm ? LITTLE_EDGE : SEA_EDGE) && (!c.lake || dir.angleTo(c.lake) * R < LAKE_REACH); // (the lake's one: its lake only) // (now a hammerhead: only water deep enough for it (user), never the shallows or land)
+  if (c.kind === 'sea') return PLANET.height(dir) < SEA - (c.calm ? LITTLE_DEEP : SEA_DEEP) && seaWorst(c, dir, heading) < SEA - (c.calm ? LITTLE_EDGE : SEA_EDGE) && (!c.lake || dir.angleTo(c.lake) * R < LAKE_REACH) && (!inZone(c, c.dir) || inZone(c, dir)); // (out of its own part (as it starts): any way back) // (the lake's one: its lake only) // (now a hammerhead: only water deep enough for it (user), never the shallows or land)
   if (c.kind === 'giant') return c.pool.near(dir);
   const b = POOL.body(dir);
   if (b < 0 || b === POOL.body(c.dir)) return !giantWater(b);
@@ -304,7 +332,8 @@ const LITTLE_DEEP = 3.5, LITTLE_EDGE = 2.5, INLET = [3.5, 9], INLET_FAR = 90, IN
  */
 const SEA_HUNT = { active: null }, SEA_SWITCH = 20; // m
 function seaHunter(bird) {
-  const may = THREAT.sharks.filter((o) => o.kind === 'sea' && !o.lake && o.world === WORLDS.bird && (!o.rainOnly || o.raining));
+  const bz = zoneOf(bird).z;
+  const may = THREAT.sharks.filter((o) => o.kind === 'sea' && !o.lake && o.world === WORLDS.bird && (!o.rainOnly || o.raining) && zoneMine(o) === bz); // (only the one whose part of the ocean the bird is over)
   if (!may.length) return (SEA_HUNT.active = null);
   const dist = (o) => o.dir.angleTo(bird) * R;
   let near = may[0];
@@ -319,7 +348,7 @@ function inletSpot(c) {
     const a = c.r() * Math.PI * 2, s = 0.3 + c.r() * 1.2;
     const d = OCEAN_B.clone().addScaledVector(t1, Math.cos(a) * s).addScaledVector(t2, Math.sin(a) * s).normalize();
     const depth = SEA - WORLD_B.height(d);
-    if (depth < INLET[0] || depth > INLET[1]) continue;
+    if (depth < INLET[0] || depth > INLET[1] || !inZone(c, d)) continue;
     if (THREAT.sharks.some((o) => o !== c && !o.lake && o.world === c.world && o.dir.angleTo(d) * R < (o.avoid ? INLET_APART : INLET_FAR))) continue;
     // (Room round it for its body, whichever way it lies.)
     let room = true;
@@ -340,17 +369,19 @@ const SHARK_BREACH = 0.6; // m: the most it rises over the water, striking
 const SHARK_BELLY = 45, SHARK_BACK = 60; // (cm: its belly below its origin, its back (not the fin) above)
 const _sr = new THREE.Vector3(), _sq = new THREE.Vector3();
 // The new world's rocks standing low (in the water or at its edge), as 2 m cells within SEA_ROOM of one:
-// they count as ground to it (user: it climbed onto one). Made once, the first time it's needed there.
+// they count as ground to it (user: it climbed onto one). Made once, a moment after its sharks are
+// (SeaCroc): made on first going into that world, it held the game up there (user).
 let ROCK_CELLS = null;
-const rockKey = (x, y, z) => `${Math.floor(x / 2)},${Math.floor(y / 2)},${Math.floor(z / 2)}`;
+const rockKey = (x, y, z) => ((Math.floor(x / 2) + 512) * 1024 + Math.floor(y / 2) + 512) * 1024 + Math.floor(z / 2) + 512; // (a number: quicker than text)
 function rockCells() {
-  if (ROCK_CELLS || WORLDS.bird !== WORLD_B) return ROCK_CELLS;
+  if (ROCK_CELLS) return ROCK_CELLS;
   ROCK_CELLS = new Set();
   rocksNear(new THREE.Vector3(), 1e9, (rock, c) => {
     if (c.length() > R + rock.size + 2) return; // (up on land: the ground there keeps it off already)
+    if (c.length() - R + rock.size < SEA - SEA_EDGE) return; // (down on the sea floor, well under it (user: it was caught among them, unable to move))
     const reach = rock.size + SEA_ROOM;
     for (let x = c.x - reach; x <= c.x + reach + 2; x += 2) for (let y = c.y - reach; y <= c.y + reach + 2; y += 2) for (let z = c.z - reach; z <= c.z + reach + 2; z += 2) ROCK_CELLS.add(rockKey(x, y, z));
-  });
+  }, WORLD_B);
   return ROCK_CELLS;
 }
 /** The highest ground (or opening) near the hammerhead's body, were it at dir heading this way. */
@@ -562,7 +593,7 @@ const CLEAR_OF_BIRD = 0.4; // ...and this far from the bird
 /** A fresh start somewhere else: the middle of another stretch of water, away from the bird. */
 function relocate(c, birdDir) {
   if (c.kind === 'sea') {
-    c.home = c.lake ? c.lake.clone() : seaSpot(c.r, birdDir, SEA_CLEAR, c.lake ? null : c);
+    c.home = c.lake ? c.lake.clone() : seaSpot(c.r, birdDir, SEA_CLEAR, c);
     c.dir.copy(c.home); c.tilt.copy(c.dir); c.base = undefined; c.speed = 0; c.y = LURK_Y;
     c.mode = 'stalk'; c.timer = 0; c.prey = null;
     return true;
@@ -1312,7 +1343,7 @@ export default function Crocodiles() {
     return list;
   }, []);
   useEffect(() => {
-    if (new URLSearchParams(location.search).has('debug')) { window.crocs = crocs; window.__threatPlayer = () => THREAT.player; window.threat = THREAT; window.worldTime = WORLD_TIME; window.pool = POOL; window.pool2 = POOL2; window.inMarsh = inMarsh; window.rainOver = (d) => rainAt(new THREE.Vector3(d.x, d.y, d.z).normalize().multiplyScalar(R), WORLD_TIME.t); } // (for tests)
+    if (new URLSearchParams(location.search).has('debug')) { window.crocs = crocs; window.zoneOf = zoneOf; window.__threatPlayer = () => THREAT.player; window.threat = THREAT; window.worldTime = WORLD_TIME; window.pool = POOL; window.pool2 = POOL2; window.inMarsh = inMarsh; window.rainOver = (d) => rainAt(new THREE.Vector3(d.x, d.y, d.z).normalize().multiplyScalar(R), WORLD_TIME.t); } // (for tests)
   }, [crocs]);
   return (
     <Suspense fallback={null}>
@@ -1327,8 +1358,9 @@ export function SeaCroc() {
   const croc = useMemo(() => {
     // (Away from the openings, where the bird comes up into its world.)
     const r0 = rng(9191);
-    let home = seaSpot(r0);
-    for (let k = 0; k < 30 && WORLD_B.portals.some((P) => P.u.angleTo(home) < SEA_CLEAR); k++) home = seaSpot(r0);
+    const mine = { kind: 'sea', zone: 0 }; // (in its own part of the ocean from the first)
+    let home = seaSpot(r0, null, 0.6, mine);
+    for (let k = 0; k < 30 && WORLD_B.portals.some((P) => P.u.angleTo(home) < SEA_CLEAR); k++) home = seaSpot(r0, null, 0.6, mine);
     const c = makeCroc(home, 50, 'sea');
     c.slot = 0;
     ALL_CROCS.push(c);
@@ -1336,6 +1368,7 @@ export function SeaCroc() {
     return c;
   }, []);
   useEffect(() => () => { const i = ALL_CROCS.indexOf(croc); if (i >= 0) ALL_CROCS.splice(i, 1); }, [croc]);
+  useEffect(() => { const t = setTimeout(rockCells, 2500); return () => clearTimeout(t); }, []); // (ready before it's needed)
   croc.hidden = true; // (a hammerhead now (user): SharkBody draws it)
   if (!THREAT.sharks.includes(croc)) THREAT.sharks.push(croc); // (the wild dogs keep out of the water near it: user)
   return (
@@ -1350,9 +1383,9 @@ THREAT.sharks ??= [];
 export function LakeShark({ ocean = 0 }) {
   const croc = useMemo(() => {
     const r0 = rng(9300 + ocean);
-    const c = makeCroc(ocean ? seaSpot(r0) : LAKE_B.clone(), 51 + ocean, 'sea');
+    const c = makeCroc(ocean ? seaSpot(r0, null, 0.6, { kind: 'sea', zone: ocean }) : LAKE_B.clone(), 51 + ocean, 'sea');
     c.size = SEA_SIZE * LAKE_SIZE; c.calm = true; c.slot = 1 + ocean;
-    if (ocean) { c.rainOnly = true; c.avoid = true; } else c.lake = LAKE_B;
+    if (ocean) { c.rainOnly = true; c.avoid = true; c.zone = ocean; } else c.lake = LAKE_B;
     ALL_CROCS.push(c);
     if (new URLSearchParams(location.search).has('debug')) { if (ocean) (window.littleSharks ??= [])[ocean - 1] = c; else window.lakeShark = c; } // (for tests)
     return c;
@@ -1435,7 +1468,8 @@ function SharkBody({ croc }) {
   }, [scene, animations]);
   useEffect(() => () => { inst.mixer.stopAllAction(); inst.root.parent?.remove(inst.root); }, [inst]);
   useFrame((_, rawDt) => {
-    if (THREAT.paused || WORLDS.bird !== croc.world) return;
+    // (Put on its body at once, wherever the bird is: in the scene, its shaders are prepared ahead
+    // with the rest (App.jsx NewWorldOnly), not on first going into its world, which stalled: user.)
     if (croc.obj && inst.parent !== croc.obj) {
       croc.obj.add(inst.root); inst.parent = croc.obj;
       // Its catch held in its own jaws, fixed to its head (so it turns with it as it spins): the mouth and
@@ -1447,6 +1481,7 @@ function SharkBody({ croc }) {
       croc.mouthBoneLocal = head.worldToLocal(new THREE.Vector3(0, 4, 139).applyMatrix4(croc.obj.matrixWorld));
       croc.mouthBoneHold = head.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(croc.obj.getWorldQuaternion(new THREE.Quaternion())).multiply(held);
     }
+    if (THREAT.paused || WORLDS.bird !== croc.world) return;
     // Its catch: a spin with it (user), then away at a swim.
     inst.carryT = croc.mode === 'carry' ? (inst.carryT ?? -1) < 0 ? 0 : inst.carryT + Math.min(rawDt, 0.1) : -1;
     // Striking: one of its three attacks, chosen afresh each strike (user: variety).

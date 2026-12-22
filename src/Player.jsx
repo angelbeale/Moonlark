@@ -149,6 +149,10 @@ const BUOYANCY = 1 + BUOYANCY_NET;
 // The openings' pull and launch (user): the pull reaches PORTAL_PULL_REACH times the lip's radius out from
 // the middle of the opening's plane, up to PORTAL_PULL m/s² near it; within PORTAL_HOLD m over the plane, over
 // the opening, it draws you in at PORTAL_DRAW m/s; out the other side you're launched at PORTAL_LAUNCH m/s.
+// Through an opening the camera trails along the bird's own path (user: it must follow it without a
+// break): it takes to the path over CAM_PATH_IN s as the bird is drawn in, keeps to it until the bird
+// is out of the water on the other side, then eases back to its usual place over CAM_PATH_OUT s.
+const CAM_PATH_IN = 0.5, CAM_PATH_OUT = 2.5, CAM_TRAIL = 120; // s, s, frames kept
 const PORTAL_PULL_REACH = 1.2, PORTAL_DEPTH_PULL = 14, PORTAL_PULL = 30, PORTAL_HOLD = 10, PORTAL_DRAW = 16, PORTAL_LAUNCH = 7, PORTAL_LAUNCH_TIME = 6, PORTAL_LAUNCH_TILT = 0.44, PORTAL_GRACE = 5;
 // (Out the other side it rises at PORTAL_LAUNCH m/s, slowly enough to watch it come up through the
 // water (user: it was over before you saw it), then leaps clear of the surface at PORTAL_LEAP m/s, splashing.)
@@ -1125,6 +1129,10 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // (no buoyancy), and only swimming (WASD) can take you away, out near the edge. Right over the
     // opening it takes hold and draws you through. Out the other side (below), it launches you.
     let pulled = 0;
+    {
+      const T = s.trail || (s.trail = { pts: Array.from({ length: CAM_TRAIL }, () => new THREE.Vector3()), n: 0, i: 0 });
+      T.pts[T.i].copy(s.pos); T.i = (T.i + 1) % CAM_TRAIL; T.n = Math.min(CAM_TRAIL, T.n + 1);
+    }
     if (s.pullGrace > 0) s.pullGrace -= dt;
     const toPortal = tmp.portalTo || (tmp.portalTo = new THREE.Vector3());
     if (s.under && !(s.launchT > 0) && !(s.pullGrace > 0)) {
@@ -1387,11 +1395,12 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       s.launchT = PORTAL_LAUNCH_TIME;
       s.pullGrace = PORTAL_GRACE;
       setBirdWorld(birdPortal.other.world);
-      // (The camera goes over with it, straight to its place behind it: trailing after it at this speed
-      // it would miss the opening and end up in the rock under the old side.)
-      WORLDS.cam = WORLDS.bird;
-      s.cameraPlaced = false;
-      s.portalFlip = false;
+      for (let k = 0; k < s.trail.n; k++) birdPortal.point(s.trail.pts[k]); // (its path so far, seen from the far side)
+      // The camera, on its path, follows it on through the opening (s.camPath, below); seen from where
+      // it is, the bird goes on through the window. (Not on it, or already over there: it goes straight
+      // over to its place behind the bird.)
+      if (s.camPath > 0.5 && WORLDS.cam !== WORLDS.bird) s.portalFlip = true;
+      else { WORLDS.cam = WORLDS.bird; s.cameraPlaced = false; s.portalFlip = false; }
     }
     const nearPortal = nearestPortal(WORLDS.bird, s.pos); // (the bird's, now: for the camera below)
 
@@ -1541,6 +1550,22 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // Caught: the camera stays exactly where it was when the game ended (see the look below too).
     // (Caught by the hawk, though, it goes on following the bird's own hands-off flight, s.ghost.)
     const held = s.caught && !s.ghost;
+    {
+      const onPath = pulled > 0 || s.portalFlip || (s.under && s.launchT > 0);
+      s.camPath = THREE.MathUtils.clamp((s.camPath || 0) + (onPath ? dt / CAM_PATH_IN : -dt / CAM_PATH_OUT), 0, 1);
+      if (s.camPath > 0 && s.trail.n > 1) {
+        // (The point on its path this far back: the camera's usual distance, at most 7 m.)
+        const want = Math.min(dist, 7), T = s.trail, at = tmp.pathAt || (tmp.pathAt = new THREE.Vector3());
+        let got = 0, prev = s.pos;
+        at.copy(s.pos);
+        for (let k = 1; k <= T.n; k++) {
+          const p = T.pts[(T.i - k + CAM_TRAIL) % CAM_TRAIL], step = prev.distanceTo(p);
+          if (got + step >= want) { at.copy(prev).lerp(p, (want - got) / Math.max(step, 1e-6)); got = want; break; }
+          got += step; at.copy(p); prev = p;
+        }
+        desired.lerp(at, THREE.MathUtils.smoothstep(s.camPath, 0, 1));
+      }
+    }
     // The bird is past the edge and the camera not yet: the camera follows it on its own side, where
     // the bird is seen through the window (Portal.jsx).
     const camUp = tmp.camUp || (tmp.camUp = new THREE.Vector3());
@@ -1552,7 +1577,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // The camera passes the edge's plane, through the opening: it's carried over too.
     {
       const P = nearestPortal(WORLDS.cam, camera.position);
-      if (P.above(camera.position) < 0 && P.inside(camera.position, 2)) {
+      if (P.above(camera.position) < 0 && P.inside(camera.position, s.portalFlip ? 10 : 2)) { // (on the bird's path: where it went through)
         P.point(camera.position);
         WORLDS.cam = P.other.world;
         s.portalFlip = WORLDS.bird !== WORLDS.cam;

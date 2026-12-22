@@ -716,9 +716,11 @@ export function worldFlora(w) {
   return out;
 }
 const COLLIDERS_A = [...COLLIDERS];
+/** World w's colliders (what COLLIDERS holds while the bird is there). */
+export const collidersOf = (w) => (w === WORLD_A ? COLLIDERS_A : worldFlora(w).filter((it) => it.radius > 0.15));
 onBirdWorld((w) => {
   COLLIDERS.length = 0;
-  COLLIDERS.push(...(w === WORLD_A ? COLLIDERS_A : worldFlora(w).filter((it) => it.radius > 0.15)));
+  COLLIDERS.push(...collidersOf(w));
 });
 
 /*

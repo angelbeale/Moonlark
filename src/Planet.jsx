@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Children, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -728,16 +728,55 @@ function AfterStart({ children }) {
     if (!asked.current) { asked.current = true; loadBakedB().then(() => setFile(true)); } // (fetched only now: nothing of it before the start)
     if (!go && file) setGo(true);
   });
-  useEffect(() => {
-    if (!go || !ref.current || !gl.compileAsync) return;
-    const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
-    const prev = gl.getRenderTarget();
-    gl.setRenderTarget(target);
-    let p;
-    try { p = gl.compileAsync(ref.current, camera, scene); } finally { gl.setRenderTarget(prev); }
-    p.catch(() => {}).then(() => target.dispose());
-  }, [go, gl, scene, camera]);
   return go ? <group ref={ref}>{children}</group> : null;
+}
+
+/**
+ * The new world's parts put up one at a time, a few frames apart (user: a second's freeze just after
+ * "tap to play", all of it being worked out in one frame), each moved onto its world's layer as it
+ * comes; once all are up, their shaders are prepared at once (offscreen), so the first look into it
+ * doesn't stall.
+ */
+const STAGE_FRAMES = 3;
+function Staged({ layer, children }) {
+  const list = Children.toArray(children);
+  const [n, setN] = useState(1);
+  const ref = useRef();
+  const tick = useRef(0);
+  const { gl, scene, camera } = useThree();
+  useFrame(() => { if (n < list.length && ++tick.current % STAGE_FRAMES === 0) setN((k) => Math.min(list.length, k + 1)); });
+  useEffect(() => { ref.current?.traverse((o) => o.layers.set(layer)); }, [n, layer]);
+  const done = n >= list.length;
+  useEffect(() => {
+    if (!done || !ref.current) return;
+    warmUp(gl, scene, camera);
+    NEW_WORLD.built = true; // (its creatures come next: App.jsx NewWorldOnly)
+  }, [done, gl, scene, camera]);
+  return <group ref={ref}>{list.slice(0, n)}</group>;
+}
+/** The new world's parts are all up (Staged). */
+export const NEW_WORLD = { built: false };
+/**
+ * Shaders prepared (offscreen) for the whole scene, things hidden for now included, and pictures sent
+ * to the graphics card: what's first drawn later then doesn't hold the game up (user: half a second's
+ * freeze going through an opening, as the new world's sharks and dogs were first drawn).
+ */
+export function warmUp(gl, scene, camera) {
+  if (!gl.compileAsync) return;
+  const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
+  const prev = gl.getRenderTarget();
+  gl.setRenderTarget(target);
+  const hidden = [];
+  let p;
+  try {
+    scene.traverse((o) => {
+      if (!o.visible) { hidden.push(o); o.visible = true; }
+      const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+      for (const m of mats) for (const k in m) if (m[k]?.isTexture && m[k].image) gl.initTexture(m[k]);
+    });
+    p = gl.compileAsync(scene, camera, scene);
+  } finally { for (const o of hidden) o.visible = false; gl.setRenderTarget(prev); }
+  p.catch(() => {}).then(() => target.dispose());
 }
 
 /** The new world's plants (worked out, or read from its file, only when this mounts). */
@@ -765,6 +804,7 @@ export default function World() {
       </Layer>
       <AfterStart>
       <Layer layer={WORLD_B.layer}>
+      <Staged layer={WORLD_B.layer}>
         <Terrain body={PLANET_B} detail={110} colorFn={planetColorB} material={TERRAIN_MATERIAL_B} portals={WORLD_B.portals} />
         {WORLD_B.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL_B} colorFn={planetColorB} />)}
         <Water material={WATER_MATERIAL_B} />
@@ -775,6 +815,7 @@ export default function World() {
         {[MOON_B, MOON_B2, MOON_B3].map((m) => <Moon key={m.name} moon={m} />)}
         {[MOON_B, MOON_B2, MOON_B3].map((m) => <Beam key={m.name} moon={m} />)}
         <Debris moon={MOON_B} items={DEBRIS_B} />
+      </Staged>
       </Layer>
       </AfterStart>
       {!TEST_FLAGS.has('noatmo') && <Atmosphere />}

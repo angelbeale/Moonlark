@@ -3,7 +3,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import Sky from './Sky.jsx';
 import { modelsLoaded } from './loaded.js';
-import Planet, { Layer } from './Planet.jsx';
+import Planet, { Layer, NEW_WORLD, warmUp } from './Planet.jsx';
 import { WORLD_A, WORLD_B, WORLDS } from './world.js';
 import WildDogs from './WildDogs.jsx';
 import Crocodiles, { SeaCroc, LakeShark } from './Crocodiles.jsx';
@@ -33,10 +33,20 @@ const HINTS = TOUCH.device
     ];
 
 /** The hawk coming from off the screen: a soft shadow along the edge it's on (it fades in and out, never flashes). */
-/** Its children mount only once the new world has been seen (the camera in it), and then stay. */
+/**
+ * Its children mount once the new world's ground and plants are up (a moment after play starts), or
+ * when it's first seen if that's sooner, and then stay; their shaders are prepared just after, so
+ * going through an opening into it doesn't stall (user).
+ */
 function NewWorldOnly({ children }) {
   const [seen, setSeen] = useState(false);
-  useFrame(() => { if (!seen && WORLDS.cam === WORLD_B) setSeen(true); });
+  const { gl, scene, camera } = useThree();
+  useFrame(() => { if (!seen && (WORLDS.cam === WORLD_B || NEW_WORLD.built)) setSeen(true); });
+  useEffect(() => {
+    if (!seen) return;
+    const t = [1500, 5000].map((ms) => setTimeout(() => warmUp(gl, scene, camera), ms)); // (again later: the dogs load in their own time)
+    return () => t.forEach(clearTimeout);
+  }, [seen, gl, scene, camera]);
   return seen ? children : null;
 }
 
