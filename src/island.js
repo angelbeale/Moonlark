@@ -423,12 +423,34 @@ function makeIsland(spec) {
     return c;
   }
 
+  // The mesh, all at once; or (growGeometry, called each frame) a little at a time beforehand (user
+  // 2026-12-22: the new world's moons, built just after the start, stuttered it), handed over here.
+  let grown = null, growing = null;
   function islandGeometry() {
+    if (grown) { const g = grown; grown = null; return g; }
+    const it = growing ?? geometrySteps();
+    growing = null;
+    let s;
+    do s = it.next(); while (!s.done);
+    return s.value;
+  }
+  function growGeometry(budget = 4) {
+    if (grown) return true;
+    growing ??= geometrySteps();
+    const t0 = performance.now();
+    while (performance.now() - t0 < budget) {
+      const s = growing.next();
+      if (s.done) { grown = s.value; growing = null; return true; }
+    }
+    return false;
+  }
+  function* geometrySteps() {
     const pos = new Float32Array(NT * NP * 3);
     const col = new Float32Array(NT * NP * 3);
     const fuzz = new Float32Array(NT * NP); // how much fur each point grows (0–1): the clearing's
     const c = new THREE.Color();
     for (let i = 0; i < NT; i++) {
+      if ((i & 3) === 3) yield;
       const t = (i / NT) * Math.PI * 2;
       const edgeY = T.top(t, 1).y;
       for (let k = 0; k < NP; k++) {
@@ -527,7 +549,7 @@ function makeIsland(spec) {
   }
 
   return {
-    T, inside, exitDistance, REACH, core, topPoint, islandGeometry, topColor, pondOver, rimPoints, overTop, topPull,
+    T, inside, exitDistance, REACH, core, topPoint, islandGeometry, growGeometry, topColor, pondOver, rimPoints, overTop, topPull,
     OFFSET_Y: -CY, // the centre of the island's own (study-unit) frame, in metres from the moon's centre
   };
 }

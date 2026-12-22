@@ -145,7 +145,7 @@ function Grass({ tufts, moon }) {
       const g = geometry.clone();
       g.setAttribute('aRank', new THREE.InstancedBufferAttribute(Float32Array.from(list, (_, i) => i / list.length), 1));
       const ground = new Float32Array(list.length * 3), col = new THREE.Color();
-      list.forEach((t, i) => moon.island.topColor(t.p.x, t.p.z, null, col).multiplyScalar(0.92).toArray(ground, i * 3)); // (at the ground texture's average shade)
+      list.forEach((t, i) => (t.ground ? col.copy(t.ground) : moon.island.topColor(t.p.x, t.p.z, null, col).multiplyScalar(0.92)).toArray(ground, i * 3)); // (at the ground texture's average shade; worked out beforehand if it could be: islandPlants.js withGround)
       g.setAttribute('aGround', new THREE.InstancedBufferAttribute(ground, 3));
       return { list, centre, radius: r * ISLAND_SCALE, geometry: g };
     });

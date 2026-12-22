@@ -46,11 +46,47 @@ export const SHRUB = 1.25 * 1.3;
 const PLANTS = new Map();
 /** The plants of an island (the first moon's unless another is given). */
 export function islandPlants(island = ISLAND) {
-  if (!PLANTS.has(island)) PLANTS.set(island, growVegetation(island.T, island === ISLAND ? 7 : island.T.plants.share < 1 ? 19 : 13));
+  if (!PLANTS.has(island)) {
+    const g = GROWING.get(island) ?? growSteps(island.T, seedOf(island)); // (finished at once, if it was under way)
+    let s;
+    do s = g.next(); while (!s.done);
+    PLANTS.set(island, s.value);
+    GROWING.delete(island);
+  }
   return PLANTS.get(island);
 }
+const seedOf = (island) => (island === ISLAND ? 7 : island.T.plants.share < 1 ? 19 : 13);
+/**
+ * An island's plants worked out a little at a time (user 2026-12-22: the new world's moons' planting,
+ * worked out all at once just after the start, stuttered the game): call it each frame with the time
+ * it may take (ms); true once they're ready. The same planting as all at once (the same random draws,
+ * in the same order).
+ */
+const GROWING = new Map();
+export function growIslandPlants(island, budget = 4) {
+  if (PLANTS.has(island)) return true;
+  let g = GROWING.get(island);
+  if (!g) { g = withGround(island, growSteps(island.T, seedOf(island))); GROWING.set(island, g); }
+  const t0 = performance.now();
+  while (performance.now() - t0 < budget) {
+    const s = g.next();
+    if (s.done) { PLANTS.set(island, s.value); GROWING.delete(island); return true; }
+  }
+  return false;
+}
 
-function growVegetation(T, seed) {
+// (...and the ground's colour under each tuft of grass, for IslandPlants.jsx, worked out here too.)
+function* withGround(island, steps) {
+  const plants = yield* steps;
+  let i = 0;
+  for (const t of plants.tufts) {
+    if ((++i & 255) === 0) yield;
+    t.ground = island.topColor(t.p.x, t.p.z, null, new THREE.Color()).multiplyScalar(0.92);
+  }
+  return plants;
+}
+// (A pause every so many tries: see growIslandPlants.)
+function* growSteps(T, seed) {
   // Clear of the ponds by at least `margin` (study units) out from their shores.
   const dry = (x, z, margin) => { const P = T.pondNear(x, z); return !P || (P.D(x, z) - 1) * P.r > margin; };
   // How much planting: the study's counts, scaled by the island's area against the study's (a small
@@ -120,6 +156,7 @@ function growVegetation(T, seed) {
   // Shrubs fill the planting zone; a few strays out on the grass. A grassy margin round the pond.
   const SHRUBS = Math.round(220 * MORE * share * (T.plants.shrubs ?? 1)); // (shrubs: fewer on some moons: the new world's)
   for (let n = 0, tries = 0; n < SHRUBS && tries < 8000 * MORE; tries++) {
+    if ((tries & 31) === 31) yield;
     const p = T.randomTop(rand, 0.03);
     const g = T.green(p.x, p.z);
     if (rand() < g * g || (rand() < 0.015 && T.clearing(p.x, p.z) < 0.05)) {
@@ -196,6 +233,7 @@ function growVegetation(T, seed) {
   // TUFT_SIZE): user.)
   const TUFTS = Math.round(9000 * 1.6 * MORE * (T.plants.grass ?? share));
   for (let tries = 0; tufts.length < TUFTS && tries < 40000 * MORE * Math.max(1.6, T.plants.grass ?? share); tries++) {
+    if ((tries & 127) === 127) yield;
     const p = T.randomTop(rand, 0.005);
     if (rand() < T.clearing(p.x, p.z) * 1.15) continue;
     if (!clear(p, -0.2)) continue; // grass right up to the boulder
@@ -217,6 +255,7 @@ function growVegetation(T, seed) {
   // study's pond has for its size.)
   const shoreR = T.ponds.reduce((sum, P) => sum + P.r, 0);
   for (let tries = 0, n = 0; n < Math.round((700 * MORE * shoreR) / 1.7) && tries < 20000 * MORE; tries++) {
+    if ((tries & 127) === 127) yield;
     const pond = T.ponds.length > 1 ? T.ponds[Math.floor(rand() * T.ponds.length)] : T.pond;
     const a = rand() * Math.PI * 2;
     const f = 0.88 + rand() * 0.22; // from a little inside the shore to a little beyond it

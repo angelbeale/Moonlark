@@ -240,8 +240,9 @@ function dead(r) {
 
 function bush(r, flowers = false, bare = false) {
   const noise = makeNoise(r);
-  const light = col(flowers ? '#73845f' : '#7c8662').offsetHSL((r() - 0.5) * 0.08, 0, 0);
-  const dark = col('#2b3326');
+  // (User 2026-12-22: lighter, near the ground's green, each bush a little its own.)
+  const light = col(flowers ? '#869a66' : '#919c62').offsetHSL((r() - 0.5) * 0.08, 0, 0);
+  const dark = col('#4a5439');
   const parts = [];
   // A few thin stems under the leaves.
   for (let i = 0; i < 4; i++) {
@@ -472,7 +473,8 @@ export function recolorMaterial(mat, mode) {
   return m;
 }
 // The new world's shrubs: as its other plants, but where those take dark juniper, light mint green (user).
-RECOLOR_GLSL.shrub = RECOLOR_GLSL.plant.replace('vec3( 0.035, 0.07, 0.03 )', 'vec3( 0.3, 0.62, 0.4 )');
+RECOLOR_GLSL.shrub = RECOLOR_GLSL.plant.replace('vec3( 0.035, 0.07, 0.03 )', 'vec3( 0.3, 0.62, 0.4 )')
+  .replace('clamp( l / 0.18,', 'clamp( l / 0.27,'); // (the bushes made lighter in the old world, 2026-12-22: the new world's shrubs kept as they were)
 const SHRUBS = new Set(['bush', 'flowerBush', 'cliffBush', 'twig']);
 function softLeaves(mat, sway = false, recolor = null) {
   mat.onBeforeCompile = (shader) => {

@@ -41,6 +41,19 @@ const KINDS = [
   { name: 'column', share: 0.1, tex: 'small', colors: ['#3f5a2e', '#475f33', '#3a5530'], size: [0.6, 1.2], shape: 'column', bloom: 0, blooms: [] },
 ];
 
+// (User 2026-12-22: the leaves were too dark. Lighter, and the greens drawn toward the green of the
+// ground (each keeping some of its own, for variety); the bronze ones stay red, lighter; the silver as
+// they were. Same number of colours each, so every plant stays where it was.)
+const GROUND_TONE = new THREE.Color('#8a9550');
+for (const k of KINDS) {
+  if (k.name === 'silver') continue;
+  k.colors = k.colors.map((h) => {
+    const c = new THREE.Color(h);
+    if (k.name === 'bronze') return '#' + c.offsetHSL(0, 0, 0.1).getHexString();
+    return '#' + c.lerp(GROUND_TONE, 0.45).offsetHSL(0, 0, 0.06).getHexString();
+  });
+}
+
 const S = ISLAND_SCALE; // metres per study unit
 const K = PLANT_SIZE, MORE = 1 / (K * K);
 // How much is planted, as a fraction of the moon's plant count (for a zone a quarter bigger).

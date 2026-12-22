@@ -1,6 +1,7 @@
 import { Children, useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { growIslandPlants } from './islandPlants.js';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import Flora from './Props.jsx';
 import Glow from './Glow.jsx';
@@ -738,13 +739,18 @@ function AfterStart({ children }) {
  * doesn't stall.
  */
 const STAGE_FRAMES = 3;
-function Staged({ layer, children }) {
+function Staged({ layer, children, prep, gate = Infinity }) {
   const list = Children.toArray(children);
   const [n, setN] = useState(1);
   const ref = useRef();
   const tick = useRef(0);
   const { gl, scene, camera } = useThree();
-  useFrame(() => { if (n < list.length && ++tick.current % STAGE_FRAMES === 0) setN((k) => Math.min(list.length, k + 1)); });
+  // (prep: work done a little each frame (true once done); the parts from gate on wait for it.)
+  const prepped = useRef(!prep);
+  useFrame(() => {
+    if (!prepped.current) prepped.current = prep();
+    if (n < list.length && (n < gate || prepped.current) && ++tick.current % STAGE_FRAMES === 0) setN((k) => Math.min(list.length, k + 1));
+  });
   useEffect(() => { ref.current?.traverse((o) => o.layers.set(layer)); }, [n, layer]);
   const done = n >= list.length;
   useEffect(() => {
@@ -752,7 +758,33 @@ function Staged({ layer, children }) {
     warmUp(gl, scene, camera);
     NEW_WORLD.built = true; // (its creatures come next: App.jsx NewWorldOnly)
   }, [done, gl, scene, camera]);
-  return <group ref={ref}>{list.slice(0, n)}</group>;
+  return <group ref={ref}>{list.slice(0, n).map((c, i) => <Held key={i} layer={layer}>{c}</Held>)}</group>;
+}
+/**
+ * Children kept out of sight till their shaders are ready (user 2026-12-22: the game stuttered for
+ * the first seconds of play). The new world is put up after the start, and an opening's window shows
+ * it live: each part, drawn there the moment it came, held the game up while its shaders were
+ * finished there and then. Now each is first prepared alongside the game (compileAsync: the graphics
+ * driver works on it in the background), and shown only once that's done.
+ */
+export function Held({ layer, children }) {
+  const ref = useRef();
+  const st = useRef({ frames: 0, busy: false, done: false });
+  const { gl, scene, camera } = useThree();
+  useFrame(() => {
+    const g = ref.current, s = st.current;
+    if (!g || s.done || s.busy || ++s.frames < 2) return; // (a frame in: what its parts add as they mount is there)
+    if (!gl.compileAsync) { g.visible = true; s.done = true; return; }
+    s.busy = true;
+    g.traverse((o) => o.layers.set(layer));
+    const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }); // (as the effects draw: warmUp)
+    const prev = gl.getRenderTarget();
+    gl.setRenderTarget(target);
+    let p;
+    try { p = gl.compileAsync(g, camera, scene); } finally { gl.setRenderTarget(prev); }
+    p.catch(() => {}).then(() => { target.dispose(); s.busy = false; s.done = true; if (ref.current) ref.current.visible = true; });
+  });
+  return <group ref={ref} visible={false}>{children}</group>;
 }
 /** The new world's parts are all up (Staged). */
 export const NEW_WORLD = { built: false };
@@ -779,6 +811,9 @@ export function warmUp(gl, scene, camera) {
   p.catch(() => {}).then(() => target.dispose());
 }
 
+// (The new world's moons' planting, worked out a little each frame before they go up: islandPlants.js.)
+const prepMoonsB = () => [MOON_B, MOON_B2, MOON_B3].every((m) => growIslandPlants(m.island, 4) && m.island.growGeometry(4));
+
 /** The new world's plants (worked out, or read from its file, only when this mounts). */
 function FloraB() {
   const items = useMemo(() => worldFlora(WORLD_B), []);
@@ -804,7 +839,7 @@ export default function World() {
       </Layer>
       <AfterStart>
       <Layer layer={WORLD_B.layer}>
-      <Staged layer={WORLD_B.layer}>
+      <Staged layer={WORLD_B.layer} prep={prepMoonsB} gate={6 + WORLD_B.portals.length}>
         <Terrain body={PLANET_B} detail={110} colorFn={planetColorB} material={TERRAIN_MATERIAL_B} portals={WORLD_B.portals} />
         {WORLD_B.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL_B} colorFn={planetColorB} />)}
         <Water material={WATER_MATERIAL_B} />

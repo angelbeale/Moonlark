@@ -411,11 +411,15 @@ function seaWorst(c, dir, heading, margin = SEA_ROOM) {
 const SEA_PATROL = 30, SEA_ROAM = 1.6, SEA_PATROL_TIME = 14;
 function patrolSpot(c, at) {
   const t1 = _sr.set(0, 1, 0).cross(at).normalize(), t2 = new THREE.Vector3().crossVectors(at, t1);
-  for (let k = 0; k < 30; k++) {
-    const a = c.r() * Math.PI * 2, m = 10 + c.r() * (SEA_PATROL - 10);
-    const d = at.clone().addScaledVector(t1, (Math.cos(a) * m) / R).addScaledVector(t2, (Math.sin(a) * m) / R).normalize();
-    const h = new THREE.Vector3().subVectors(d, c.dir); h.addScaledVector(d, -h.dot(d));
-    if (h.lengthSq() > 1e-10 && mayGo(c, d, h.normalize())) return d;
+  // (One it can swim straight to from there, not across land; none so near (a narrow channel, the edge
+  // of the shallows): farther out, into open water, rather than nosing at the shore where it is.)
+  for (const span of [SEA_PATROL, 2 * SEA_PATROL, 4 * SEA_PATROL]) {
+    for (let k = 0; k < 24; k++) {
+      const a = c.r() * Math.PI * 2, m = 10 + c.r() * (span - 10);
+      const d = at.clone().addScaledVector(t1, (Math.cos(a) * m) / R).addScaledVector(t2, (Math.sin(a) * m) / R).normalize();
+      const h = new THREE.Vector3().subVectors(d, c.dir); h.addScaledVector(d, -h.dot(d));
+      if (h.lengthSq() > 1e-10 && mayGo(c, d, h.normalize()) && wayOpen(c, d, at)) return d;
+    }
   }
   return at.clone();
 }
@@ -494,11 +498,25 @@ function clearOfTrunks(dir, clear) {
 }
 const _ra = new THREE.Vector3(), _rb = new THREE.Vector3(), _rp = new THREE.Vector3();
 /** Is the straight way from c to goal open (its first 40 m)? */
-function wayOpen(c, goal) {
-  const far = Math.min(40, goal.angleTo(c.dir) * R);
-  _ra.copy(goal).sub(c.dir); tangent(_ra, c.dir);
-  for (let m = 3; m <= far; m += 3) if (!mayGo(c, _rp.copy(c.dir).addScaledVector(_ra, m / R).normalize())) return false;
+function wayOpen(c, goal, from = c.dir) {
+  const far = Math.min(40, goal.angleTo(from) * R);
+  _ra.copy(goal).sub(from); tangent(_ra, from);
+  for (let m = 3; m <= far; m += 3) if (!mayGo(c, _rp.copy(from).addScaledVector(_ra, m / R).normalize())) return false;
   return true;
+}
+/**
+ * Where shark c waits for a bird it can't reach (on land, or over water too shallow for it): the water
+ * nearest the bird that it can get to from where it is, found by planning its way toward the bird
+ * (planRoute ends at the reachable square nearest it), planned again once the bird has moved 10 m on.
+ * Till the first plan is done: fallback. (User 2026-12-22: it pushed against the shore, not knowing
+ * it couldn't go on.)
+ */
+function waitSpot(c, bird, fallback) {
+  if (c.waitPlanner) {
+    const step = c.waitPlanner.next();
+    if (step.done) { const r = step.value; c.waitAt = r?.length ? r[r.length - 1].clone() : c.dir.clone(); c.waitPlanner = null; }
+  } else if (!c.waitFor || c.waitFor.angleTo(bird) * R > 10) { c.waitFor = bird.clone(); c.waitPlanner = planRoute(c, bird); }
+  return c.waitAt ?? fallback;
 }
 /** A route from c toward goal round what's in the way: a list of directions (to the reachable square
  * nearest the goal, if the goal itself can't be reached), or null. */
@@ -986,7 +1004,11 @@ function Croc({ croc }) {
       const far = (c.calm && (c.rainOnly ? !c.raining : dist > LAKE_SENSE)) || c.yields;
       c.holdWater = far || (!!wn && wn.dist > 0); // (the bird on land: it comes to the water nearest it, and strikes from there if it can reach)
       // (No open water near the bird at all, or none it can get to: it roams where it got to.)
-      const at = wn?.at && (!c.lake || wn.at.angleTo(c.lake) * R < LAKE_REACH) ? wn.at : null;
+      // (The ocean's: the water nearest the bird it can really get to, worked out over a few frames (waitSpot);
+      // where it is meanwhile. The lake's: the water nearest the bird.)
+      const near = c.holdWater && !far && wn?.at && !c.lake ? waitSpot(c, bird, c.dir) : wn?.at ?? null;
+      if (!c.holdWater || far) { c.waitFor = null; c.waitAt = null; c.waitPlanner = null; }
+      const at = near && (!c.lake || near.angleTo(c.lake) * R < LAKE_REACH) ? near : null;
       if (far && !c.lake && ((c.roamT = (c.roamT ?? 0) - dt) <= 0 || !c.roamAt)) { c.roamAt = c.rainOnly ? inletSpot(c) : seaSpot(c.r, bird, SEA_CLEAR, c) ?? c.dir.clone(); c.roamT = ROAM_MOVE; }
       const anchor = c.holdWater ? (far ? c.lake ?? c.roamAt : at ?? (c.anchor ??= c.dir.clone())) : (c.anchor = null);
       if (c.holdWater && anchor) {

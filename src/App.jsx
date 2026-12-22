@@ -3,7 +3,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import Sky from './Sky.jsx';
 import { modelsLoaded } from './loaded.js';
-import Planet, { Layer, NEW_WORLD, warmUp } from './Planet.jsx';
+import Planet, { Layer, NEW_WORLD, warmUp, Held } from './Planet.jsx';
 import { WORLD_A, WORLD_B, WORLDS } from './world.js';
 import WildDogs from './WildDogs.jsx';
 import Crocodiles, { SeaCroc, LakeShark } from './Crocodiles.jsx';
@@ -308,6 +308,9 @@ export default function App() {
   // say so and offer a reload, instead of leaving a black screen.
   const [lost, setLost] = useState(false);
   const onCreated = useCallback(({ gl }) => {
+    // (The built game doesn't ask the driver for each shader's error log: asking waits for it to finish
+    // compiling, there and then, which stalled the first seconds of play (user 2026-12-22). ?checkShaders: on.)
+    if (import.meta.env.PROD && !/checkShaders/.test(location.search)) gl.debug.checkShaderErrors = false;
     gl.domElement.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       console.warn('WebGL context lost');
@@ -336,12 +339,15 @@ export default function App() {
         {/* (The new world's wild dogs: loaded the first time it's seen.) */}
         <NewWorldOnly>
           <Layer layer={WORLD_B.layer}>
+            {/* (Out of sight till their shaders are ready, all their models in: Planet.jsx Held.) */}
             <Suspense fallback={null}>
-              <WildDogs />
+              <Held layer={WORLD_B.layer}>
+                <WildDogs />
+                <SeaCroc />
+                <LakeShark />
+                {/* (The two little ocean sharks taken out, user 2026-12-22: for speed.) */}
+              </Held>
             </Suspense>
-            <SeaCroc />
-            <LakeShark />
-            {/* (The two little ocean sharks taken out, user 2026-12-22: for speed.) */}
           </Layer>
         </NewWorldOnly>
         <Rain />
