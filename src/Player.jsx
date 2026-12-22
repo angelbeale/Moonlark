@@ -157,31 +157,15 @@ const PORTAL_PULL_DEEP = 10, PORTAL_PULL_EASE = 2; // m (user): no pull till you
 let DEBUG_HOOKS = false; // (?debug: test hooks)
 const TRY_PORTAL = new THREE.Vector3(0.328, 0.602, -0.728); // (key 4: the opening in the deepest lake)
 /*
- * Where J (or 5) puts you in the new world (user: on land): the dry spot nearest the opening there,
- * at least LAND_CLEAR m from any water all round (out of reach of the sea crocodile's lunge), and
- * facing that water. Worked out once.
+ * Where J (or 5) puts you in the new world (user: on land).
  */
-const LAND_CLEAR = 35;
+// (Key 5 (and J): pinned where the user chose, with P, 2026-12-21, facing the way they faced. The game's
+// own start is not this: it stays where it is.)
+const NEW_WORLD_START = new THREE.Vector3(-0.14349, 0.02702, 0.98928).normalize();
+const NEW_WORLD_LOOK = new THREE.Vector3(0.807, 0.581, 0.101);
 let landSpawnB = null;
 function newWorldLanding() {
-  if (landSpawnB) return landSpawnB;
-  const u = nearestPortal(WORLD_B, TRY_PORTAL).u;
-  const t1 = new THREE.Vector3(0, 1, 0).cross(u).normalize(), t2 = new THREE.Vector3().crossVectors(u, t1);
-  // (m metres round the planet from c, along the great circle heading a)
-  const at = (c, a, m) => c.clone().multiplyScalar(Math.cos(m / PLANET.radius)).addScaledVector(t1, Math.cos(a) * Math.sin(m / PLANET.radius)).addScaledVector(t2, Math.sin(a) * Math.sin(m / PLANET.radius)).normalize();
-  const dry = (d) => {
-    if (WORLD_B.height(d) < SEA + 1) return false;
-    const s1 = new THREE.Vector3(0, 1, 0).cross(d).normalize(), s2 = new THREE.Vector3().crossVectors(d, s1);
-    for (const m of [12, 24, LAND_CLEAR]) for (let i = 0; i < 12; i++) {
-      const a = (i / 12) * Math.PI * 2;
-      if (WORLD_B.height(d.clone().addScaledVector(s1, (Math.cos(a) * m) / PLANET.radius).addScaledVector(s2, (Math.sin(a) * m) / PLANET.radius).normalize()) < SEA) return false;
-    }
-    return true;
-  };
-  let d = null;
-  for (let m = 30; m < 300 && !d; m += 6) for (let i = 0; i < 48 && !d; i++) { const c = at(u, (i / 48) * Math.PI * 2, m); if (dry(c)) d = c; }
-  d ??= u.clone();
-  landSpawnB = { d, look: tangentize(u.clone().sub(d), d) };
+  landSpawnB ??= { d: NEW_WORLD_START.clone(), look: tangentize(NEW_WORLD_LOOK.clone(), NEW_WORLD_START) };
   return landSpawnB;
 }
 const BODY_CLEAR = 0.35; // m: how far round the bird the edge's steep lip is kept off (see 'the lip is steep') // upward push under water, in multiples of gravity (when not diving)
@@ -344,6 +328,8 @@ function crash(s, root, normal, vel) {
 /** Caught (by a crocodile, or the hawk): no burst of feathers, just one knocked loose.
  * ghost (the hawk): the bird is drawn in its talons, but its own flight carries on unseen as if it
  * had let go of the controls (gliding, then nosing over into a dive), and the camera follows that. */
+// The middle of the bird's body, above its feet and a little forward (its spine in the model, x3).
+const BIRD_CORE = new THREE.Vector3(0, 0.57, 0.2);
 function caught(s, normal, ghost) {
   s.broken = 1e-6;
   s.caught = true;
@@ -357,7 +343,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
   const refs = useCharacterRefs();
   const keys = useRef({});
   // (On phones and tablets, higher and tilted further down, to show more of the ground (user).)
-  const look = useRef(TOUCH.device ? { yaw: 0, pitch: 0.55, dist: 10 } : { yaw: 0, pitch: 0.3, dist: 9 });
+  const look = useRef(TOUCH.device ? { yaw: 0, pitch: 0.7, dist: 10 } : { yaw: 0, pitch: 0.3, dist: 9 });
   const st = useRef(null);
   const paused = useRef(true); // the game starts paused, behind "Click to play"
   if (!st.current) st.current = spawnState();
@@ -1426,7 +1412,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       const tt = s.broken;
       root.quaternion.multiply(tmp.q.setFromAxisAngle(tmp.target.set(0, 0, 1), Math.sin(tt * 17) * 0.22 + Math.sin(tt * 29) * 0.12));
       root.quaternion.multiply(tmp.q.setFromAxisAngle(tmp.target.set(0, 1, 0), Math.sin(tt * 13) * 0.18));
-      root.position.copy(THREAT.mouth.pos).sub(tmp.target.set(0, 1, 0).applyQuaternion(root.quaternion));
+      root.position.copy(THREAT.mouth.pos).sub(tmp.target.copy(BIRD_CORE).applyQuaternion(root.quaternion)); // (bitten through its middle (user))
       if (!s.ghost) {
         s.pos.copy(root.position); // (the camera follows)
         s.vel.set(0, 0, 0);
@@ -1489,6 +1475,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         inSpace: !grounded && !!s.inSpace,
         limp: s.caught ? 0 : s.limp,
         struggling: !!s.caught, // in the crocodile's jaws: flapping wildly
+        inJaws: !!(s.caught && THREAT.mouth.active), // (one wing hidden in them)
         rising: s.vel.dot(up) > 1,
       },
       dt,

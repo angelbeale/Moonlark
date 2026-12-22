@@ -607,7 +607,7 @@ function rockGardens(out) {
 const TREES_B = new Set(['broadleaf', 'birch', 'pine', 'spreader', 'palm', 'dead', 'giant', 'tall', 'savanna', 'stonePine']);
 /**
  * The new world's ocean islands (world.js ISLES_B; user): their scattered trees and shrubs cleared;
- * the two smallest left sand, pebbles and rocks; each of the others given one tree, a heap of rocks
+ * the low ones (world.js: kind) left bare sand, or sand, pebbles and rocks; each of the others given one tree, a heap of rocks
  * and (round the tree: clusters.js) some grass, all to one side. (Worked out before baking, so the
  * saved planting has it.) PLANET.height is the new world's here.
  */
@@ -630,14 +630,29 @@ function oceanIsles(out, w) {
   // Cleared of trees and shrubs.
   for (let k = out.length - 1; k >= 0; k--) {
     const t = out[k];
-    if (GREEN_KINDS.has(t.species) && isleOf(t.dir) >= 0 && w.height(t.dir) > SEA - 1) out.splice(k, 1);
+    const isle = isleOf(t.dir);
+    if (isle >= 0 && w.height(t.dir) > SEA - 1 && (GREEN_KINDS.has(t.species) || ISLES_B[isle].kind)) out.splice(k, 1); // (the low ones: everything, rocks too (user))
   }
-  const bySize = ISLES_B.map((_, i) => i).sort((a, b) => lands[a].length - lands[b].length);
-  const bare = new Set(bySize.slice(0, 2));
+  // (The low ones as world.js marks them (user): bare sand, or pebble bars.)
   ISLES_B.forEach((I, i) => {
     const land = lands[i], r = rng(4800 + i);
-    if (!land.length) return;
-    if (bare.has(i)) { // Sand, pebbles and rocks.
+    if (!land.length || I.kind === 'sand') return;
+    if (I.kind === 'planted') {
+      // (Planted like the openings' islands (user): a short tree and a few bushes, together to one side
+      // so the grass grows round them (clusters.js), and two small rocks on the bare side.)
+      const side = randomUnit(r); side.addScaledVector(I.d, -side.dot(I.d)).normalize();
+      const by = (s0, m) => { let best = land[0], bs = -Infinity; for (const d of land) { const q = d.dot(side) * s0 - Math.abs(d.angleTo(I.d) * PLANET.radius - m) * 0.01; if (q > bs) { bs = q; best = d; } } return best; };
+      const spot = by(1, 2).clone().lerp(I.d, 0.45).normalize();
+      out.push(makeItem('broadleaf', PLANET, spot, r, 0.5 + r() * 0.15));
+      for (let k = 0; k < 3; k++) {
+        const d = spot.clone().addScaledVector(randomUnit(r), (1.5 + r() * 2) / PLANET.radius).normalize();
+        if (w.height(d) > SEA + 0.25) out.push(makeItem('bush', PLANET, d, r, 0.6 + r() * 0.3));
+      }
+      const bare = by(-1, 2).clone().lerp(I.d, 0.4).normalize();
+      for (let k = 0; k < 2; k++) out.push(makeItem('desertBoulder', PLANET, bare.clone().addScaledVector(randomUnit(r), (k * 1.6) / PLANET.radius).normalize(), r, 0.3 + r() * 0.25));
+      return;
+    }
+    if (I.kind === 'pebbles') { // Sand, pebbles and rocks.
       const n = Math.round(land.length * 0.5);
       for (let k = 0; k < n; k++) {
         const d = land[Math.floor(r() * land.length)].clone().addScaledVector(randomUnit(r), 0.5 / PLANET.radius).normalize();

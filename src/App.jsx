@@ -6,7 +6,7 @@ import { modelsLoaded } from './loaded.js';
 import Planet, { Layer } from './Planet.jsx';
 import { WORLD_A, WORLD_B, WORLDS } from './world.js';
 import WildDogs from './WildDogs.jsx';
-import Crocodiles, { SeaCroc } from './Crocodiles.jsx';
+import Crocodiles, { SeaCroc, LakeShark } from './Crocodiles.jsx';
 import Hawk from './Hawk.jsx';
 import Player from './Player.jsx';
 import Effects from './Effects.jsx';
@@ -298,6 +298,7 @@ export default function App() {
               <WildDogs />
             </Suspense>
             <SeaCroc />
+            <LakeShark />
           </Layer>
         </NewWorldOnly>
         <Rain />

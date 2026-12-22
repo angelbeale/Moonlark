@@ -263,7 +263,7 @@ function Model({ refs }) {
         eyeMats.push(m);
       }
     });
-    refs.bird.current = { mixer, actions, current: 'idle' };
+    refs.bird.current = { mixer, actions, current: 'idle', wingL: scene.getObjectByName('cormorant_l_Clav_bone') };
     return () => {
       mixer.stopAllAction();
       refs.bird.current = null;
@@ -374,7 +374,8 @@ export function animateCharacter(refs, state, dt) {
   if (struggling) {
     // Caught: beating its wings wildly, the rhythm ragged.
     want = 'flap';
-    rate = 2.6 + Math.sin(performance.now() * 0.004) * 0.6 + Math.sin(performance.now() * 0.011) * 0.4;
+    // (A full beat, ragged: faster than this the short clip's wings hardly moved, and looked held out in a glide: user.)
+    rate = 1.3 + Math.sin(performance.now() * 0.004) * 0.35 + Math.sin(performance.now() * 0.011) * 0.25;
     fade = 0.1;
   } else if (limp) {
     want = 'glide';
@@ -464,6 +465,8 @@ export function animateCharacter(refs, state, dt) {
     mem.landSeek = null;
   }
   b.mixer.update(dt);
+  // In the jaws: the wing on the head's side folded away inside them, the other beating out of the mouth (user).
+  if (b.wingL) b.wingL.scale.setScalar(state.inJaws ? 0.001 : 1);
 
   const k = 1 - Math.exp(-6 * dt);
   // Bank into turns (hard in the air, a little on the ground or water) and pitch with the climb.

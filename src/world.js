@@ -720,6 +720,15 @@ export const ISLES_B = (() => {
     const d = OCEAN_B.clone().addScaledVector(t1, Math.cos(a) * s).addScaledVector(t2, Math.sin(a) * s).normalize();
     out.push({ d, r: i === 0 ? 16 : 6 + r() * 8, a: OCEAN_DROP + (i === 0 ? 6 : 2 + r() * 4) });
   }
+  // (Two pairs of them, each side by side, made tall lumps (user: too tall): kept down under low domes,
+  // top m out of the water (isleCapB). 1 and 4: pebble bars; 2 and 3: bare patches of sand.)
+  out[1].top = out[4].top = 0.6; out[1].kind = out[4].kind = 'planted';
+  // (1 and 4 (user: not two circles, more interesting): shores swelling and pinching all round, each
+  // its own way: its radius times 1 + the sum of these waves round it.)
+  out[1].wob = [[2, 0.22, 0.4], [3, 0.18, 2.1], [5, 0.1, 4.0]];
+  out[4].wob = [[2, 0.25, 3.3], [3, 0.14, 0.9], [4, 0.12, 5.2]];
+  for (const I of out) if (I.wob) { I.t1 = new THREE.Vector3(0, 1, 0).cross(I.d).normalize(); I.t2 = I.d.clone().cross(I.t1); }
+  out[2].top = out[3].top = 0.3; out[2].kind = out[3].kind = 'sand';
   return out;
 })();
 function oceanB(d) {
@@ -730,7 +739,23 @@ function oceanB(d) {
   }
   return h;
 }
-const rawHeightB = (d) => shoreShapeB(PLANET_BASE_HEIGHT + sumWaves(PLANET_B_WAVES, d) + oceanB(d), d);
+/** The low islands kept down: under a dome ISLE_DOME of their radius² down from their top, fading out past 2.6 radii. */
+export const ISLE_DOME = 0.8;
+function isleCapB(h, d) {
+  // (Under whichever dome is highest here, so that side by side one doesn't sink the other; eased off
+  // between 2 and 2.6 radii from the nearest.)
+  let cap = -Infinity, w = 0;
+  for (const I of ISLES_B) {
+    if (I.top === undefined) continue;
+    let m = Math.acos(Math.min(1, d.dot(I.d))) * PLANET_RADIUS / I.r;
+    if (m < 2.6) {
+      if (I.wob) { const th = Math.atan2(d.dot(I.t2), d.dot(I.t1)); let k = 1; for (const [n, a, p] of I.wob) k += a * Math.sin(n * th + p); m /= k; }
+      cap = Math.max(cap, I.top - ISLE_DOME * m * m); w = Math.max(w, 1 - step01(m, 2, 2.6));
+    }
+  }
+  return w > 0 ? h + (Math.min(h, cap) - h) * w : h;
+}
+const rawHeightB = (d) => isleCapB(shoreShapeB(PLANET_BASE_HEIGHT + sumWaves(PLANET_B_WAVES, d) + oceanB(d), d), d);
 
 // The openings: one in each large pond, paired largest with largest; each pair with its own shape.
 // (Paired roomiest with roomiest, so each pair is as big as it can be.)

@@ -26,7 +26,8 @@ import { useGLTF, useTexture } from '@react-three/drei';
 import { LoadedMark } from './loaded.js';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { PLANET, SEA, rng, WORLD_TIME, startDirection, WORLDS, WORLD_A, WORLD_B, OCEAN_B, ISLES_B, onBirdWorld } from './world.js';
+import { rocksNear } from './rocks.js';
+import { sunDirectionAt, PLANET, SEA, rng, WORLD_TIME, startDirection, WORLDS, WORLD_A, WORLD_B, OCEAN_B, ISLES_B, PORTALS_B, onBirdWorld } from './world.js';
 import { FLORA, COLLIDERS } from './flora.js';
 import { rainAt } from './weather.js';
 import { THREAT } from './threats.js';
@@ -70,7 +71,7 @@ const BITE_AT = 0.55 / LUNGE_PACE; // s into the lunge: the jaws snap shut (both
 // them across the ground and BITE_HEIGHT above or below; and even then one snap in five misses.
 const BITE_REACH = 0.8; // m
 const BITE_HEIGHT = 0.6; // m
-const BIRD_MIDDLE = 0.35; // m above the bird's feet
+const BIRD_MIDDLE = 0.57; // m above the bird's feet: its body's middle (Player BIRD_CORE), where the jaws must close (user)
 const MISS = 0.2; // of snaps that reach the bird, this many still miss...
 const GIANT_MISS = 0.05; // ...but the giant's
 const JAW_LIFT = 0; // m its jaws rise as they shut (at the others' size): it aims that much low (none, since it no longer rears)
@@ -94,7 +95,7 @@ const SEA_TURN_SWIM = 2.5; // m/s: the least it swims at while coming round
 // (the sea crocodile's about 10 m), it keeps on at TURN_SWIM m/s at least while coming round, and standing
 // still it edges round at only EDGE_ROUND rad/s.
 const TURN_RADIUS = 2.5, TURN_SWIM = 0.8, EDGE_ROUND = 0.15, OFF_COURSE_TURN = 0.8;
-const SEA_SIZE = 0.75 * 2 * 2.64; // twice the giants, then cut to 75% (user): about 38 m long
+const SEA_SIZE = 1.2 * 0.5 * 0.75 * 2 * 2.64; // twice the giants, cut to 75%, halved as the hammerhead, then 20% up (user): about 23 m long
 const SEA_CLEAR = 1.0; // rad (100 m): where it starts, when the bird comes (back) into its world: a chance to see it coming
 const SEA_CRUISE = 3.2; // m/s (before SEA_PACE): far off it doesn't creep, it comes on
 // (Only one world's crocodiles move at a time: the sea crocodile draws its wake in the first hunter's
@@ -111,7 +112,14 @@ function seaSpot(r, away, apart = 0.6) {
   for (let k = 0; k < 200; k++) {
     const a = r() * Math.PI * 2, s = 0.3 + r() * 1.1;
     d.copy(OCEAN_B).addScaledVector(t1, Math.cos(a) * s).addScaledVector(t2, Math.sin(a) * s).normalize();
+    // (Deep water all round, for the hammerhead's whole length, whichever way it heads.)
     if (WORLD_B.height(d) > SEA - 5) continue;
+    let room = true;
+    for (let j = 0; j < 8 && room; j++) {
+      const e = d.clone().addScaledVector(t1, (Math.cos(j * 0.785) * 14) / PLANET.radius).addScaledVector(t2, (Math.sin(j * 0.785) * 14) / PLANET.radius).normalize();
+      room = WORLD_B.height(e) < SEA - 5;
+    }
+    if (!room || PORTALS_B.some((Q) => Q.covers(d, SEA_PORTAL + 20))) continue;
     if (ISLES_B.some((I) => d.angleTo(I.d) * PLANET.radius < I.r * 2.5)) continue;
     if (away && d.angleTo(away) < apart) { if (d.angleTo(away) > bestA) { bestA = d.angleTo(away); best = d.clone(); } continue; }
     return d.clone();
@@ -263,8 +271,8 @@ if (typeof window !== 'undefined') window.crocHomes = () => CROC_HOMES.map((d) =
  * shallows too) or up to 5 m out of it on land; the others never into it, nor into water another
  * crocodile is in. (Land is open to them.)
  */
-function mayGo(c, dir) {
-  if (c.kind === 'sea') return PLANET.height(dir) < SEA + 0.5; // (its world's water and the wet sand only: it stays in the water: user)
+function mayGo(c, dir, heading = c.heading) {
+  if (c.kind === 'sea') return PLANET.height(dir) < SEA - SEA_DEEP && seaWorst(c, dir, heading) < SEA - SEA_EDGE && (!c.lake || dir.angleTo(c.lake) * R < LAKE_REACH); // (the lake's one: its lake only) // (now a hammerhead: only water deep enough for it (user), never the shallows or land)
   if (c.kind === 'giant') return c.pool.near(dir);
   const b = POOL.body(dir);
   if (b < 0 || b === POOL.body(c.dir)) return !giantWater(b);
@@ -275,6 +283,66 @@ function mayGo(c, dir) {
  * animations look reasonable): no steeper than SEA_GRADE across its body, fore and aft and side to side.
  */
 const SEA_INLAND = 30; // m: no farther from the water than this (user)
+const SEA_DEEP = 5; // m: the hammerhead's least depth of water
+// A smaller hammerhead in the new world's biggest lake, out of the big one's reach (user): less aggressive
+// (it hunts only a bird within LAKE_SENSE of it, and at LAKE_PACE of the big one's pace; else it roams
+// its lake) but as deadly.
+const LAKE_B = new THREE.Vector3(-0.54724, 0.74244, 0.38642).normalize(); // (the lake's deepest middle, 9 m)
+const LAKE_REACH = 60, LAKE_SIZE = 0.5 / 1.2, LAKE_SENSE = 50, LAKE_PACE = 0.6; // m, of the big one, m, of its pace
+// A real shark never touches anything hard (user): the water must be SEA_DEEP deep this far beyond its
+// nose, tail and flanks, it keeps SEA_FLOOR above the seabed under its whole length, and well off the openings.
+const SEA_ROOM = 2, SEA_FLOOR = 1.5, SEA_PORTAL = 5; // m
+const SEA_EDGE = 3.5; // m: the least depth that far beyond its nose, tail and flanks (under its middle, SEA_DEEP)
+// (Its body, in the crocodile model's cm it stands in for: nose, tail, flanks, the hammer; its belly 45 below the origin.)
+const SHARK_POINTS = [[186, 0], [100, 78], [100, -78], [0, 60], [0, -60], [-110, 0], [-220, 0], [0, 0]];
+const SHARK_BREACH = 0.6; // m: the most it rises over the water, striking
+const SHARK_BELLY = 45, SHARK_BACK = 60; // (cm: its belly below its origin, its back (not the fin) above)
+const _sr = new THREE.Vector3(), _sq = new THREE.Vector3();
+// The new world's rocks standing low (in the water or at its edge), as 2 m cells within SEA_ROOM of one:
+// they count as ground to it (user: it climbed onto one). Made once, the first time it's needed there.
+let ROCK_CELLS = null;
+const rockKey = (x, y, z) => `${Math.floor(x / 2)},${Math.floor(y / 2)},${Math.floor(z / 2)}`;
+function rockCells() {
+  if (ROCK_CELLS || WORLDS.bird !== WORLD_B) return ROCK_CELLS;
+  ROCK_CELLS = new Set();
+  rocksNear(new THREE.Vector3(), 1e9, (rock, c) => {
+    if (c.length() > R + rock.size + 2) return; // (up on land: the ground there keeps it off already)
+    const reach = rock.size + SEA_ROOM;
+    for (let x = c.x - reach; x <= c.x + reach + 2; x += 2) for (let y = c.y - reach; y <= c.y + reach + 2; y += 2) for (let z = c.z - reach; z <= c.z + reach + 2; z += 2) ROCK_CELLS.add(rockKey(x, y, z));
+  });
+  return ROCK_CELLS;
+}
+/** The highest ground (or opening) near the hammerhead's body, were it at dir heading this way. */
+function seaWorst(c, dir, heading, margin = SEA_ROOM) {
+  const s = SCALE * c.size;
+  _sr.crossVectors(dir, heading).normalize();
+  let worst = -Infinity, near = 0;
+  for (const [along, side] of SHARK_POINTS) {
+    const a = along * s + Math.sign(along) * margin, b = side * s + Math.sign(side) * margin;
+    _sq.copy(dir).addScaledVector(heading, a / R).addScaledVector(_sr, b / R).normalize();
+    worst = Math.max(worst, PLANET.height(_sq));
+    const rc = margin > 0 && rockCells();
+    if (rc && rc.has(rockKey(_sq.x * R, _sq.y * R, _sq.z * R))) near++; // (a rock: as bad as an opening)
+    // (An opening counts as ground rising the nearer it is, so that backing away from one always helps.)
+    // (The opening and its rim, as world.js covers() tells them, with SEA_PORTAL to spare: no closer.)
+    // (Counted over its body, so that easing away from one always helps.)
+    if (margin > 0) for (const Q of PORTALS_B) if (Q.covers(_sq, SEA_PORTAL)) near++;
+  }
+  return near ? Math.max(worst, SEA + near) : worst;
+}
+// The bird out of its reach on land: it keeps near, roaming the deep water off that shore (user), from
+// spot to spot within SEA_PATROL of the water nearest the bird, at SEA_ROAM (before SEA_PACE).
+const SEA_PATROL = 30, SEA_ROAM = 1.6, SEA_PATROL_TIME = 14;
+function patrolSpot(c, at) {
+  const t1 = _sr.set(0, 1, 0).cross(at).normalize(), t2 = new THREE.Vector3().crossVectors(at, t1);
+  for (let k = 0; k < 30; k++) {
+    const a = c.r() * Math.PI * 2, m = 10 + c.r() * (SEA_PATROL - 10);
+    const d = at.clone().addScaledVector(t1, (Math.cos(a) * m) / R).addScaledVector(t2, (Math.sin(a) * m) / R).normalize();
+    const h = new THREE.Vector3().subVectors(d, c.dir); h.addScaledVector(d, -h.dot(d));
+    if (h.lengthSq() > 1e-10 && mayGo(c, d, h.normalize())) return d;
+  }
+  return at.clone();
+}
 /** The water nearest dir (within SEA_INLAND + a little): how far, and where (remembered by 4 m squares). */
 const WATER_NEAR = new Map();
 const _wn = new THREE.Vector3(), _w1 = new THREE.Vector3(), _w2 = new THREE.Vector3();
@@ -283,7 +351,8 @@ function waterNear(dir) {
   let v = WATER_NEAR.get(key);
   if (v) return v;
   v = { dist: Infinity, at: null };
-  if (PLANET.height(dir) < SEA + 0.5) v = { dist: 0, at: dir.clone() };
+  const open = (d) => PLANET.height(d) < SEA - SEA_DEEP && !PORTALS_B.some((Q) => Q.covers(d, SEA_PORTAL + 10)); // (deep water for the hammerhead, not an opening's pond)
+  if (open(dir)) v = { dist: 0, at: dir.clone() };
   else {
     _w1.set(0, 1, 0).cross(dir); if (_w1.lengthSq() < 1e-6) _w1.set(1, 0, 0).cross(dir);
     _w1.normalize(); _w2.crossVectors(dir, _w1);
@@ -292,7 +361,7 @@ function waterNear(dir) {
       for (let a = 0; a < n; a++) {
         const t = (a / n) * Math.PI * 2;
         _wn.copy(dir).addScaledVector(_w1, (Math.cos(t) * m) / R).addScaledVector(_w2, (Math.sin(t) * m) / R).normalize();
-        if (PLANET.height(_wn) < SEA - 1) { v = { dist: m, at: _wn.clone() }; break; } // (water it can float in)
+        if (open(_wn)) { v = { dist: m, at: _wn.clone() }; break; } // (water it can swim in)
       }
     }
   }
@@ -452,7 +521,7 @@ const CLEAR_OF_BIRD = 0.4; // ...and this far from the bird
 /** A fresh start somewhere else: the middle of another stretch of water, away from the bird. */
 function relocate(c, birdDir) {
   if (c.kind === 'sea') {
-    c.home = seaSpot(c.r, birdDir, SEA_CLEAR);
+    c.home = c.lake ? c.lake.clone() : seaSpot(c.r, birdDir, SEA_CLEAR);
     c.dir.copy(c.home); c.tilt.copy(c.dir); c.base = undefined; c.speed = 0; c.y = LURK_Y;
     c.mode = 'stalk'; c.timer = 0; c.prey = null;
     return true;
@@ -651,19 +720,29 @@ function Croc({ croc }) {
     root.updateMatrixWorld(true);
     const head = root.getObjectByName('Head');
     const mouthLocal = head.worldToLocal(new THREE.Vector3(0, 40, 160));
-    const held = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 1, 0), new THREE.Vector3(1, 0, 0)))
-      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), 1.3));
+    // (Level, its back up (user: not on its side, its wings out of the head): one wing inside the head, hidden
+    // (Bird.jsx), the other out past the snout, beating.)
+    const held = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 1, 0), new THREE.Vector3(1, 0, 0)));
     const holdLocal = head.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(held);
     actions.lurk.play();
+    croc.anim = 'lurk';
+    // (Drawn as something else, the hammerhead (SharkBody): its own body unseen, still moving and biting.)
+    if (croc.hidden) root.traverse((o) => { if (o.isMesh) o.visible = false; });
+    if (croc.hidden) {
+      // (The hammerhead's mouth instead, under its head behind the hammer (its lower jaw, measured in the
+      // model, carried into these cm by SHARK_AT and SHARK_FIT): fixed to the body, not the unseen head.)
+      return { root, mixer, actions, current: 'lurk', head: root, mouthLocal: new THREE.Vector3(0, 4, 139), holdLocal: held, sections: crossSections(root, SCALE * croc.size) };
+    }
     return { root, mixer, actions, current: 'lurk', head, mouthLocal, holdLocal, sections: crossSections(root, SCALE * croc.size) };
   }, [scene, animations, croc]);
   useEffect(() => () => inst.mixer.stopAllAction(), [inst]);
 
-  const tmp = useMemo(() => ({ up: new THREE.Vector3(), to: new THREE.Vector3(), right: new THREE.Vector3(), m: new THREE.Matrix4(), next: new THREE.Vector3(), snout: new THREE.Vector3(), bird: new THREE.Vector3(), fa: new THREE.Vector3(), fb: new THREE.Vector3(), n: new THREE.Vector3(), fwd: new THREE.Vector3(), pitch: new THREE.Quaternion() }), []);
+  const tmp = useMemo(() => ({ up: new THREE.Vector3(), to: new THREE.Vector3(), right: new THREE.Vector3(), m: new THREE.Matrix4(), next: new THREE.Vector3(), snout: new THREE.Vector3(), bird: new THREE.Vector3(), fa: new THREE.Vector3(), fb: new THREE.Vector3(), fn: new THREE.Vector3(), n: new THREE.Vector3(), fwd: new THREE.Vector3(), pitch: new THREE.Quaternion() }), []);
 
   const play = (name, rate = 1, fade = 0.3) => {
     const a = inst.actions[name];
     a.setEffectiveTimeScale(rate);
+    croc.anim = name; croc.animRate = rate;
     if (inst.current === name) return;
     a.reset().play();
     inst.actions[inst.current].crossFadeTo(a, fade, false);
@@ -682,7 +761,7 @@ function Croc({ croc }) {
     const kd = c.kind === 'sea' ? 1 : k; // (the water it needs to swim, or go under: the sea crocodile's ocean is only 9 m deep, so it swims and dives at the others' depths)
     // (The sea crocodile, though, walks wherever it can stand, as the others do at their size: user.)
     const swimming = depth > SWIM_DEPTH * (c.kind === 'sea' ? k : kd);
-    const wading = c.kind === 'sea' && !swimming; // (on the bottom, in the shallows or on land)
+    const wading = false; // (once the sea crocodile, on the bottom in the shallows or on land; the hammerhead never: it swims)
     c.land = !swimming;
 
     // The bird: it always knows where it is. Its distance across the planet, and whether it is low
@@ -802,9 +881,11 @@ function Croc({ croc }) {
         // (Only at a bird in front of it, within LUNGE_ARC either side: one behind it has to come round
         // to first, swimming round in a curve: it can't spin round in its lunge: user.)
         const inFront = to.copy(bird).sub(c.dir).addScaledVector(c.dir, -to.dot(c.dir)).normalize().dot(c.heading) > Math.cos(LUNGE_ARC);
-        if (dist < LUNGE_RANGE * k && inFront && (c.kind !== 'wanderer' || c.sees) && roused) {
+        // (The hammerhead strikes only at a bird over the water: user, it rose up after one on land.)
+        const reachable = c.kind !== 'sea' || (PLANET.height(bird) < SEA && !p.onRock); // (not on a rock either: user)
+        if (dist < LUNGE_RANGE * k && inFront && (c.kind !== 'wanderer' || c.sees) && roused && reachable) {
           // In range: it always strikes.
-          c.mode = 'lunge'; c.timer = 0; c.bitten = false; c.lungeInWater = swimming;
+          c.mode = 'lunge'; c.timer = 0; c.bitten = false; c.lungeInWater = swimming || c.kind === 'sea';
           // Bursting up out of the water.
           if (swimming) emitSplash(snout.copy(c.dir).addScaledVector(c.heading, (SNOUT * k * 0.6) / R).setLength(R).add(PLANET.center), up, 14 * k);
         }
@@ -815,12 +896,20 @@ function Croc({ croc }) {
       // The sea crocodile, the bird farther inland than it goes: back to the water's edge, to wait there.
       // (In the water it comes as near as the water lets it, and waits there; on land, it turns back.)
       const wn = c.kind === 'sea' && alive ? waterNear(bird) : null;
-      c.holdWater = !!wn && wn.dist > 0; // (the bird on land: it comes to the water nearest it, and strikes from there if it can reach)
-      if (c.holdWater && wn.at) {
-        const there = wn.at.angleTo(c.dir) * R < 6;
-        goal = there ? bird : wn.at; // (the water nearest the bird: there it waits, facing it)
-        speed = there ? 0 : Math.max(speed, SEA_CRUISE);
-      }
+      const far = c.calm && dist > LAKE_SENSE; // (the lake's one, the bird too far off: it roams its lake)
+      c.holdWater = far || (!!wn && wn.dist > 0); // (the bird on land: it comes to the water nearest it, and strikes from there if it can reach)
+      // (No open water near the bird at all, or none it can get to: it roams where it got to.)
+      const at = wn?.at && (!c.lake || wn.at.angleTo(c.lake) * R < LAKE_REACH) ? wn.at : null;
+      const anchor = c.holdWater ? (far ? c.lake : at ?? (c.anchor ??= c.dir.clone())) : (c.anchor = null);
+      if (c.holdWater && anchor) {
+        // (The hammerhead: roaming the deep water near it, never waiting still (user).)
+        c.patrolT = (c.patrolT ?? 0) - dt;
+        if (!c.patrol || c.patrolT <= 0 || c.patrol.angleTo(c.dir) * R < 8 || c.patrol.angleTo(anchor) * R > SEA_PATROL + 10) {
+          c.patrol = patrolSpot(c, anchor); c.patrolT = SEA_PATROL_TIME;
+        }
+        goal = c.patrol;
+        speed = anchor.angleTo(c.dir) * R > SEA_PATROL + 10 ? Math.max(speed, SEA_CRUISE) : SEA_ROAM;
+      } else c.patrol = null;
     } else if (c.mode === 'lunge') {
       c.timer += dt;
       if (alive) { goal = bird; speed = 1.5 * LUNGE_PACE; }
@@ -941,7 +1030,7 @@ function Croc({ croc }) {
     }
     if (c.kind === 'wanderer' && c.mode !== 'lunge') speed *= CALM;
     if (c.kind === 'giant' && c.mode !== 'lunge') speed *= GIANT_PACE;
-    if (c.kind === 'sea' && c.mode !== 'lunge') speed *= SEA_PACE;
+    if (c.kind === 'sea' && c.mode !== 'lunge') speed *= SEA_PACE * (c.calm ? LAKE_PACE : 1);
     // (Got as near as it can: it stops and waits a moment before trying again, rather than treading on the spot.)
     const held = c.kind === 'sea' && c.mode !== 'lunge' && (c.heldT = (c.heldT ?? 0) - dt) > 0;
     if (held) speed = 0;
@@ -953,21 +1042,37 @@ function Croc({ croc }) {
     if (c.speed > 0.01) {
       next.copy(c.dir).addScaledVector(c.heading, (c.speed * dt) / R).normalize();
       if (c.mode === 'wander' && swimming && depthAt(next) < SWIM_DEPTH) { c.speed = 0; c.wanderT = 0; } // (wandering, it keeps to the water)
-      else if (!mayGo(c, next) && !(c.kind === 'sea' && !mayGo(c, c.dir))) { // (the sea crocodile, somewhere it shouldn't be (pressed against a trunk): free to step out)
+      else if (!mayGo(c, next) && !(c.kind === 'sea' && !mayGo(c, c.dir) && seaWorst(c, next, c.heading) <= seaWorst(c, c.dir, c.heading) && PLANET.height(next) <= PLANET.height(c.dir))) { // (the hammerhead, in water too shallow for it: free only to make for deeper)
         // The sea crocodile, at ground too steep for it: it bends round it, along the foot of the slope,
         // rather than stopping dead and starting again (which flicked its legs): user.
         let way = null;
         if (c.kind === 'sea') {
-          for (let a = 1; a <= 8 && !way; a++) {
-            const w = tmp.fb.copy(c.heading).applyAxisAngle(up, (a % 2 ? 1 : -1) * Math.ceil(a / 2) * 0.35);
-            if (mayGo(c, next.copy(c.dir).addScaledVector(w, (c.speed * dt) / R).normalize())) way = w;
+          // (The hammerhead: of the ways open to it all round, the one nearest where it means to go, looking
+          // 2 m ahead along each; turning on the spot if it must, as a shark can.)
+          const want = goal && to.lengthSq() > 0.5 ? to : c.heading;
+          let best = -Infinity;
+          for (let a = 1; a < 24; a++) {
+            const w = tmp.fn.copy(c.heading).applyAxisAngle(up, (a * Math.PI * 2) / 24);
+            const score = w.dot(want);
+            if (score > best && mayGo(c, next.copy(c.dir).addScaledVector(w, 2 / R).normalize(), w)) { best = score; way = (way ?? tmp.fb).copy(w); }
           }
+          if (!way) {
+            // (None open: somewhere it shouldn't be, its nose swung over the shallows as it turned. The way
+            // out to open water soonest: where its body would have the most water round it.)
+            let low = Infinity;
+            for (let a = 0; a < 24; a++) {
+              const w = tmp.fn.copy(c.heading).applyAxisAngle(up, (a * Math.PI * 2) / 24);
+              const h = seaWorst(c, next.copy(c.dir).addScaledVector(w, 2 / R).normalize(), w) + 0.3 * (1 - w.dot(want));
+              if (h < low) { low = h; way = (way ?? tmp.fb).copy(w); }
+            }
+          }
+          next.copy(c.dir).addScaledVector(way, (Math.max(c.speed, 0.8) * dt) / R).normalize();
         }
         if (way) {
           c.dir.copy(next);
           c.heading.lerp(way, 1 - Math.exp(-6 * dt));
           tangent(c.heading, c.dir);
-        } else if (c.kind === 'sea') { c.speed *= Math.exp(-6 * dt); c.heldT = 1; } // (boxed in: it slows to a stop, and waits)
+        } else if (c.kind === 'sea') { c.speed *= Math.exp(-6 * dt); c.heldT = 0.3; c.patrolT = 0; } // (boxed in: it slows to a stop, and (roaming) picks somewhere else to go)
         else { c.speed = 0; if (c.mode === 'wander') c.wanderT = 0; } // (the giant never leaves its pool; the others never enter it)
       }
       else {
@@ -1026,8 +1131,12 @@ function Croc({ croc }) {
     // Striking in the water it doesn't heave its body up out of it to reach a bird above its jaws:
     // the body stays down, and it tilts its head and front up instead (below, as a nose-up dip).
     const aim = c.aim ?? 0;
-    const lift = waterStrike ? Math.min(0, aim) : aim;
-    const target = wading ? ground + Math.max(0, lift) : Math.max(ground, R + c.y + lift); // (wading: its feet on the bottom)
+    // (The hammerhead rises to it only as it strikes (a bird over the water: no more), its jaws to the bird.)
+    const lift = c.kind === 'sea' ? (c.mode === 'lunge' ? aim : Math.min(0, aim)) : waterStrike ? Math.min(0, aim) : aim;
+    let target = wading ? ground + Math.max(0, lift) : Math.max(ground, R + c.y + lift); // (wading: its feet on the bottom)
+    // (The hammerhead: its belly kept SEA_FLOOR clear of the seabed under its whole length.)
+    // (And never so high its back leaves the water, whatever: at most its fin out.)
+    if (c.kind === 'sea') target = Math.min(c.mode === 'lunge' ? R + SHARK_BREACH : R - SHARK_BACK * SCALE * c.size, Math.max(target, PLANET.radius + seaWorst(c, c.dir, c.heading, 0) + SHARK_BELLY * SCALE * c.size + SEA_FLOOR));
     // On land it can't sink into the ground to bring its jaws down to a bird on it: what of its aim
     // the ground blocks, it makes up by dipping its head, nose down, for the snap.
     const blocked = wading ? -Math.min(0, aim) : target - (Math.max(ground, R + c.y) + Math.min(0, aim));
@@ -1069,8 +1178,13 @@ function Croc({ croc }) {
       const mouth = THREAT.mouth;
       mouth.pos ??= new THREE.Vector3();
       mouth.quat ??= new THREE.Quaternion();
-      mouth.pos.copy(inst.mouthLocal).applyMatrix4(inst.head.matrixWorld);
-      inst.head.getWorldQuaternion(mouth.quat).multiply(inst.holdLocal);
+      if (c.mouthBone) { // (the hammerhead: in its own jaws, SharkBody)
+        mouth.pos.copy(c.mouthBoneLocal).applyMatrix4(c.mouthBone.matrixWorld);
+        c.mouthBone.getWorldQuaternion(mouth.quat).multiply(c.mouthBoneHold);
+      } else {
+        mouth.pos.copy(inst.mouthLocal).applyMatrix4(inst.head.matrixWorld);
+        inst.head.getWorldQuaternion(mouth.quat).multiply(inst.holdLocal);
+      }
       mouth.active = true;
       mouth.owner = c;
     } else if (THREAT.mouth.active && THREAT.mouth.owner === c) THREAT.mouth.active = false; // (only the one holding the bird lets it go)
@@ -1136,21 +1250,136 @@ export function SeaCroc() {
     const c = makeCroc(home, 50, 'sea');
     c.slot = 0;
     ALL_CROCS.push(c);
-    if (new URLSearchParams(location.search).has('debug')) { window.seaCroc = c; window.seaWhy = (d) => ({ h: PLANET.height(d), ground: seaGround(d, c.size), water: waterNear(d).dist, trunks: clearOfTrunks(d, 0.6 * c.size), may: mayGo(c, d) }); } // (for tests)
+    if (new URLSearchParams(location.search).has('debug')) { window.seaCroc = c; window.seaWhy = (d) => ({ h: PLANET.height(d), ground: seaGround(d, c.size), water: waterNear(d).dist, trunks: clearOfTrunks(d, 0.6 * c.size), may: mayGo(c, d) }); window.seaWorstAt = (d, h) => seaWorst(c, d, h); } // (for tests)
     return c;
   }, []);
   useEffect(() => () => { const i = ALL_CROCS.indexOf(croc); if (i >= 0) ALL_CROCS.splice(i, 1); }, [croc]);
+  croc.hidden = true; // (a hammerhead now (user): SharkBody draws it)
+  if (!THREAT.sharks.includes(croc)) THREAT.sharks.push(croc); // (the wild dogs keep out of the water near it: user)
   return (
     <Suspense fallback={null}>
-      <SandSkin croc={croc} />
+      <Croc croc={croc} />
+      <SharkBody croc={croc} />
     </Suspense>
   );
 }
-/** The sea crocodile in its sand-coloured skin (user's texture, Crocodile_Albedo_Sand, at 1024). */
-function SandSkin({ croc }) {
-  const sand = useTexture(`${BASE}models/crocodile_albedo_brown.jpg`);
-  useMemo(() => { sand.colorSpace = THREE.SRGBColorSpace; sand.anisotropy = 4; croc.skin = sand; }, [sand, croc]);
-  return <Croc croc={croc} />;
+THREAT.sharks ??= [];
+/** The smaller hammerhead in the new world's biggest lake (LAKE_B). */
+export function LakeShark() {
+  const croc = useMemo(() => {
+    const c = makeCroc(LAKE_B.clone(), 51, 'sea');
+    c.size = SEA_SIZE * LAKE_SIZE; c.lake = LAKE_B; c.calm = true; c.slot = 1;
+    ALL_CROCS.push(c);
+    if (new URLSearchParams(location.search).has('debug')) window.lakeShark = c; // (for tests)
+    return c;
+  }, []);
+  useEffect(() => () => { const i = ALL_CROCS.indexOf(croc); if (i >= 0) ALL_CROCS.splice(i, 1); const j = THREAT.sharks.indexOf(croc); if (j >= 0) THREAT.sharks.splice(j, 1); }, [croc]);
+  croc.hidden = true;
+  if (!THREAT.sharks.includes(croc)) THREAT.sharks.push(croc);
+  return (
+    <Suspense fallback={null}>
+      <Croc croc={croc} />
+      <SharkBody croc={croc} />
+    </Suspense>
+  );
 }
+/**
+ * The new world's sea hunter, drawn as a hammerhead (user's model, built to public/models/hammerhead.glb:
+ * Idle, SlowSwim, Swim, Attack, Attack2, Eat), the same length as the crocodile it stands in for: it
+ * rides on the unseen crocodile (Croc, croc.hidden), nose to nose and centred on it, and swims, attacks
+ * and eats as that one lurks, swims, bites and carries.
+ */
+const _sun = new THREE.Vector3();
+const SHARK_EYE = '#ffd21a', SHARK_EYE_GLOW = 30; // (yellow, and dimmer than the crocodiles' eyes: user)
+const SHARK_URL = `${BASE}models/hammerhead.glb`;
+// (In the crocodile model's own units (cm, facing +z, its nose at z 186, 406 long; centred at y 30):
+// the shark is 5.81 m long, its nose at z 2.05, its middle at y 1.15.)
+const SHARK_BELLY_GLOW = 0.06; // (very, very faint: user)
+const SHARK_FIT = 406 / 5.81, SHARK_AT = [0, 30 - 1.15 * SHARK_FIT, 186 - 2.05 * SHARK_FIT];
+const SHARK_ANIM = { lurk: 'SlowSwim', idle: 'Idle', swim: 'Swim', walk: 'Swim', trot: 'Swim', run: 'Swim' };
+function SharkBody({ croc }) {
+  const { scene, animations } = useGLTF(SHARK_URL);
+  const inst = useMemo(() => {
+    const root = cloneSkinned(scene);
+    root.scale.setScalar(SHARK_FIT);
+    root.position.set(...SHARK_AT);
+    root.traverse((o) => { if (o.isMesh) { o.frustumCulled = false; o.castShadow = false; } });
+    const mixer = new THREE.AnimationMixer(root), actions = {};
+    for (const source of animations) {
+      // (A copy, each track with times of its own: the loaded ones share one list of times, and are shared
+      // by every copy of the model.)
+      const clip = source.clone();
+      // (The clips carry a shift of the root bone that would lift the body off its place: kept at rest.)
+      clip.tracks = clip.tracks.filter((t) => t.name !== 'BN_Root.position');
+      // (Each clip's keys start where it sat on the source file's timeline, seconds in: held still till then.
+      // Brought back to start at 0.)
+      const start = Math.min(...clip.tracks.map((t) => t.times[0]));
+      for (const t of clip.tracks) t.shift(-start);
+      clip.resetDuration();
+      const a = mixer.clipAction(clip), name = clip.name.replace(/_Shark$/, '');
+      if (/Attack|Spin/.test(name)) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
+      actions[name] = a;
+    }
+    actions.SlowSwim.play();
+    // Its white underside glows the faintest blue (user): where its skin's colour is pale, a little blue light.
+    root.traverse((o) => {
+      if (!o.isMesh || !o.material.map) return;
+      const m = o.material = o.material.clone();
+      m.onBeforeCompile = (sh) => {
+        sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+          { vec3 skin = texture2D( map, vMapUv ).rgb;
+            totalEmissiveRadiance += vec3( 0.25, 0.55, 1.0 ) * ${SHARK_BELLY_GLOW.toFixed(3)} * smoothstep( 0.3, 0.7, dot( skin, vec3( 0.299, 0.587, 0.114 ) ) ); }`);
+      };
+      m.customProgramCacheKey = () => 'sharkBelly';
+    });
+    // Its eyes glow yellow at night (user: less than the crocodiles' 90, SHARK_EYE_GLOW): a
+    // small lamp at each tip of the hammer (where the model's eyes are, measured), fixed to the head.
+    root.updateMatrixWorld(true);
+    const head = root.getObjectByName('BN_Head_00_2');
+    const eyeMat = new THREE.MeshStandardMaterial({ color: '#000000', emissive: new THREE.Color(SHARK_EYE), emissiveIntensity: 0 });
+    const eyeGeo = new THREE.SphereGeometry(1, 10, 6);
+    for (const side of [1, -1]) {
+      const eye = new THREE.Mesh(eyeGeo, eyeMat);
+      eye.position.copy(head.worldToLocal(root.localToWorld(new THREE.Vector3(1.1 * side, 0.89, 1.68))));
+      eye.scale.setScalar((0.03 * SHARK_FIT) / head.getWorldScale(new THREE.Vector3()).x);
+      eye.frustumCulled = false;
+      head.add(eye);
+    }
+    const out = { root, mixer, actions, current: 'SlowSwim', parent: null, eyeMat };
+    croc.shark = out; // (for tests)
+    return out;
+  }, [scene, animations]);
+  useEffect(() => () => { inst.mixer.stopAllAction(); inst.root.parent?.remove(inst.root); }, [inst]);
+  useFrame((_, rawDt) => {
+    if (THREAT.paused || WORLDS.bird !== croc.world) return;
+    if (croc.obj && inst.parent !== croc.obj) {
+      croc.obj.add(inst.root); inst.parent = croc.obj;
+      // Its catch held in its own jaws, fixed to its head (so it turns with it as it spins): the mouth and
+      // the hold as Croc has them on the body, worked out now in the rest pose, carried onto the head.
+      croc.obj.updateMatrixWorld(true);
+      const head = inst.root.getObjectByName('BN_Head_00_2');
+      const held = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 1, 0), new THREE.Vector3(1, 0, 0)));
+      croc.mouthBone = head;
+      croc.mouthBoneLocal = head.worldToLocal(new THREE.Vector3(0, 4, 139).applyMatrix4(croc.obj.matrixWorld));
+      croc.mouthBoneHold = head.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(croc.obj.getWorldQuaternion(new THREE.Quaternion())).multiply(held);
+    }
+    // Its catch: a spin with it (user), then away at a swim.
+    inst.carryT = croc.mode === 'carry' ? (inst.carryT ?? -1) < 0 ? 0 : inst.carryT + Math.min(rawDt, 0.1) : -1;
+    // Striking: one of its three attacks, chosen afresh each strike (user: variety).
+    const biting = croc.anim === 'bite' || croc.anim === 'landbite';
+    if (biting && !inst.wasBiting) inst.attack = ['Attack', 'Attack2', 'Attack3'][Math.floor(Math.random() * 3)];
+    inst.wasBiting = biting;
+    const name = croc.mode === 'carry' ? (inst.carryT < inst.actions.Spin.getClip().duration ? 'Spin' : 'Swim') : biting ? inst.attack : SHARK_ANIM[croc.anim] || 'Swim';
+    const a = inst.actions[name];
+    if (inst.current !== name) { a.reset().play(); inst.actions[inst.current].crossFadeTo(a, /Attack/.test(name) ? 0.15 : 0.5, false); inst.current = name; }
+    a.setEffectiveTimeScale(name === 'Swim' ? THREE.MathUtils.clamp(croc.animRate ?? 1, 0.6, 1.6) : 1);
+    inst.mixer.update(Math.min(rawDt, 0.1));
+    // (Night where it is: the sun below its horizon, fading in through dusk.)
+    const sunUp = sunDirectionAt(WORLD_TIME.t, _sun).dot(croc.dir);
+    inst.eyeMat.emissiveIntensity = SHARK_EYE_GLOW * (1 - THREE.MathUtils.smoothstep(sunUp, -0.1, 0.05));
+  });
+  return null;
+}
+useGLTF.preload(SHARK_URL);
 
 useGLTF.preload(MODEL_URL);
