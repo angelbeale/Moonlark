@@ -249,10 +249,10 @@ function shoreShape(h, d, k = 1) {
  * own by band m up or down), so it shelves gently into the sea as beach; and its cliffs climb only
  * cliff of the height they do here. Same as SHORE_GLSL's shoreShapeB.
  */
-function shoreShapeB(h, d) {
-  const c = shoreType(d).cliff, a = Math.abs(h);
+function shoreShapeB(h, d, calm = 0) {
+  const c = shoreType(d).cliff * (1 - calm), a = Math.abs(h);
   if (a < BEACH_B.band) h *= 1 - (1 - c) * BEACH_B.flat * (1 - step01(a, 0, BEACH_B.band));
-  return shoreShape(h, d, BEACH_B.cliff);
+  return shoreShape(h, d, BEACH_B.cliff * (1 - calm));
 }
 /** The planet's ground as the waves and shores make it (before the giant's pond is deepened). */
 const rawHeight = (d) => shoreShape(PLANET_BASE_HEIGHT + sumWaves(PLANET_WAVES, d), d);
@@ -712,6 +712,7 @@ export const PLANET_B_WAVES = [...makeWaves(B_SEEDS[0], 18, 3, 1.1, 4.8), ...mak
  */
 export const OCEAN_B = new THREE.Vector3(-0.328, -0.602, 0.728).normalize(); // (the side away from where J brings you up)
 export const OCEAN_DROP = 9, OCEAN_EASE = [-0.15, 0.35]; // m; dot(d, OCEAN_B) over which it sinks
+const ISLE_WIDEN = 1.6, ISLE_LOWER = 0.6;
 export const ISLES_B = (() => {
   const r = rng(4747), out = [];
   const t1 = new THREE.Vector3(0, 1, 0).cross(OCEAN_B).normalize(), t2 = OCEAN_B.clone().cross(t1);
@@ -729,8 +730,39 @@ export const ISLES_B = (() => {
   out[4].wob = [[2, 0.25, 3.3], [3, 0.14, 0.9], [4, 0.12, 5.2]];
   for (const I of out) if (I.wob) { I.t1 = new THREE.Vector3(0, 1, 0).cross(I.d).normalize(); I.t2 = I.d.clone().cross(I.t1); }
   out[2].top = out[3].top = 0.3; out[2].kind = out[3].kind = 'sand';
+  // (2 and 3 (user: two circles side by side, abnormal): one patch of sand, 2, its shore wandering;
+  // 3 just under the water, a sandy shallow off it.)
+  out[2].wob = [[2, 0.2, 1.2], [3, 0.15, 2.6], [5, 0.08, 0.3]]; out[3].top = -0.35;
+  { const I = out[2]; I.t1 = new THREE.Vector3(0, 1, 0).cross(I.d).normalize(); I.t2 = I.d.clone().cross(I.t1); }
+  // (0, 5 and 6, the big ones (user: steep walls, abnormal; blend in with the land round about): wider
+  // and lower, rising gently out of the sea.)
+  for (const i of [0, 5, 6]) { out[i].r *= ISLE_WIDEN; out[i].a *= ISLE_LOWER; }
   return out;
 })();
+/*
+ * Round the ocean's islands their shores are beach, not cliff (user: a ring of cliff round each one
+ * looked like a wall): the shore's cliff eased away within ISLE_CALM of their radii. Planet.jsx's water
+ * shader has the same (ISLE_SHORE_GLSL).
+ */
+const ISLE_CALM = [1.6, 2.6];
+function isleCalm(d) {
+  let calm = 0;
+  for (const I of ISLES_B) calm = Math.max(calm, 1 - step01(Math.acos(Math.min(1, d.dot(I.d))) * PLANET_RADIUS / I.r, ISLE_CALM[0], ISLE_CALM[1]));
+  return calm;
+}
+export const ISLE_SHORE_GLSL = /* glsl */ `
+float isleCalmB( vec3 d ) {
+  float calm = 0.0;
+${ISLES_B.map((I) => `  calm = max( calm, 1.0 - smoothstep( ${ISLE_CALM[0].toFixed(3)}, ${ISLE_CALM[1].toFixed(3)}, acos( min( 1.0, dot( d, vec3( ${I.d.toArray().map((x) => x.toFixed(6)).join(', ')} ) ) ) ) * ${(PLANET_RADIUS / I.r).toFixed(4)} ) );`).join('\n')}
+  return calm;
+}
+float shoreShapeIsleB( float h, vec3 d ) { // (world.js shoreShapeB, with isleCalm)
+  float k = 1.0 - isleCalmB( d );
+  float c = shoreCliff( d ) * k, a = abs( h );
+  if ( a < ${BEACH_B.band.toFixed(3)} ) h *= 1.0 - ( 1.0 - c ) * ${BEACH_B.flat.toFixed(3)} * ( 1.0 - smoothstep( 0.0, ${BEACH_B.band.toFixed(3)}, a ) );
+  return shoreShapeK( h, d, ${BEACH_B.cliff.toFixed(3)} * k );
+}
+`;
 function oceanB(d) {
   let h = -OCEAN_DROP * step01(d.dot(OCEAN_B), OCEAN_EASE[0], OCEAN_EASE[1]);
   for (const I of ISLES_B) {
@@ -776,7 +808,7 @@ function isletB(h, d) {
   const q = m / (I.r * k), dome = I.top * (1 - q * q);
   return THREE.MathUtils.lerp(h, Math.max(dome, Math.min(h, I.under)), 1 - step01(m, I.reach, I.fade));
 }
-const rawHeightB = (d) => isletB(isleCapB(shoreShapeB(PLANET_BASE_HEIGHT + sumWaves(PLANET_B_WAVES, d) + oceanB(d), d), d), d);
+const rawHeightB = (d) => isletB(isleCapB(shoreShapeB(PLANET_BASE_HEIGHT + sumWaves(PLANET_B_WAVES, d) + oceanB(d), d, isleCalm(d)), d), d);
 
 // The openings: one in each large pond, paired largest with largest; each pair with its own shape.
 // (Paired roomiest with roomiest, so each pair is as big as it can be.)

@@ -25,7 +25,7 @@ import {
 } from './world.js';
 import { shoreType } from './world.js';
 import { WAKE_GLSL, wakePlanet, CROC_WAKE_GLSL, crocBody, crocTrailPts } from './wake.js';
-import { MOONS, MOON_B, MOON_B2, MOON_B3, DEBRIS_B, WORLDS, OCEAN_B, OCEAN_DROP, OCEAN_EASE, ISLES_B, ISLE_DOME, ISLET_B, DEEPEN_TEXTURE, DEEPEN_SCALE, WORLD_A, WORLD_B, PLANET_B_WAVES, PLANET_BASE_HEIGHT } from './world.js';
+import { MOONS, MOON_B, MOON_B2, MOON_B3, DEBRIS_B, WORLDS, OCEAN_B, OCEAN_DROP, OCEAN_EASE, ISLES_B, ISLE_DOME, ISLET_B, ISLE_SHORE_GLSL, DEEPEN_TEXTURE, DEEPEN_SCALE, WORLD_A, WORLD_B, PLANET_B_WAVES, PLANET_BASE_HEIGHT } from './world.js';
 import { worldFlora } from './flora.js';
 import { loadBakedB } from './baked.js';
 
@@ -283,12 +283,13 @@ function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = fa
  * the sky reflected at grazing angles; and foam lapping along the shoreline.
  */
 /** The new world's ground height, for its sea's depth (as canopy.js cnpHeight is this world's). */
-const HEIGHT_B_GLSL = `float cnpHeightB( vec3 d ) {
+const HEIGHT_B_GLSL = `${ISLE_SHORE_GLSL}
+float cnpHeightB( vec3 d ) {
   float h = ${PLANET_BASE_HEIGHT.toFixed(6)};
 ${PLANET_B_WAVES.map((w) => `  h += ${w.a.toFixed(6)} * sin( d.x * ${w.kx.toFixed(6)} + d.y * ${w.ky.toFixed(6)} + d.z * ${w.kz.toFixed(6)} + ${w.p.toFixed(6)} );`).join('\n')}
   h -= ${OCEAN_DROP.toFixed(3)} * smoothstep( ${OCEAN_EASE[0].toFixed(3)}, ${OCEAN_EASE[1].toFixed(3)}, dot( d, vec3( ${OCEAN_B.toArray().map((x) => x.toFixed(6)).join(', ')} ) ) ); // (world.js oceanB)
 ${ISLES_B.map((I) => `  { float m = acos( min( 1.0, dot( d, vec3( ${I.d.toArray().map((x) => x.toFixed(6)).join(', ')} ) ) ) ) * ${(PLANET.radius / I.r).toFixed(4)}; if ( m < 3.0 ) h += ${I.a.toFixed(4)} * exp( -m * m ); }`).join('\n')}
-  h = shoreShapeB( h, d );
+  h = shoreShapeIsleB( h, d );
   { float cap = -1e9; float w = 0.0; // (world.js isleCapB)
 ${ISLES_B.filter((I) => I.top !== undefined).map((I) => `    { float m = acos( min( 1.0, dot( d, vec3( ${I.d.toArray().map((x) => x.toFixed(6)).join(', ')} ) ) ) ) * ${(PLANET.radius / I.r).toFixed(4)}; if ( m < 2.6 ) {${I.wob ? ` float th = atan( dot( d, vec3( ${I.t2.toArray().map((x) => x.toFixed(6)).join(', ')} ) ), dot( d, vec3( ${I.t1.toArray().map((x) => x.toFixed(6)).join(', ')} ) ) ); m /= 1.0${I.wob.map(([n, a, p]) => ` + ${a.toFixed(3)} * sin( ${n.toFixed(1)} * th + ${p.toFixed(3)} )`).join('')};` : ''} cap = max( cap, ${I.top.toFixed(3)} - ${ISLE_DOME.toFixed(3)} * m * m ); w = max( w, 1.0 - smoothstep( 2.0, 2.6, m ) ); } }`).join('\n')}
     h = mix( h, min( h, cap ), w ); }

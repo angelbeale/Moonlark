@@ -120,7 +120,7 @@ function seaSpot(r, away, apart = 0.6, self = null) {
       room = WORLD_B.height(e) < SEA - 5;
     }
     if (!room || PORTALS_B.some((Q) => Q.covers(d, SEA_PORTAL + 20))) continue;
-    if (self && (THREAT.sharks ?? []).some((o) => o !== self && o.world === self.world && o.dir.angleTo(d) * R < (o.avoid ? AVOID_SMALL : AVOID_BIG) + 15)) continue; // (a little one's: clear of the others)
+    if (self && (THREAT.sharks ?? []).some((o) => o !== self && !o.lake && o.world === self.world && o.dir.angleTo(d) * R < (o.avoid ? AVOID_SMALL : AVOID_BIG) + 15)) continue; // (a little one's: clear of the others)
     if (ISLES_B.some((I) => d.angleTo(I.d) * PLANET.radius < I.r * 2.5)) continue;
     if (away && d.angleTo(away) < apart) { if (d.angleTo(away) > bestA) { bestA = d.angleTo(away); best = d.clone(); } continue; }
     return d.clone();
@@ -293,10 +293,26 @@ const LAKE_REACH = 60, LAKE_SIZE = 0.5 / 1.2, LAKE_SENSE = 50, LAKE_PACE = 0.6; 
 // Two more of that size in the ocean (user): they keep AVOID_BIG from the big one and AVOID_SMALL from
 // each other, and hunt only while it rains where the bird is (else they roam the ocean, moving on to a
 // new part of it every ROAM_MOVE s).
-const AVOID_BIG = 60, AVOID_SMALL = 30, ROAM_MOVE = 50; // m, m, s
+const AVOID_BIG = 60, AVOID_SMALL = 30, ROAM_MOVE = 50, CROWD_TIME = 8; // m, m, s, s
 // The little ones (smaller: they need less water) keep to the shallower inlets (user): water INLET deep,
 // INLET_FAR from the big one and INLET_APART from each other.
 const LITTLE_DEEP = 3.5, LITTLE_EDGE = 2.5, INLET = [3.5, 9], INLET_FAR = 90, INLET_APART = 40; // m
+/**
+ * The ocean's sharks hunt one at a time (user: never swimming together): whichever may hunt now (the
+ * big one always, the little ones in the rain) and is nearest the bird; it passes to another only when
+ * that one is SEA_SWITCH nearer. The rest keep to their own waters meanwhile.
+ */
+const SEA_HUNT = { active: null }, SEA_SWITCH = 20; // m
+function seaHunter(bird) {
+  const may = THREAT.sharks.filter((o) => o.kind === 'sea' && !o.lake && o.world === WORLDS.bird && (!o.rainOnly || o.raining));
+  if (!may.length) return (SEA_HUNT.active = null);
+  const dist = (o) => o.dir.angleTo(bird) * R;
+  let near = may[0];
+  for (const o of may) if (dist(o) < dist(near)) near = o;
+  const cur = SEA_HUNT.active;
+  if (!cur || !may.includes(cur) || dist(near) < dist(cur) - SEA_SWITCH) SEA_HUNT.active = near;
+  return SEA_HUNT.active;
+}
 function inletSpot(c) {
   const t1 = new THREE.Vector3(0, 1, 0).cross(OCEAN_B).normalize(), t2 = OCEAN_B.clone().cross(t1), h = new THREE.Vector3();
   for (let k = 0; k < 300; k++) {
@@ -304,7 +320,7 @@ function inletSpot(c) {
     const d = OCEAN_B.clone().addScaledVector(t1, Math.cos(a) * s).addScaledVector(t2, Math.sin(a) * s).normalize();
     const depth = SEA - WORLD_B.height(d);
     if (depth < INLET[0] || depth > INLET[1]) continue;
-    if (THREAT.sharks.some((o) => o !== c && o.world === c.world && o.dir.angleTo(d) * R < (o.avoid ? INLET_APART : INLET_FAR))) continue;
+    if (THREAT.sharks.some((o) => o !== c && !o.lake && o.world === c.world && o.dir.angleTo(d) * R < (o.avoid ? INLET_APART : INLET_FAR))) continue;
     // (Room round it for its body, whichever way it lies.)
     let room = true;
     h.set(0, 1, 0).cross(d).normalize(); const h2 = d.clone().cross(h);
@@ -546,7 +562,7 @@ const CLEAR_OF_BIRD = 0.4; // ...and this far from the bird
 /** A fresh start somewhere else: the middle of another stretch of water, away from the bird. */
 function relocate(c, birdDir) {
   if (c.kind === 'sea') {
-    c.home = c.lake ? c.lake.clone() : seaSpot(c.r, birdDir, SEA_CLEAR, c.avoid ? c : null);
+    c.home = c.lake ? c.lake.clone() : seaSpot(c.r, birdDir, SEA_CLEAR, c.lake ? null : c);
     c.dir.copy(c.home); c.tilt.copy(c.dir); c.base = undefined; c.speed = 0; c.y = LURK_Y;
     c.mode = 'stalk'; c.timer = 0; c.prey = null;
     return true;
@@ -907,7 +923,7 @@ function Croc({ croc }) {
         // to first, swimming round in a curve: it can't spin round in its lunge: user.)
         const inFront = to.copy(bird).sub(c.dir).addScaledVector(c.dir, -to.dot(c.dir)).normalize().dot(c.heading) > Math.cos(LUNGE_ARC);
         // (The hammerhead strikes only at a bird over the water: user, it rose up after one on land.)
-        const reachable = c.kind !== 'sea' || (PLANET.height(bird) < SEA && !p.onRock && (!c.rainOnly || c.raining)); // (not on a rock either: user; the little ones only in the rain)
+        const reachable = c.kind !== 'sea' || (PLANET.height(bird) < SEA && !p.onRock && (!c.rainOnly || c.raining) && !c.yields); // (not on a rock either: user; the little ones only in the rain)
         if (dist < LUNGE_RANGE * k && inFront && (c.kind !== 'wanderer' || c.sees) && roused && reachable) {
           // In range: it always strikes.
           c.mode = 'lunge'; c.timer = 0; c.bitten = false; c.lungeInWater = swimming || c.kind === 'sea';
@@ -923,11 +939,12 @@ function Croc({ croc }) {
       const wn = c.kind === 'sea' && alive ? waterNear(bird) : null;
       // (The lake's one, the bird too far off: it roams its lake. The ocean's little ones: unless it rains.)
       c.raining = c.rainOnly && alive && rainAt(tmp.fa.copy(bird).multiplyScalar(R), WORLD_TIME.t) > STORMY;
-      const far = c.calm && (c.rainOnly ? !c.raining : dist > LAKE_SENSE);
+      c.yields = c.kind === 'sea' && !c.lake && alive && seaHunter(bird) !== c; // (another of the ocean's is hunting)
+      const far = (c.calm && (c.rainOnly ? !c.raining : dist > LAKE_SENSE)) || c.yields;
       c.holdWater = far || (!!wn && wn.dist > 0); // (the bird on land: it comes to the water nearest it, and strikes from there if it can reach)
       // (No open water near the bird at all, or none it can get to: it roams where it got to.)
       const at = wn?.at && (!c.lake || wn.at.angleTo(c.lake) * R < LAKE_REACH) ? wn.at : null;
-      if (far && c.rainOnly && ((c.roamT = (c.roamT ?? 0) - dt) <= 0 || !c.roamAt)) { c.roamAt = inletSpot(c); c.roamT = ROAM_MOVE; }
+      if (far && !c.lake && ((c.roamT = (c.roamT ?? 0) - dt) <= 0 || !c.roamAt)) { c.roamAt = c.rainOnly ? inletSpot(c) : seaSpot(c.r, bird, SEA_CLEAR, c) ?? c.dir.clone(); c.roamT = ROAM_MOVE; }
       const anchor = c.holdWater ? (far ? c.lake ?? c.roamAt : at ?? (c.anchor ??= c.dir.clone())) : (c.anchor = null);
       if (c.holdWater && anchor) {
         // (The hammerhead: roaming the deep water near it, never waiting still (user).)
@@ -1032,17 +1049,25 @@ function Croc({ croc }) {
 
     // (The sea crocodile: round whatever is in its way.)
     // (The little ones keep clear of the big one and of each other: too near, they make away from it.)
-    if (c.avoid && c.mode !== 'lunge') {
+    // (All the ocean's keep apart (user), the big one too, all but the one hunting: away from every one
+    // too near; hemmed in near another for CROWD_TIME, it goes off to somewhere new.)
+    if (c.kind === 'sea' && !c.lake && c.mode !== 'lunge' && c.mode !== 'carry' && SEA_HUNT.active !== c) {
+      let away = null;
       for (const o of THREAT.sharks) {
-        if (o === c || o.world !== c.world) continue;
-        const keep = o.avoid ? AVOID_SMALL : AVOID_BIG;
-        if (o.dir.angleTo(c.dir) * R < keep) {
-          goal = (goal ?? c.dir).clone().copy(c.dir).multiplyScalar(2).sub(o.dir).normalize();
-          speed = Math.max(speed, SEA_CRUISE);
-          c.patrolT = 0;
-          break;
-        }
+        if (o === c || o.lake || o.world !== c.world) continue;
+        const keep = o.avoid && c.avoid ? AVOID_SMALL : AVOID_BIG;
+        const m = o.dir.angleTo(c.dir) * R;
+        if (m < keep) (away ??= new THREE.Vector3()).addScaledVector(tmp.fa.copy(c.dir).sub(o.dir).normalize(), 1 - m / keep + 0.2);
       }
+      if (away && away.lengthSq() > 1e-8) {
+        // (To somewhere clear of them all, if it has one to go to (the way round found by seaRoute): else
+        // straight away, which can pin it on a shore.)
+        if ((c.repickT = (c.repickT ?? 0) - dt) <= 0 && (!c.roamAt || THREAT.sharks.some((o) => o !== c && !o.lake && o.world === c.world && o.dir.angleTo(c.roamAt) * R < AVOID_BIG))) { c.repickT = 2; c.roamT = ROAM_MOVE; c.roamAt = c.rainOnly ? inletSpot(c) : seaSpot(c.r, c.dir, 0.3, c); }
+        goal = c.roamAt && THREAT.sharks.every((o) => o === c || o.lake || o.world !== c.world || o.dir.angleTo(c.roamAt) * R >= AVOID_BIG) ? c.roamAt : c.dir.clone().addScaledVector(away.normalize(), 0.3).normalize();
+        speed = Math.max(speed, SEA_CRUISE);
+        c.patrolT = 0;
+        if ((c.crowdT = (c.crowdT ?? 0) + dt) > CROWD_TIME) { c.crowdT = 0; c.roamT = 0; c.patrol = null; }
+      } else c.crowdT = 0;
     }
     if (goal && c.kind === 'sea' && c.mode !== 'lunge') goal = seaRoute(c, goal, dt);
     // (Blocked, a shark keeps to its way round for a moment rather than turning straight back at what
@@ -1349,7 +1374,7 @@ export function LakeShark({ ocean = 0 }) {
  * and eats as that one lurks, swims, bites and carries.
  */
 const _sun = new THREE.Vector3();
-const SHARK_EYE = '#ffd21a', SHARK_EYE_GLOW = 30; // (yellow, and dimmer than the crocodiles' eyes: user)
+const SHARK_EYE = '#ffd21a', SHARK_EYE_GLOW = 15; // (yellow, and dimmer than the crocodiles' eyes: user)
 const SHARK_URL = `${BASE}models/hammerhead.glb`;
 // (In the crocodile model's own units (cm, facing +z, its nose at z 186, 406 long; centred at y 30):
 // the shark is 5.81 m long, its nose at z 2.05, its middle at y 1.15.)

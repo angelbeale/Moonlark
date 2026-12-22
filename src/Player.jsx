@@ -235,6 +235,17 @@ function tangentize(v, up) {
   return v.normalize();
 }
 
+/** A start in the new world: on land near its opening there (newWorldLanding), as 5 brings you. */
+function newWorldState() {
+  const s = spawnState();
+  setBirdWorld(WORLD_B);
+  WORLDS.cam = WORLD_B;
+  const { d, look } = newWorldLanding();
+  s.pos.copy(d).multiplyScalar(groundRadius(PLANET, d));
+  s.up.copy(d); s.fwd.copy(look); s.face.copy(look);
+  s.ground = PLANET;
+  return s;
+}
 function spawnState() {
   setBirdWorld(WORLD_A); // (every start is in this world)
   WORLDS.cam = WORLD_A;
@@ -444,20 +455,15 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       // 5 (or J: user): the new world, on land near its opening there (newWorldLanding).
       const k45 = e.code === 'Digit4' || e.code === 'Numpad4' ? WORLD_A : e.code === 'Digit5' || e.code === 'Numpad5' || e.code === 'KeyJ' ? WORLD_B : null;
       if (k45 && !paused.current && !e.repeat) {
-        const s = spawnState();
-        setBirdWorld(k45);
-        WORLDS.cam = k45;
         if (k45 === WORLD_B) {
-          // (On land in the new world: user.)
-          const { d, look } = newWorldLanding();
-          s.pos.copy(d).multiplyScalar(groundRadius(PLANET, d));
-          s.up.copy(d); s.fwd.copy(look); s.face.copy(look);
-          s.ground = PLANET;
-          st.current = s;
+          st.current = newWorldState();
           clearDebris();
           clearCraters();
           return;
         }
+        const s = spawnState();
+        setBirdWorld(k45);
+        WORLDS.cam = k45;
         const P = nearestPortal(k45, TRY_PORTAL);
         s.pos.copy(P.u).multiplyScalar(PLANET.radius + SEA).addScaledVector(P.b, -P.ringAt(-Math.PI / 2) + P.rp - PLANET.radius - SEA); // (over the water round its island, far enough back that a straight dive, 45° down, goes through it there)
         s.up.copy(P.u);
@@ -664,7 +670,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       if (s.ghost && !down) s.ghostAir = true;
       const ghostEnd = s.ghost && (s.ghostAir ? down || s.broken > GHOST_MAX : s.broken > RESPAWN_DELAY);
       if (s.ghost ? ghostEnd : s.broken > RESPAWN_DELAY) {
-        st.current = spawnState();
+        // (Back in the world it died in (user): the new world's, on land by its opening, as 5 brings you.)
+        st.current = WORLDS.bird === WORLD_B ? newWorldState() : spawnState();
         clearDebris(); // no trace of where it died: no feathers, no crater
         clearCraters();
         return;
