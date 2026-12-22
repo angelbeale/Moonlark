@@ -273,7 +273,7 @@ if (typeof window !== 'undefined') window.crocHomes = () => CROC_HOMES.map((d) =
  * crocodile is in. (Land is open to them.)
  */
 function mayGo(c, dir, heading = c.heading) {
-  if (c.kind === 'sea') return PLANET.height(dir) < SEA - SEA_DEEP && seaWorst(c, dir, heading) < SEA - SEA_EDGE && (!c.lake || dir.angleTo(c.lake) * R < LAKE_REACH); // (the lake's one: its lake only) // (now a hammerhead: only water deep enough for it (user), never the shallows or land)
+  if (c.kind === 'sea') return PLANET.height(dir) < SEA - (c.calm ? LITTLE_DEEP : SEA_DEEP) && seaWorst(c, dir, heading) < SEA - (c.calm ? LITTLE_EDGE : SEA_EDGE) && (!c.lake || dir.angleTo(c.lake) * R < LAKE_REACH); // (the lake's one: its lake only) // (now a hammerhead: only water deep enough for it (user), never the shallows or land)
   if (c.kind === 'giant') return c.pool.near(dir);
   const b = POOL.body(dir);
   if (b < 0 || b === POOL.body(c.dir)) return !giantWater(b);
@@ -293,13 +293,33 @@ const LAKE_REACH = 60, LAKE_SIZE = 0.5 / 1.2, LAKE_SENSE = 50, LAKE_PACE = 0.6; 
 // Two more of that size in the ocean (user): they keep AVOID_BIG from the big one and AVOID_SMALL from
 // each other, and hunt only while it rains where the bird is (else they roam the ocean, moving on to a
 // new part of it every ROAM_MOVE s).
-const AVOID_BIG = 45, AVOID_SMALL = 30, ROAM_MOVE = 50; // m, m, s
+const AVOID_BIG = 60, AVOID_SMALL = 30, ROAM_MOVE = 50; // m, m, s
+// The little ones (smaller: they need less water) keep to the shallower inlets (user): water INLET deep,
+// INLET_FAR from the big one and INLET_APART from each other.
+const LITTLE_DEEP = 3.5, LITTLE_EDGE = 2.5, INLET = [3.5, 9], INLET_FAR = 90, INLET_APART = 40; // m
+function inletSpot(c) {
+  const t1 = new THREE.Vector3(0, 1, 0).cross(OCEAN_B).normalize(), t2 = OCEAN_B.clone().cross(t1), h = new THREE.Vector3();
+  for (let k = 0; k < 300; k++) {
+    const a = c.r() * Math.PI * 2, s = 0.3 + c.r() * 1.2;
+    const d = OCEAN_B.clone().addScaledVector(t1, Math.cos(a) * s).addScaledVector(t2, Math.sin(a) * s).normalize();
+    const depth = SEA - WORLD_B.height(d);
+    if (depth < INLET[0] || depth > INLET[1]) continue;
+    if (THREAT.sharks.some((o) => o !== c && o.world === c.world && o.dir.angleTo(d) * R < (o.avoid ? INLET_APART : INLET_FAR))) continue;
+    // (Room round it for its body, whichever way it lies.)
+    let room = true;
+    h.set(0, 1, 0).cross(d).normalize(); const h2 = d.clone().cross(h);
+    for (let j = 0; j < 8 && room; j++) room = WORLD_B.height(d.clone().addScaledVector(h, (Math.cos(j * 0.785) * 7) / R).addScaledVector(h2, (Math.sin(j * 0.785) * 7) / R).normalize()) < SEA - LITTLE_EDGE;
+    if (room && !PORTALS_B.some((Q) => Q.covers(d, SEA_PORTAL + 10))) return d;
+  }
+  return c.roamAt ?? c.dir.clone(); // (none found this time: where it was going, or here)
+}
 // A real shark never touches anything hard (user): the water must be SEA_DEEP deep this far beyond its
 // nose, tail and flanks, it keeps SEA_FLOOR above the seabed under its whole length, and well off the openings.
 const SEA_ROOM = 2, SEA_FLOOR = 1.5, SEA_PORTAL = 5; // m
 const SEA_EDGE = 3.5; // m: the least depth that far beyond its nose, tail and flanks (under its middle, SEA_DEEP)
 // (Its body, in the crocodile model's cm it stands in for: nose, tail, flanks, the hammer; its belly 45 below the origin.)
 const SHARK_POINTS = [[186, 0], [100, 78], [100, -78], [0, 60], [0, -60], [-110, 0], [-220, 0], [0, 0]];
+const SHARK_TURN = 0.9, SHARK_TURN_STRIKE = 2.5, SHARK_RISE = 2; // rad/s, rad/s, m/s
 const SHARK_BREACH = 0.6; // m: the most it rises over the water, striking
 const SHARK_BELLY = 45, SHARK_BACK = 60; // (cm: its belly below its origin, its back (not the fin) above)
 const _sr = new THREE.Vector3(), _sq = new THREE.Vector3();
@@ -742,7 +762,7 @@ function Croc({ croc }) {
   }, [scene, animations, croc]);
   useEffect(() => () => inst.mixer.stopAllAction(), [inst]);
 
-  const tmp = useMemo(() => ({ up: new THREE.Vector3(), to: new THREE.Vector3(), right: new THREE.Vector3(), m: new THREE.Matrix4(), next: new THREE.Vector3(), snout: new THREE.Vector3(), bird: new THREE.Vector3(), fa: new THREE.Vector3(), fb: new THREE.Vector3(), fn: new THREE.Vector3(), n: new THREE.Vector3(), fwd: new THREE.Vector3(), pitch: new THREE.Quaternion() }), []);
+  const tmp = useMemo(() => ({ up: new THREE.Vector3(), to: new THREE.Vector3(), right: new THREE.Vector3(), m: new THREE.Matrix4(), next: new THREE.Vector3(), snout: new THREE.Vector3(), bird: new THREE.Vector3(), fa: new THREE.Vector3(), fb: new THREE.Vector3(), fn: new THREE.Vector3(), h0: new THREE.Vector3(), n: new THREE.Vector3(), fwd: new THREE.Vector3(), pitch: new THREE.Quaternion() }), []);
 
   const play = (name, rate = 1, fade = 0.3) => {
     const a = inst.actions[name];
@@ -907,7 +927,7 @@ function Croc({ croc }) {
       c.holdWater = far || (!!wn && wn.dist > 0); // (the bird on land: it comes to the water nearest it, and strikes from there if it can reach)
       // (No open water near the bird at all, or none it can get to: it roams where it got to.)
       const at = wn?.at && (!c.lake || wn.at.angleTo(c.lake) * R < LAKE_REACH) ? wn.at : null;
-      if (far && c.rainOnly && ((c.roamT = (c.roamT ?? 0) - dt) <= 0 || !c.roamAt)) { c.roamAt = seaSpot(c.r, null, 0, c); c.roamT = ROAM_MOVE; }
+      if (far && c.rainOnly && ((c.roamT = (c.roamT ?? 0) - dt) <= 0 || !c.roamAt)) { c.roamAt = inletSpot(c); c.roamT = ROAM_MOVE; }
       const anchor = c.holdWater ? (far ? c.lake ?? c.roamAt : at ?? (c.anchor ??= c.dir.clone())) : (c.anchor = null);
       if (c.holdWater && anchor) {
         // (The hammerhead: roaming the deep water near it, never waiting still (user).)
@@ -1025,6 +1045,10 @@ function Croc({ croc }) {
       }
     }
     if (goal && c.kind === 'sea' && c.mode !== 'lunge') goal = seaRoute(c, goal, dt);
+    // (Blocked, a shark keeps to its way round for a moment rather than turning straight back at what
+    // blocked it, which shook it; blocked for long, it picks somewhere else to go.)
+    if (c.kind === 'sea' && c.mode !== 'lunge' && (c.detourT = (c.detourT ?? 0) - dt) > 0 && c.detourDir) goal = tmp.fa.copy(c.dir).addScaledVector(c.detourDir, 0.2).normalize();
+    const heading0 = c.kind === 'sea' ? tmp.h0.copy(c.heading) : null; // (its heading as the frame began: see SHARK_TURN)
     // Turn toward the goal (deliberately while stalking) and move, over water or land.
     if (goal) {
       to.copy(goal).addScaledVector(up, -goal.dot(up));
@@ -1074,7 +1098,7 @@ function Croc({ croc }) {
           let best = -Infinity;
           for (let a = 1; a < 24; a++) {
             const w = tmp.fn.copy(c.heading).applyAxisAngle(up, (a * Math.PI * 2) / 24);
-            const score = w.dot(want);
+            const score = w.dot(want) + (c.lastWay ? 0.5 * w.dot(c.lastWay) : 0); // (keeping to the way it chose while that's open: no flip-flopping)
             if (score > best && mayGo(c, next.copy(c.dir).addScaledVector(w, 2 / R).normalize(), w)) { best = score; way = (way ?? tmp.fb).copy(w); }
           }
           if (!way) {
@@ -1088,6 +1112,10 @@ function Croc({ croc }) {
             }
           }
           next.copy(c.dir).addScaledVector(way, (Math.max(c.speed, 0.8) * dt) / R).normalize();
+        }
+        if (way && c.kind === 'sea') {
+          c.detourT = 1; (c.detourDir ??= new THREE.Vector3()).copy(way);
+          if ((c.blockT = (c.blockT ?? 0) + dt) > 4) { c.blockT = 0; c.patrolT = 0; c.roamT = 0; }
         }
         if (way) {
           c.dir.copy(next);
@@ -1103,6 +1131,14 @@ function Croc({ croc }) {
     }
 
     // Lying on the bottom of its pool (the giant, waiting): as on land, still, the body on the slope.
+    // (A shark turns smoothly, never faster than SHARK_TURN (striking, SHARK_TURN_STRIKE): user, they shook.)
+    if (heading0) {
+      tangent(heading0, c.dir); tangent(c.heading, c.dir);
+      const ang = Math.atan2(tmp.fn.crossVectors(heading0, c.heading).dot(c.dir), heading0.dot(c.heading));
+      const most = (c.mode === 'lunge' ? SHARK_TURN_STRIKE : SHARK_TURN) * dt;
+      if (Math.abs(ang) > most) { c.heading.copy(heading0).applyAxisAngle(c.dir, Math.sign(ang) * most); tangent(c.heading, c.dir); }
+      (c.lastWay ??= new THREE.Vector3()).copy(c.heading);
+    }
     const ground = PLANET.radius + PLANET.height(c.dir);
     const nesting = c.kind === 'giant' && (c.mode === 'lair' || c.mode === 'carry'); // (down to its nest)
     const onBottom = nesting && c.base !== undefined && c.base < ground + 0.3;
@@ -1167,7 +1203,7 @@ function Croc({ croc }) {
       : 0;
     c.place = target; c.dipTo = dipTo;
     c.dip = (c.dip ?? 0) + (dipTo - (c.dip ?? 0)) * (1 - Math.exp(-(Math.abs(dipTo) > Math.abs(c.dip ?? 0) ? 25 : 3) * dt));
-    c.base = c.base === undefined ? target : c.base + (target - c.base) * (1 - Math.exp(-8 * dt));
+    c.base = c.base === undefined ? target : c.base + THREE.MathUtils.clamp((target - c.base) * (1 - Math.exp(-(c.kind === 'sea' && c.mode !== 'lunge' ? 1.5 : 8) * dt)), -SHARK_RISE * dt, c.kind === 'sea' ? SHARK_RISE * dt * (c.mode === 'lunge' ? 4 : 1) : Infinity); // (a shark eases up and down: user, it shook)
     const rear = 0; // (no rearing up as it strikes: the jaws come down on the bird at its height)
     inst.mixer.update(dt);
 
@@ -1271,7 +1307,7 @@ export function SeaCroc() {
     const c = makeCroc(home, 50, 'sea');
     c.slot = 0;
     ALL_CROCS.push(c);
-    if (new URLSearchParams(location.search).has('debug')) { window.seaCroc = c; window.seaWhy = (d) => ({ h: PLANET.height(d), ground: seaGround(d, c.size), water: waterNear(d).dist, trunks: clearOfTrunks(d, 0.6 * c.size), may: mayGo(c, d) }); window.seaWorstAt = (d, h) => seaWorst(c, d, h); } // (for tests)
+    if (new URLSearchParams(location.search).has('debug')) { window.seaCroc = c; window.seaWhy = (d) => ({ h: PLANET.height(d), ground: seaGround(d, c.size), water: waterNear(d).dist, trunks: clearOfTrunks(d, 0.6 * c.size), may: mayGo(c, d) }); window.seaWorstAt = (d, h) => seaWorst(c, d, h); window.sharkMay = (s, d, h) => mayGo(s, d, h); } // (for tests)
     return c;
   }, []);
   useEffect(() => () => { const i = ALL_CROCS.indexOf(croc); if (i >= 0) ALL_CROCS.splice(i, 1); }, [croc]);

@@ -755,7 +755,28 @@ function isleCapB(h, d) {
   }
   return w > 0 ? h + (Math.min(h, cap) - h) * w : h;
 }
-const rawHeightB = (d) => isleCapB(shoreShapeB(PLANET_BASE_HEIGHT + sumWaves(PLANET_B_WAVES, d) + oceanB(d), d), d);
+/*
+ * A low islet off the shore (user: a blobby sand spit there, make it a typical island, as low as the
+ * land round it): a round dome TOP m high, its shore wandering (wob, as ISLES_B's), the old spit round
+ * it taken down under the water (to SEA_UNDER m), eased back to the ground as it was from REACH to
+ * FADE m out. Planet.jsx copies it into the water's shader; flora.js plants it.
+ */
+export const ISLET_B = (() => {
+  const c = new THREE.Vector3(0.26166, -0.02577, 0.96482).normalize(), f = new THREE.Vector3(0.376, 0.923, -0.077);
+  f.addScaledVector(c, -f.dot(c)).normalize();
+  const s = c.clone().cross(f), d = c.clone().addScaledVector(s, -3 / PLANET_RADIUS).normalize();
+  const t1 = new THREE.Vector3(0, 1, 0).cross(d).normalize(), t2 = d.clone().cross(t1);
+  return { d, t1, t2, r: 6.5, top: 1.3, under: -1.2, reach: 12, fade: 16, wob: [[2, 0.18, 0.7], [3, 0.12, 2.2], [5, 0.06, 4.1]] };
+})();
+function isletB(h, d) {
+  const I = ISLET_B, m = Math.acos(Math.min(1, d.dot(I.d))) * PLANET_RADIUS;
+  if (m >= I.fade) return h;
+  const th = Math.atan2(d.dot(I.t2), d.dot(I.t1));
+  let k = 1; for (const [n, a, p] of I.wob) k += a * Math.sin(n * th + p);
+  const q = m / (I.r * k), dome = I.top * (1 - q * q);
+  return THREE.MathUtils.lerp(h, Math.max(dome, Math.min(h, I.under)), 1 - step01(m, I.reach, I.fade));
+}
+const rawHeightB = (d) => isletB(isleCapB(shoreShapeB(PLANET_BASE_HEIGHT + sumWaves(PLANET_B_WAVES, d) + oceanB(d), d), d), d);
 
 // The openings: one in each large pond, paired largest with largest; each pair with its own shape.
 // (Paired roomiest with roomiest, so each pair is as big as it can be.)

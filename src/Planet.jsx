@@ -25,7 +25,7 @@ import {
 } from './world.js';
 import { shoreType } from './world.js';
 import { WAKE_GLSL, wakePlanet, CROC_WAKE_GLSL, crocBody, crocTrailPts } from './wake.js';
-import { MOONS, MOON_B, MOON_B2, MOON_B3, DEBRIS_B, WORLDS, OCEAN_B, OCEAN_DROP, OCEAN_EASE, ISLES_B, ISLE_DOME, DEEPEN_TEXTURE, DEEPEN_SCALE, WORLD_A, WORLD_B, PLANET_B_WAVES, PLANET_BASE_HEIGHT } from './world.js';
+import { MOONS, MOON_B, MOON_B2, MOON_B3, DEBRIS_B, WORLDS, OCEAN_B, OCEAN_DROP, OCEAN_EASE, ISLES_B, ISLE_DOME, ISLET_B, DEEPEN_TEXTURE, DEEPEN_SCALE, WORLD_A, WORLD_B, PLANET_B_WAVES, PLANET_BASE_HEIGHT } from './world.js';
 import { worldFlora } from './flora.js';
 import { loadBakedB } from './baked.js';
 
@@ -292,6 +292,15 @@ ${ISLES_B.map((I) => `  { float m = acos( min( 1.0, dot( d, vec3( ${I.d.toArray(
   { float cap = -1e9; float w = 0.0; // (world.js isleCapB)
 ${ISLES_B.filter((I) => I.top !== undefined).map((I) => `    { float m = acos( min( 1.0, dot( d, vec3( ${I.d.toArray().map((x) => x.toFixed(6)).join(', ')} ) ) ) ) * ${(PLANET.radius / I.r).toFixed(4)}; if ( m < 2.6 ) {${I.wob ? ` float th = atan( dot( d, vec3( ${I.t2.toArray().map((x) => x.toFixed(6)).join(', ')} ) ), dot( d, vec3( ${I.t1.toArray().map((x) => x.toFixed(6)).join(', ')} ) ) ); m /= 1.0${I.wob.map(([n, a, p]) => ` + ${a.toFixed(3)} * sin( ${n.toFixed(1)} * th + ${p.toFixed(3)} )`).join('')};` : ''} cap = max( cap, ${I.top.toFixed(3)} - ${ISLE_DOME.toFixed(3)} * m * m ); w = max( w, 1.0 - smoothstep( 2.0, 2.6, m ) ); } }`).join('\n')}
     h = mix( h, min( h, cap ), w ); }
+  { // (world.js isletB)
+    float m = acos( min( 1.0, dot( d, vec3( ${ISLET_B.d.toArray().map((x) => x.toFixed(6)).join(', ')} ) ) ) ) * ${PLANET.radius.toFixed(3)};
+    if ( m < ${ISLET_B.fade.toFixed(3)} ) {
+      float th = atan( dot( d, vec3( ${ISLET_B.t2.toArray().map((x) => x.toFixed(6)).join(', ')} ) ), dot( d, vec3( ${ISLET_B.t1.toArray().map((x) => x.toFixed(6)).join(', ')} ) ) );
+      float q = m / ( ${ISLET_B.r.toFixed(3)} * ( 1.0${ISLET_B.wob.map(([n, a, ph]) => ` + ${a.toFixed(3)} * sin( ${n.toFixed(1)} * th + ${ph.toFixed(3)} )`).join('')} ) );
+      float dome = ${ISLET_B.top.toFixed(3)} * ( 1.0 - q * q );
+      h = mix( h, max( dome, min( h, ${ISLET_B.under.toFixed(3)} ) ), 1.0 - smoothstep( ${ISLET_B.reach.toFixed(3)}, ${ISLET_B.fade.toFixed(3)}, m ) );
+    }
+  }
   return h;
 }
 `;

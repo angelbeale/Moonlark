@@ -2,7 +2,7 @@
 // broadleaf/birch/pine forest in the lowlands (denser in forest patches), pines, birches and
 // dead snags higher up, bare rock on steep and alpine ground, and boulders on the moon.
 import * as THREE from 'three';
-import { PLANET, SEA, rng, randomUnit, shoreType, PLANET_RAW_HEIGHT, PLANET_PLAIN_HEIGHT, inPortal, startDirection, WORLD_A, WORLD_B, onBirdWorld, ISLES_B } from './world.js';
+import { PLANET, SEA, rng, randomUnit, shoreType, PLANET_RAW_HEIGHT, PLANET_PLAIN_HEIGHT, inPortal, startDirection, WORLD_A, WORLD_B, onBirdWorld, ISLES_B, ISLET_B } from './world.js';
 import { forestNoise, canopyMask, zones } from './canopy.js';
 import { gardenGreenAt } from './places.js';
 import { inMarsh } from './pool.js';
@@ -677,6 +677,18 @@ function oceanIsles(out, w) {
     out.push(makeItem(r() < 0.5 ? 'stonePine' : 'broadleaf', PLANET, spot, r, 0.6 + r() * 0.2));
     for (let k = 0; k < 6; k++) out.push(makeItem(r() < 0.4 ? 'desertShard' : 'desertBoulder', PLANET, pick(spot, 4.5), r, k < 2 ? 0.7 + r() * 0.4 : 0.25 + r() * 0.3));
   });
+  // The islet off the shore (world.js ISLET_B: user, some plants, grass and rocks, not too much): its
+  // old plants and stones cleared (the ground under them moved), then a short tree, a few bushes to one
+  // side (grass grows round them: clusters.js) and a couple of rocks on the other.
+  {
+    const I = ISLET_B, r = rng(4890), near = (d) => d.angleTo(I.d) * PLANET.radius;
+    for (let k = out.length - 1; k >= 0; k--) if (near(out[k].dir) < I.fade) out.splice(k, 1);
+    const at = (x, y) => I.d.clone().addScaledVector(I.t1, x / PLANET.radius).addScaledVector(I.t2, y / PLANET.radius).normalize();
+    const dry = (d) => w.height(d) > SEA + 0.3;
+    const tree = at(1.5, 1); if (dry(tree)) out.push(makeItem('broadleaf', PLANET, tree, r, 0.5 + r() * 0.15));
+    for (let k = 0; k < 3; k++) { const d = tree.clone().addScaledVector(randomUnit(r), (1.5 + r() * 2) / PLANET.radius).normalize(); if (dry(d)) out.push(makeItem('bush', PLANET, d, r, 0.6 + r() * 0.3)); }
+    for (let k = 0; k < 3; k++) { const d = at(-2.5 + k * 1.4, -2 - r() * 1.5); if (dry(d)) out.push(makeItem(k === 1 ? 'desertShard' : 'desertBoulder', PLANET, d, r, 0.25 + r() * 0.25)); }
+  }
 }
 
 export function worldFlora(w) {
