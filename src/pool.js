@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { PLANET, SEA, PLANET_RAW_HEIGHT, PLANET_PLAIN_HEIGHT, inPortal } from './world.js';
 
 const depthAt = (dir) => SEA - PLANET_PLAIN_HEIGHT(dir); // (without the edge's funnel: world.js PORTAL)
+const NEST_DEEP = 8; // m: a nest shallower than this, and the giant shows in it
 const BAND_OUT = 5; // m: how far out of its pond the giant may come after the bird
 
 /**
@@ -31,7 +32,7 @@ function giantsPools() {
   let id = 0;
   for (let s = 0; s < depth.length; s++) {
     if (label[s] >= 0 || depth[s] <= 0.3) continue;
-    let area = 0, deep = s, nest = -1; // (nest: the deepest spot clear of an opening's funnel, world.js)
+    let area = 0, deep = s, nest = -1, nestDepth = -Infinity, old = -1; // (old: the nest by the floor's shape before the openings) // (nest: the deepest spot clear of an opening's funnel, world.js)
     const q = new THREE.Vector3();
     const stack = [s];
     label[s] = id;
@@ -39,7 +40,10 @@ function giantsPools() {
       const c = stack.pop(), i = Math.floor(c / NLON), j = c % NLON;
       area += Math.cos(-Math.PI / 2 + ((i + 0.5) * Math.PI) / NLAT);
       if (depth[c] > depth[deep]) deep = c;
-      if ((nest < 0 || depth[c] > depth[nest]) && !inPortal(dirOf(c, q))) nest = c;
+      // (The nest by the floor as it really is: an opening's rim raises it, user 2026-12-22.)
+      const real = SEA - PLANET.height(dirOf(c, q));
+      if ((old < 0 || depth[c] > depth[old]) && !inPortal(q)) old = c;
+      if ((nest < 0 || real > nestDepth) && !inPortal(q)) { nest = c; nestDepth = real; }
       for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const a = i + di;
         if (a < 0 || a >= NLAT) continue;
@@ -47,15 +51,17 @@ function giantsPools() {
         if (label[k] < 0 && depth[k] > 0.3) { label[k] = id; stack.push(k); }
       }
     }
-    bodies.push({ id, area, deep, nest: nest >= 0 ? nest : deep });
+    // (The old nest kept where it's still deep enough to hide in: the first giant's marsh is round it.)
+    if (old >= 0 && SEA - PLANET.height(dirOf(old, q)) >= NEST_DEEP) { nest = old; nestDepth = SEA - PLANET.height(q); }
+    bodies.push({ id, area, deep, nest: nest >= 0 ? nest : deep, nestDepth });
     id++;
   }
   bodies.sort((a, b) => b.area - a.area);
   const rest = bodies.slice(1).sort((a, b) => depth[b.deep] - depth[a.deep]);
   const body = (dir) => label[cell(dir)];
-  return [bodies[0], rest[0]].map(({ id, nest }) => pondOf(id, nest));
+  return [bodies[0], rest[0]].map(({ id, nest, nestDepth }) => pondOf(id, nest, nestDepth));
 
-  function pondOf(best, nest) {
+  function pondOf(best, nest, nestDepth) {
   // How far each cell is from the pond (0 in it), out to BAND_OUT past its edge: a spread outward
   // from its cells, a cell at a time, by the true distance between neighbouring cells' middles.
   const out = new Float32Array(depth.length).fill(Infinity);
@@ -75,7 +81,7 @@ function giantsPools() {
   }
   // body(dir): which body of water a spot is in (an id; -1 on land or in the shallows at the edge).
   // near(dir): in the pond, or out of it by no more than BAND_OUT (where the giant may hunt).
-  return { id: best, body, inside: (dir) => label[cell(dir)] === best, near: (dir) => out[cell(dir)] <= BAND_OUT, lair: dirOf(nest, new THREE.Vector3()), depth: depth[nest] };
+  return { id: best, body, inside: (dir) => label[cell(dir)] === best, near: (dir) => out[cell(dir)] <= BAND_OUT, lair: dirOf(nest, new THREE.Vector3()), depth: nestDepth };
   }
 }
 export const POOLS = giantsPools();

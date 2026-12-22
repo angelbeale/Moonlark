@@ -7,6 +7,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { PLANET, CRATERS, rng, WORLD_A } from './world.js';
 import { grassPatches, grassChance, grassRegion } from './grassPlaces.js';
+import { LIGHT } from './quality.js';
 
 export { grassChance, grassRegion }; // (GroundFuzz.jsx reads grassChance from here)
 
@@ -16,14 +17,22 @@ export { grassChance, grassRegion }; // (GroundFuzz.jsx reads grassChance from h
 // shader, grows from nothing to full size as the density where it stands rises past its rank. A
 // patch draws only its tufts ranked below the density at its nearest point (the rest would be
 // shrunk to nothing anyway), and from FAR_SHAPE metres on it draws them with a simpler shape.
-const GRASS_FULL = 12, GRASS_THIN = 46, GRASS_GONE = 60, GRASS_MIN = 0.12; // m from the camera
+const NEAR_K = LIGHT ? 0.7 : 1; // (phones: all of it drawn less far, user)
+const GRASS_FULL = 12 * NEAR_K, GRASS_THIN = 46 * NEAR_K, GRASS_GONE = 60 * NEAR_K, GRASS_MIN = 0.12; // m from the camera
 const GRASS_FADE = 0.12;
 const FAR_SHAPE = 16; // m
 const grassDensity = (d) => (GRASS_MIN + (1 - GRASS_MIN) * (1 - THREE.MathUtils.smoothstep(d, GRASS_FULL, GRASS_THIN))) * (1 - THREE.MathUtils.smoothstep(d, GRASS_THIN, GRASS_GONE));
 
 // Island-style tufts (from the floating-island scene): dark at the base, pale straw at the tips.
 const BASE = new THREE.Color('#6e5530');
+// Up a blade, it's lit mostly as the ground under it is (facing up), only this much by its own angle
+// (user 2026-12-22: by day, upright blades only grazed by a high sun were dark against the sunlit ground;
+// so they blend in as they do at night).
+const BLADE_ANGLE = 0.3;
 const ROOT = 0.55; // how far up a blade (of 1) the ground's colour reaches
+// Its colour all the way up is the ground's under it (user 2026-12-22: green on green ground, not straw),
+// a little lighter towards the tip, with only this much of the blade's own colour left in it.
+const TIP_LIGHT = 1.35, OWN_COLOUR = 0.1;
 const TIP = new THREE.Color('#f2dfa6');
 // (The new world's blades: the very green of its ground, root to tip: user.)
 const GREEN_BASE = new THREE.Color('#7a8459'), GREEN_TIP = new THREE.Color('#7a8459');
@@ -77,7 +86,7 @@ export function makeMaterial({ fade = false } = {}) {
     shader.uniforms.uTime = mat.userData.time;
     addTunnel(shader); // (tufts in the way of the camera lean aside: leafSway.js)
     // (The reeds:) both sides of a blade use the same upward normal (three flips it for back faces by default).
-    if (!fade) shader.fragmentShader = shader.fragmentShader.replace(
+    shader.fragmentShader = shader.fragmentShader.replace(
       '#include <normal_fragment_begin>',
       '#include <normal_fragment_begin>\n\tnormal = normalize( vNormal );',
     );
@@ -106,12 +115,12 @@ export function makeMaterial({ fade = false } = {}) {
       // the ground is (facing up), and turns to its own colour and its own angle a little way up.
       shader.vertexShader = 'attribute float aRank;\nattribute vec3 aGround;\nvarying vec3 vGround;\nvarying float vBladeY;\n' + shader.vertexShader
         .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
-	objectNormal = normalize( mix( vec3( 0.0, 1.0, 0.0 ), objectNormal, smoothstep( 0.0, ${ROOT.toFixed(2)}, position.y ) ) );`)
+	objectNormal = normalize( mix( vec3( 0.0, 1.0, 0.0 ), objectNormal, ${BLADE_ANGLE.toFixed(2)} * smoothstep( 0.0, ${ROOT.toFixed(2)}, position.y ) ) );`)
         .replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvGround = aGround;\n\tvBladeY = position.y;');
       shader.fragmentShader = 'varying vec3 vGround;\nvarying float vBladeY;\n' + shader.fragmentShader.replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-	diffuseColor.rgb = mix( vGround, diffuseColor.rgb, smoothstep( 0.0, ${ROOT.toFixed(2)}, vBladeY ) );`,
+	diffuseColor.rgb = mix( vGround, mix( vGround * ${TIP_LIGHT.toFixed(2)}, diffuseColor.rgb, ${OWN_COLOUR.toFixed(2)} ), smoothstep( 0.0, ${ROOT.toFixed(2)}, vBladeY ) );`,
       );
     }
   };

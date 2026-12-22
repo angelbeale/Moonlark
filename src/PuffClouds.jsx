@@ -421,7 +421,7 @@ export default function PuffClouds() {
     return { geometry, material, puffs, src, order: new Uint32Array(n).map((_, i) => i), keys: new Float32Array(n) };
   }, []);
 
-  const wind = useMemo(() => ({ q: new THREE.Quaternion(), m4: new THREE.Matrix4(), cam: new THREE.Vector3(), t: 0 }), []);
+  const wind = useMemo(() => ({ q: new THREE.Quaternion(), m4: new THREE.Matrix4(), cam: new THREE.Vector3(), t: 0, sorted: new THREE.Vector3(1e9, 0, 0), since: 0 }), []);
   useFrame(({ camera }, dt) => {
     const u = material.uniforms;
     wind.t += dt;
@@ -438,6 +438,12 @@ export default function PuffClouds() {
     u.uFadeOn.value = 1 - THREE.MathUtils.smoothstep(r, R + BASE_LOW - 5, R + BASE_LOW + 5);
     // Far to near: the camera, turned back into the clouds' own (unturned) frame.
     wind.cam.copy(camera.position).applyQuaternion(wind.q.invert());
+    // (Sorted again only once the camera has moved a metre among them, or a fifth of a second on: the
+    // order hardly changes from frame to frame, and sorting them all each frame cost: user 2026-12-22, speed.)
+    wind.since += dt;
+    if (wind.cam.distanceToSquared(wind.sorted) < 1 && wind.since < 0.2) return;
+    wind.sorted.copy(wind.cam);
+    wind.since = 0;
     const cx = wind.cam.x, cy = wind.cam.y, cz = wind.cam.z, P = src.pos;
     for (let i = 0; i < puffs.length; i++) {
       const dx = P[i * 3] - cx, dy = P[i * 3 + 1] - cy, dz = P[i * 3 + 2] - cz;

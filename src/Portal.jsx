@@ -9,12 +9,13 @@ import { useFrame } from '@react-three/fiber';
 import { IslandFuzz } from './GroundFuzz.jsx';
 import * as THREE from 'three';
 import { PLANET, SEA, WORLDS, PORTAL_BIRD, nearestPortal, SUN_DIR } from './world.js';
+import { LIGHT, PORTAL_VIEW } from './quality.js';
 
 // (One picture for every window: only the nearest opening draws one.)
 let TARGET = null;
-const PLAIN = 30; // m (user): farther than this, the other world's plants are left out of the view (looking down
+const PLAIN = LIGHT ? 15 : 30; // m (user; phones: 15, for speed): farther than this, the other world's plants are left out of the view (looking down
 // from the sky the narrow view through goes up out of the pond there, into its sky: they'd hardly show)
-const FAR = 2500, FADE_FROM = 1500, FADE_IN = 0.5; // (the live view fades in from FAR to FADE_FROM, and over FADE_IN s once on)
+const FAR = LIGHT ? 800 : 2500, FADE_FROM = LIGHT ? 500 : 1500, FADE_IN = 0.5; // (phones: nearer, user) // (the live view fades in from FAR to FADE_FROM, and over FADE_IN s once on)
 // (Under it, always (user): the other world's sky overhead, glowing, seen from as far off as the opening is.)
 const PATCH_GLOW = 1.8;
 // (The water over the opening hides it from high up; so there, laid on the water: the same sky, soft
@@ -266,6 +267,8 @@ export default function Portal({ portal: P, material, colorFn, isleColorFn = col
     it.target.scissorTest = true;
     // Its near plane: the other opening's plane (what's past it there is that world's far side, not this view's).
     nearPlaneAt(cam, P.other.u, P.other.C, it.plane, it.clip, it.q);
+    PORTAL_VIEW.world = P.other.world; PORTAL_VIEW.t = performance.now(); // (what it sees: quality.js inView)
+    PORTAL_VIEW.frustum.setFromProjectionMatrix(it.m.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
     // (Not in its own view: the window, and what's drawn for the real camera's sky alone. Under the
     // water, nothing the fog doesn't reach either (the sky, sun and stars): the far side fades into
     // the murk, as all round it does; seen through the window the sky would give the trick away.)

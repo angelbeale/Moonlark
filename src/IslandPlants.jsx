@@ -11,6 +11,7 @@ import { rng, ISLAND_SCALE } from './island.js';
 import { islandPlants, buildTrees, buildCardCloud, PLANT_SIZE, SHRUB } from './islandPlants.js';
 import { leafTexture } from './islandTree.js';
 import { MOON } from './world.js';
+import { LIGHT } from './quality.js';
 import { wind, addLeafSway, addTunnel, GRASS_PART_GLSL } from './leafSway.js';
 import { WAKE_GLSL, wakeFor } from './wake.js';
 
@@ -24,6 +25,10 @@ const studyToMoon = (moon) => new THREE.Matrix4()
 // A grass tuft: thin curved blades fanning out from one spot, dark at the base, pale straw at the
 // tips. Height 1; scaled per instance.
 const ROOT = 0.55; // how far up a blade (of 1) the ground's colour reaches
+// Its colour all the way up is the ground's under it (user 2026-12-22: green on green ground, not straw),
+// a little lighter towards the tip, with only this much of the blade's own colour left in it.
+const TIP_LIGHT = 1.35, OWN_COLOUR = 0.1;
+const BLADE_ANGLE = 0.3; // (as Grass.jsx: lit mostly as the ground is, user 2026-12-22)
 // Moon grass the size of the planet's at the start (user: that scale everywhere): its tufts were
 // about 1.8 m in the middle of the grass, the planet's 1.35 (grassPlaces.js TALL).
 const TUFT_SIZE = 0.75;
@@ -74,7 +79,7 @@ function tuftGeometry() {
 // rest would be shrunk to nothing anyway); patches off screen are skipped.
 const GRASS_FAR = 60, GRASS_NEAR = 15; // m beyond the island's reach
 const PATCH = 18; // m across
-const GRASS_FULL = 16, GRASS_THIN = 65, GRASS_MIN = 0.1; // m from the camera; share drawn far off
+const GRASS_FULL = 16 * (LIGHT ? 0.7 : 1), GRASS_THIN = 65 * (LIGHT ? 0.7 : 1), GRASS_MIN = 0.1; // (phones: less far, user) // m from the camera; share drawn far off
 const GRASS_FADE = 0.12;
 const grassDensity = (d) => GRASS_MIN + (1 - GRASS_MIN) * (1 - THREE.MathUtils.smoothstep(d, GRASS_FULL, GRASS_THIN));
 
@@ -94,7 +99,7 @@ function Grass({ tufts, moon }) {
         // Rooted in the ground (as the planet's grass, Grass.jsx): the colour of the ground under it
         // (aGround) and lit as the ground is, a little way up each blade.
         .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
-	objectNormal = normalize( mix( vec3( 0.0, 1.0, 0.0 ), objectNormal, smoothstep( 0.0, ${ROOT.toFixed(2)}, position.y ) ) );`)
+	objectNormal = normalize( mix( vec3( 0.0, 1.0, 0.0 ), objectNormal, ${BLADE_ANGLE.toFixed(2)} * smoothstep( 0.0, ${ROOT.toFixed(2)}, position.y ) ) );`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>
           vec3 ip = vec3(instanceMatrix[3]);
           float gust = sin(uWind * 1.3 + ip.x * 0.35 + ip.z * 0.2) * 0.6 + sin(uWind * 2.9 + ip.x * 1.7) * 0.25;
@@ -110,8 +115,11 @@ function Grass({ tufts, moon }) {
       shader.fragmentShader = 'varying vec3 vGround;\nvarying float vBladeY;\n' + shader.fragmentShader.replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-	diffuseColor.rgb = mix( vGround, diffuseColor.rgb, smoothstep( 0.0, ${ROOT.toFixed(2)}, vBladeY ) );`,
+	diffuseColor.rgb = mix( vGround, mix( vGround * ${TIP_LIGHT.toFixed(2)}, diffuseColor.rgb, ${OWN_COLOUR.toFixed(2)} ), smoothstep( 0.0, ${ROOT.toFixed(2)}, vBladeY ) );`,
       );
+
+      // (Both sides of a blade lit alike, as the ground is: three would turn a back face's normal down, dark in the sun.)
+      shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n\tnormal = normalize( vNormal );');
     };
     m.customProgramCacheKey = () => 'moon-grass';
     return m;

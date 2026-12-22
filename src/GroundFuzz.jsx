@@ -247,7 +247,8 @@ function FuzzPatches({ patches, material }) {
       if (near > 0) setLayers(patches[i], Math.ceil(LAYERS * near));
     }
   });
-  return patches.map((g, i) => <mesh key={i} ref={(m) => (refs.current[i] = m)} geometry={g} material={material} raycast={() => null} />);
+  // (Never moved within their parent: their own matrices left as they are, user 2026-12-22: speed.)
+  return patches.map((g, i) => <mesh key={i} ref={(m) => (refs.current[i] = m)} geometry={g} material={material} matrixAutoUpdate={false} raycast={() => null} />);
 }
 
 /** A planet's fur. The new world's: on all its dry ground, clusters and sand alike, the colour of the ground under it (user). */

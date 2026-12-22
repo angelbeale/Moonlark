@@ -8,13 +8,16 @@ import { useFrame } from '@react-three/fiber';
 import { CleanFrame } from './CleanFrame.jsx';
 import { Shimmer } from './Shimmer.jsx';
 import { THREAT } from './threats.js';
+import { LIGHT } from './quality.js';
 
 const VIGNETTE = 0.55; // the edges' darkness…
 const VIGNETTE_HAWK = 0.4; // …and how much darker as the hawk's chase closes in
 
+export const COMPOSER = { current: null }; // (App.jsx AutoQuality resizes it with the picture's sharpness)
 export default function Effects() {
   const vignette = useRef();
   const composer = useRef();
+  COMPOSER.current = composer;
   if (typeof window !== 'undefined' && /debug/.test(location.search)) window.composerRef = composer; // (for tests)
   useFrame(() => {
     const v = vignette.current;
@@ -23,8 +26,9 @@ export default function Effects() {
   return (
     <EffectComposer multisampling={2} ref={composer}>
       <CleanFrame />
-      <Shimmer />
-      <Bloom mipmapBlur luminanceThreshold={1.05} luminanceSmoothing={0.3} intensity={0.9} radius={0.8} />
+      {/* (Phones: neither the heat shimmer, with the sea's refraction, nor the bloom: user, for speed.) */}
+      {!LIGHT && <Shimmer />}
+      {!LIGHT && <Bloom mipmapBlur luminanceThreshold={1.05} luminanceSmoothing={0.3} intensity={0.9} radius={0.8} />}
       <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
       <HueSaturation saturation={-0.1} />
       <BrightnessContrast brightness={0} contrast={0.08} />

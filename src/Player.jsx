@@ -21,6 +21,14 @@ import { islandPlants } from './islandPlants.js';
 import { PRESETS } from './islandTree.js';
 import { isRock, rocksNear, rockHit } from './rocks.js';
 
+// The tree trunks among the colliders (the rocks left out), worked out again only when the colliders
+// change (another world): not sorted out afresh every frame (user 2026-12-22: speed).
+let TRUNKS = [], TRUNKS_FIRST = null, TRUNKS_N = -1;
+function trunks(all) {
+  if (all[0] !== TRUNKS_FIRST || all.length !== TRUNKS_N) { TRUNKS = all.filter((t) => !isRock(t)); TRUNKS_FIRST = all[0]; TRUNKS_N = all.length; }
+  return TRUNKS;
+}
+
 // A moon's tree trunks, as upright cylinders in island metres { base, radius, height }. (Its
 // boulders and stones are stood on and bumped into by their real shape: rocks.js.)
 const moonColliders = new Map();
@@ -1330,8 +1338,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     if (warnRef.current && warnRef.current.textContent) warnRef.current.textContent = '';
 
     // Bump into tree trunks (unless you're above them). (Rocks: above.)
-    for (const t of COLLIDERS) {
-      if (isRock(t)) continue;
+    for (const t of trunks(COLLIDERS)) {
       d.copy(s.pos).sub(t.body.center).sub(t.base);
       const reach = t.radius + 4;
       if (d.lengthSq() > reach * reach) continue;

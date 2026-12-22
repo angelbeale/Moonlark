@@ -9,7 +9,7 @@ import WildDogs from './WildDogs.jsx';
 import Crocodiles, { SeaCroc, LakeShark } from './Crocodiles.jsx';
 import Hawk from './Hawk.jsx';
 import Player from './Player.jsx';
-import Effects from './Effects.jsx';
+import Effects, { COMPOSER } from './Effects.jsx';
 import Rain from './Rain.jsx';
 import { TOUCH } from './touch.js';
 import { THREAT } from './threats.js';
@@ -210,6 +210,38 @@ function FlightGuide({ started, paused }) {
  * the driver at once and it prepares them side by side (compileAsync), the world's while the
  * models are still loading, then the models'.
  */
+/**
+ * The picture's sharpness follows the frame rate (user, 2026-12-22: speed on the phone): every 2 s of
+ * play, below 30 frames a second it's drawn a step softer, and kept so only if that helped (where the
+ * processor, not the graphics, holds it back, it doesn't); with frames to spare, a step sharper again.
+ */
+const DPR_MAX = 1.25, DPR_MIN = 0.7;
+function AutoQuality({ active }) {
+  const setDpr = useThree((s) => s.setDpr);
+  const st = useRef({ t: 0, n: 0, dpr: null, tried: null, hold: 0 });
+  useFrame((state, dt) => {
+    const q = st.current;
+    const top = Math.min(window.devicePixelRatio || 1, DPR_MAX);
+    q.dpr ??= top;
+    if (!active || dt > 0.5) { q.t = 0; q.n = 0; return; } // (paused, or back from another tab)
+    q.hold -= dt;
+    q.t += dt; q.n++;
+    if (q.t < 2) return;
+    const avg = q.t / q.n;
+    q.t = 0; q.n = 0;
+    const set = (d) => { q.dpr = d; setDpr(d); COMPOSER.current?.current?.setSize(state.size.width, state.size.height); };
+    if (q.tried) { // (the step down just taken: did it help?)
+      if (avg > q.tried.avg * 0.92) { set(q.tried.from); q.hold = 30; } else q.hold = 20;
+      q.tried = null;
+      return;
+    }
+    if (q.hold > 0) return;
+    if (avg > 1 / 30 && q.dpr > DPR_MIN + 0.01) { q.tried = { avg, from: q.dpr }; set(Math.max(DPR_MIN, Math.round((q.dpr - 0.15) * 100) / 100)); }
+    else if (avg < 1 / 55 && q.dpr < top - 0.01) { set(Math.min(top, Math.round((q.dpr + 0.1) * 100) / 100)); q.hold = 6; }
+  });
+  return null;
+}
+
 function Ready({ onReady, onGo }) {
   const { gl, scene, camera } = useThree();
   const state = useRef({ compiled: false, frames: 0, done: false });
@@ -309,8 +341,7 @@ export default function App() {
             </Suspense>
             <SeaCroc />
             <LakeShark />
-            <LakeShark ocean={1} />
-            <LakeShark ocean={2} />
+            {/* (The two little ocean sharks taken out, user 2026-12-22: for speed.) */}
           </Layer>
         </NewWorldOnly>
         <Rain />
@@ -318,6 +349,7 @@ export default function App() {
         <Player hudRef={hudRef} chargeRef={chargeRef} warnRef={warnRef} onPauseChange={onPauseChange} />
         {BENCH && <Bench />}
         <Ready onReady={onReady} onGo={onGo} />
+        <AutoQuality active={started && !paused} />
       </Canvas>
       <div className={'cover' + (ready ? ' gone' : '')} />
       {lost && (

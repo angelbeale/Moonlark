@@ -37,6 +37,10 @@ import { emitSplash } from './Feathers.jsx';
 import { crocBody, CROC_BODY_N } from './wake.js';
 import { GLOW } from './glow.js';
 import { pressGrass } from './leafSway.js';
+import { inView } from './quality.js';
+import { far, farParts } from './farModel.js';
+const FAR_AT = 30; // m (times its size): farther from the camera than this, a crocodile is drawn with its simpler shape (farModel.js)
+const SHARK_FAR_AT = 50; // m (times its size): the hammerhead's
 
 const BASE = import.meta.env.BASE_URL;
 const MODEL_URL = `${BASE}models/crocodile.glb`;
@@ -787,6 +791,7 @@ function Croc({ croc }) {
       actions[clip.name] = a;
     }
     croc.obj = root; // (for tests)
+    croc.farParts = farParts(root);
     // Where the catch is held: between the jaws, fixed to the head (worked out in the rest pose, in
     // the model's own cm), the bird crosswise, hanging on its side.
     root.updateMatrixWorld(true);
@@ -821,8 +826,15 @@ function Croc({ croc }) {
     inst.current = name;
   };
 
-  useFrame((_, rawDt) => {
+  useFrame(({ camera }, rawDt) => {
+    const g0 = group.current;
+    // (Resting in the other world from the bird: its bones placed only when it can be seen, user: speed.)
+    if (g0 && !THREAT.paused && WORLDS.bird !== croc.world) croc.seen = g0.matrixWorldAutoUpdate = inView(camera, croc.world, g0.position, 8 * croc.size);
     if (THREAT.paused || WORLDS.bird !== croc.world) return; // (paused with the game: frozen mid-move; and while the bird is in the other world)
+    // On the screen (or near the bird, or striking or carrying): animated, its bones placed. Off it: only moved.
+    const seen = !g0 || croc.mode === 'carry' || croc.mode === 'lunge' || (THREAT.player && g0.position.distanceTo(THREAT.player.pos) < 30 * croc.size) || inView(camera, croc.world, g0.position, 8 * croc.size);
+    croc.seen = seen;
+    far(croc.farParts, camera.position.distanceTo(g0.position) > FAR_AT * croc.size);
     const dt = Math.min(rawDt, 0.1);
     bellyStrength.value = 0.35 + 1.1 * GLOW.night;
     const c = croc;
@@ -1261,7 +1273,7 @@ function Croc({ croc }) {
     c.dip = (c.dip ?? 0) + (dipTo - (c.dip ?? 0)) * (1 - Math.exp(-(Math.abs(dipTo) > Math.abs(c.dip ?? 0) ? 25 : 3) * dt));
     c.base = c.base === undefined ? target : c.base + THREE.MathUtils.clamp((target - c.base) * (1 - Math.exp(-(c.kind === 'sea' && c.mode !== 'lunge' ? 1.5 : 8) * dt)), -SHARK_RISE * dt, c.kind === 'sea' ? SHARK_RISE * dt * (c.mode === 'lunge' ? 4 : 1) : Infinity); // (a shark eases up and down: user, it shook)
     const rear = 0; // (no rearing up as it strikes: the jaws come down on the bird at its height)
-    inst.mixer.update(dt);
+    if (seen) inst.mixer.update(dt);
 
     // Its up: the slope of the ground under it on land (from the heights fore, aft and to the sides),
     // straight up in the water.
@@ -1284,7 +1296,10 @@ function Croc({ croc }) {
     if (Math.abs(c.dip) > 0.001) g.quaternion.multiply(tmp.pitch.setFromAxisAngle(X_AXIS, c.dip)); // (head down on land; head up, striking in the water)
     g.position.copy(c.dir).multiplyScalar(c.base + rear).add(PLANET.center);
 
-    g.updateMatrixWorld(true); // (its bones where they are this frame: for the catch and the foam)
+    // (Its bones where they are this frame, for the catch and the foam: placed here, and not again as the
+    // scene is drawn; but the hammerhead's body is posed after this (SharkBody), so it's left to the drawing.)
+    g.matrixWorldAutoUpdate = c.kind === 'sea' && seen;
+    if (seen) g.updateMatrixWorld(true);
 
     // The catch, held in its jaws (the player places the bird there).
     if (c.mode === 'carry') {
@@ -1462,12 +1477,12 @@ function SharkBody({ croc }) {
       eye.frustumCulled = false;
       head.add(eye);
     }
-    const out = { root, mixer, actions, current: 'SlowSwim', parent: null, eyeMat };
+    const out = { root, mixer, actions, current: 'SlowSwim', parent: null, eyeMat, parts: farParts(root), at: new THREE.Vector3() };
     croc.shark = out; // (for tests)
     return out;
   }, [scene, animations]);
   useEffect(() => () => { inst.mixer.stopAllAction(); inst.root.parent?.remove(inst.root); }, [inst]);
-  useFrame((_, rawDt) => {
+  useFrame(({ camera }, rawDt) => {
     // (Put on its body at once, wherever the bird is: in the scene, its shaders are prepared ahead
     // with the rest (App.jsx NewWorldOnly), not on first going into its world, which stalled: user.)
     if (croc.obj && inst.parent !== croc.obj) {
@@ -1492,7 +1507,8 @@ function SharkBody({ croc }) {
     const a = inst.actions[name];
     if (inst.current !== name) { a.reset().play(); inst.actions[inst.current].crossFadeTo(a, /Attack/.test(name) ? 0.15 : 0.5, false); inst.current = name; }
     a.setEffectiveTimeScale(name === 'Swim' ? THREE.MathUtils.clamp(croc.animRate ?? 1, 0.6, 1.6) : 1);
-    inst.mixer.update(Math.min(rawDt, 0.1));
+    if (croc.seen !== false) inst.mixer.update(Math.min(rawDt, 0.1)); // (off the screen: not animated)
+    far(inst.parts, camera.position.distanceTo(inst.at.copy(croc.dir).multiplyScalar(PLANET.radius)) > SHARK_FAR_AT * croc.size);
     // (Night where it is: the sun below its horizon, fading in through dusk.)
     const sunUp = sunDirectionAt(WORLD_TIME.t, _sun).dot(croc.dir);
     inst.eyeMat.emissiveIntensity = SHARK_EYE_GLOW * (1 - THREE.MathUtils.smoothstep(sunUp, -0.1, 0.05));

@@ -967,7 +967,7 @@ MOON_B3.center.add(MOON_B3.offset);
  * frame (metres), each { p, size, spin }. */
 export const DEBRIS_B = (() => {
   const r = rng(8888), out = [];
-  for (let i = 0; i < 35; i++) { // (spread along the whole gap, sparse: user)
+  for (let i = 0; i < 18; i++) { // (spread along the whole gap, sparse: user; 35 halved for speed, user 2026-12-22)
     // (Along the gap from the one end to the other, in the great half's own frame.)
     const along = B1_TIP.clone().lerp(B2_TIP, 0.03 + r() * 0.94).sub(MOON_B.offset);
     const p = new THREE.Vector3(along.dot(MOON_B.X), along.dot(MOON_B.Y) - 10 + (r() - 0.5) * 26, along.dot(MOON_B.Z) + (r() - 0.5) * 30);

@@ -14,11 +14,14 @@ import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { PLANET, SEA, WORLDS, WORLD_B, nearestPortal, rng, surfaceNormal, onBirdWorld } from './world.js';
 import { THREAT } from './threats.js';
+import { inView } from './quality.js';
+import { far, farParts } from './farModel.js';
+const DOG_FAR = 35; // m from the camera: farther, a dog is drawn with its simpler shape (farModel.js)
 import { crocBody, crocTrailPts, CROC_BODY_N, CROC_TRAIL_N, CROC_MAX, updateCrocTrail } from './wake.js';
 
 const BASE = import.meta.env.BASE_URL;
 const MODEL_URL = `${BASE}models/wilddog.glb`;
-const PACK_SIZES = [3, 2]; // five dogs (user; earlier seven, in packs of three or four)
+const PACK_SIZES = [2, 1]; // three dogs (user, for speed; earlier five, then seven)
 const SCALE = 3; // the model is life size (about 1.4 m nose to tail): ×3 like the bird (Bird.jsx: the cormorant ×3: user)
 // Their legs match their speed over the ground (measured from the clips' footfalls, at its size): the
 // walk carries it WALK_CLIP m/s, the run RUN_CLIP; each plays faster or slower only a little either side.
@@ -137,7 +140,7 @@ function Dog({ dog }) {
     for (const clip of animations) actions[clip.name] = mixer.clipAction(clip);
     actions.IdleA.play();
     mixer.update(dog.seed * 3); // (not all in step)
-    return { root, mixer, actions, current: 'IdleA' };
+    return { root, mixer, actions, current: 'IdleA', parts: farParts(root) };
   }, [scene, animations, dog]);
   useEffect(() => () => inst.mixer.stopAllAction(), [inst]);
   useEffect(() => { dog.anim = (name, rate = 1) => {
@@ -149,9 +152,11 @@ function Dog({ dog }) {
     from.crossFadeTo(a, 0.3, false);
     inst.current = name;
   }; dog.mixer = inst.mixer; }, [dog, inst]);
-  useFrame(() => {
+  useFrame(({ camera }) => {
     const g = group.current;
     if (!g) return;
+    g.matrixWorldAutoUpdate = dog.seen !== false; // (off the screen: its bones left as they were, WildDogs)
+    far(inst.parts, camera.position.distanceTo(dog.pos) > DOG_FAR);
     g.position.copy(dog.pos);
     // Model: +Y up, +Z forward.
     v1.crossVectors(dog.up, dog.fwd).normalize(); // its left... (x = y × z)
@@ -193,6 +198,7 @@ export default function WildDogs() {
   }, []);
 
   useFrame(({ camera }, delta) => {
+    for (const dog of DOGS.list) dog.seen = inView(camera, WORLD_B, dog.pos, 3); // (off the screen: not animated, Dog)
     if (THREAT.paused || (WORLDS.cam !== WORLD_B && WORLDS.bird !== WORLD_B)) return;
     const dt = Math.min(delta, 0.05);
     for (const pack of packs) stepPack(pack, dt);
@@ -395,6 +401,6 @@ function stepPack(pack, dt) {
         }
       }
       froth(dog, dt, swimming);
-      dog.mixer?.update(dt);
+      if (dog.seen) dog.mixer?.update(dt);
     }
 }
