@@ -299,6 +299,8 @@ export default function App() {
             </Suspense>
             <SeaCroc />
             <LakeShark />
+            <LakeShark ocean={1} />
+            <LakeShark ocean={2} />
           </Layer>
         </NewWorldOnly>
         <Rain />
