@@ -139,6 +139,8 @@ function airAt(p) {
 }
 const AIR_TURN = 2.2; // rad/s: how fast the heading turns toward WASD in the air
 const FLOAT_DEPTH = 0.5; // water deeper than this, you float on it
+const WOLF_FLOAT = 1.0; // m: the wolf (its long legs) stands, and runs, in water up to this deep (user); deeper, it swims
+const floatDepth = () => (PLAYER.kind === 'wolf' ? WOLF_FLOAT : FLOAT_DEPTH);
 const LAND_LEAD = 0.3; // s: the landing animation starts this long before touchdown...
 const LAND_MIN_H = 2; // ...but no lower than this (m), so slow landings still flare...
 const LAND_MAX_H = 9; // ...and no higher than this (m)
@@ -200,10 +202,11 @@ const rk = { u: new THREE.Vector3(), o: new THREE.Vector3(), d: new THREE.Vector
 const STEP_UP = 0.5; // m: below its back no more than this, you're put on top (not pushed off the side)
 const cb = { u: new THREE.Vector3(), seg: new THREE.Vector3(), q: new THREE.Vector3(), m: new THREE.Vector3(), side: new THREE.Vector3(), mv: new THREE.Vector3() };
 // The wolf's attack reaching a crocodile: its jaws or paw (WOLF_REACH ahead of its feet, a little up)
-// within WOLF_STRIKE of the body's side. The side it came from: ahead of the crocodile's neck within
-// 30° (or lunging at the wolf), the front; else its left or right (from behind too: the pack has
-// front hits only).
+// within WOLF_STRIKE of the body's side. The side it came from: a blow at its head from ahead of its
+// snout (or as it lunges at the wolf), the front; else its left or right, by which side of its body the
+// wolf is on (from behind too: the pack has front hits only).
 const WOLF_STRIKE_AT = 0.3, WOLF_REACH = 2.6, WOLF_STRIKE = 1.4; // s into the attack; m; m
+const WOLF_STEER = 5; // per s: how fast the wolf's heading closes on the way it's steered (eased)
 const ws = { at: new THREE.Vector3(), u: new THREE.Vector3(), seg: new THREE.Vector3(), m: new THREE.Vector3(), q: new THREE.Vector3(), left: new THREE.Vector3(), to: new THREE.Vector3() };
 function wolfStrike(s) {
   if (WORLDS.bird !== WORLD_A) return; // (the crocodiles are this world's)
@@ -220,18 +223,19 @@ function wolfStrike(s) {
       const t = THREE.MathUtils.clamp(ws.q.subVectors(at, A.p).dot(ws.seg) / Math.max(ws.seg.lengthSq(), 1e-6), 0, 1);
       ws.m.copy(A.p).addScaledVector(ws.seg, t);
       const gap = at.distanceTo(ws.m) - (A.hw + (B.hw - A.hw) * t);
-      if (gap < WOLF_STRIKE && (!best || gap < best.gap)) best = { gap, croc: back.croc, head: S[0].p, neck: S[1].p };
+      if (gap < WOLF_STRIKE && (!best || gap < best.gap)) best = { gap, croc: back.croc, i, head: S[0].p, neck: S[1].p, back: S[Math.min(3, S.length - 1)].p };
     }
   }
   if (!best) return;
   const c = best.croc;
-  const fwd = ws.seg.subVectors(best.head, best.neck); // (where its snout points: from the body, not c.heading, which can lag)
+  const fwd = ws.seg.subVectors(best.neck, best.back); // (the way its body points, shoulders to neck: not its head, turned at the wolf, nor c.heading, which can lag)
   fwd.addScaledVector(u, -fwd.dot(u)).normalize();
   const left = ws.left.crossVectors(u, fwd).normalize(); // (its left)
-  const to = ws.to.subVectors(s.pos, best.neck); // (from its neck: a lunging snout can already be past the wolf)
+  const to = ws.to.subVectors(s.pos, best.neck);
   to.addScaledVector(u, -to.dot(u));
-  const ang = Math.atan2(to.dot(left), to.dot(fwd));
-  c.hitFrom = c.mode === 'lunge' || Math.abs(ang) < Math.PI / 6 ? 'F' : ang > 0 ? 'FL' : 'FR'; c.hitAng = ang; // (for tests)
+  const snout = ws.q.subVectors(best.head, best.neck); // (the way its head points)
+  const ahead = s.pos.distanceTo(best.head) < 3 * c.size && ws.m.subVectors(s.pos, best.head).dot(snout.normalize()) > -0.6 * c.size; // (the wolf at its head, not back past its jaw)
+  c.hitFrom = c.mode === 'lunge' || ahead ? 'F' : to.dot(left) > 0 ? 'FL' : 'FR';
 }
 
 function standOnCrocs(s, prevGround) {
@@ -890,7 +894,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const attackPressed = attackDown && !s.attackHeld;
     s.attackHeld = attackDown;
     // Its attack lands a moment after it starts: a crocodile in reach reacts (user).
-    if (attackPressed && s.ground && !s.under && !(s.ground === PLANET && !s.onRock && waterDepth > FLOAT_DEPTH)) s.strikeIn = WOLF_STRIKE_AT; // (on its feet: not afloat, as its attack plays)
+    if (attackPressed && s.ground && !s.under && !(s.ground === PLANET && !s.onRock && waterDepth > floatDepth())) s.strikeIn = WOLF_STRIKE_AT; // (on its feet: not afloat, as its attack plays)
     if (s.strikeIn > 0 && (s.strikeIn -= dt) <= 0) wolfStrike(s);
     if (wolf && s.under) s.under = false; // (the wolf, changed into under water: it comes up)
     if (s.under && waterDepth <= FLOAT_DEPTH) s.under = false; // paddled into the shallows
@@ -931,7 +935,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     let sp = vTan.length();
     // On land the bird walks and on the water it paddles; only in the air (after a jump) does it
     // glide. Touch down from a fast glide and it brakes straight back to a walk.
-    const maxSpeed = wolf ? (inWater ? WOLF_SWIM : WOLF_RUN) : inWater ? WATER_WALK_SPEED : WALK_SPEED_BIRD;
+    const maxSpeed = wolf ? (inWater && waterDepth > WOLF_FLOAT ? WOLF_SWIM : WOLF_RUN) : inWater ? WATER_WALK_SPEED : WALK_SPEED_BIRD;
 
     s.wolfTurn = 0;
     if (!(standing && hasInput && wolf)) s.wolfHead = null;
@@ -944,7 +948,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         if (!s.wolfHead) s.wolfHead = sp > 0.5 ? vTan.clone().divideScalar(sp) : wish.clone();
         const head = s.wolfHead.addScaledVector(up, -s.wolfHead.dot(up)).normalize();
         const ang = Math.atan2(tmp.heading.crossVectors(head, wish).dot(up), head.dot(wish));
-        const most = wolfTurnRate(sp) * dt, t = THREE.MathUtils.clamp(ang, -most, most);
+        // (Eased: a small steer is a gentle curve, not taken whole in one frame: user, jerky when steering.)
+        const most = wolfTurnRate(sp) * dt, t = THREE.MathUtils.clamp(ang * (1 - Math.exp(-WOLF_STEER * dt)), -most, most);
         head.applyAxisAngle(up, t).normalize();
         s.wolfTurn = t / Math.max(dt, 1e-4);
         const along = Math.max(0, vTan.dot(head)); // (its speed its way: what a knock left of it)
@@ -1087,8 +1092,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
             vUp = Math.sin(gNew) * sp;
           }
         }
-      } else if (air > 1e-4) {
-        // Limp or under water: plain air resistance, no flying.
+      } else if (air > 1e-4 && !(wolf && !s.limp)) {
+        // Limp or under water: plain air resistance, no flying. (Not the wolf in a leap: it keeps its run's
+        // speed through the air, its arc not cut short.)
         vTan.multiplyScalar(Math.exp(-AIR_DRAG * air * dt));
       }
       // Back to local up.
@@ -1334,7 +1340,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       }
       if (b === PLANET && !s.under) {
         const depth = SEA - PLANET.height(rel);
-        if (depth > FLOAT_DEPTH) {
+        if (depth > floatDepth()) {
           // Into deep water from a height, fast: you plunge under. Otherwise you land on it and float.
           if (prevGround !== PLANET && r < seaR && -s.vel.dot(rel) > PLUNGE_SPEED && depth > 2) {
             s.under = true;
@@ -1366,7 +1372,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
           addCrater(s.pos); // a small crater and a patch of dirt where it hit
         } else if (prevGround !== b && vn < 0 && !s.broken && !s.under) {
           // A hard landing knocks feathers loose (not on water, and not a gentle touchdown).
-          const onWater = (b === PLANET && SEA - PLANET.height(rel) > FLOAT_DEPTH) || hitGF.water;
+          const onWater = (b === PLANET && SEA - PLANET.height(rel) > floatDepth()) || hitGF.water;
           if (!onWater) knock(s, -vn + 0.2 * Math.sqrt(Math.max(0, s.vel.lengthSq() - vn * vn)), rel);
         }
         if (vn < 0) s.vel.addScaledVector(rel, -vn);
@@ -1565,7 +1571,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     }
     // Animation: walk, skim, take off, flap, glide, land, swim, dive.
     const grounded = !!s.ground;
-    const floating = (s.ground === PLANET && !s.onRock && !s.under && SEA - PLANET.height(rel.copy(s.pos).sub(PLANET.center).normalize()) > FLOAT_DEPTH)
+    const floating = (s.ground === PLANET && !s.onRock && !s.under && SEA - PLANET.height(rel.copy(s.pos).sub(PLANET.center).normalize()) > floatDepth())
       || (s.ground === M && groundFrame(M, s.pos, moonGF).water); // on an island's pond
     updateWake(dt, floating, s.pos, s.ground === M ? M : null); // foam round the bird and behind it as it swims (drawn by the water)
     // Coming in to land: near land (not water), sinking slower than a crash and not flapping, the
@@ -1594,6 +1600,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         depth: waterDepth,
         turn: s.wolfTurn || 0,
         height: s.pos.dot(up), // (its height, for riding over bumps smoothly)
+        above: wolf && !grounded ? nearestSurface(s.pos).alt : 0, // (the wolf in the air: how high over the ground)
         attack: attackPressed,
         under: s.under,
         kicking: s.under && !(s.swimIdle > 0), // swimming under water (WASD or the dive key): the feet kick
@@ -1615,6 +1622,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       dt,
     );
     // The wolf's paws on the planet's ground (user): not on a rock, a moon or a crocodile.
+    // What the crocodiles need to know of the wolf (Crocodiles.jsx): is it one, in the water, attacking.
+    s.wolf = wolf ? { inWater: inWater || floating, attacking: !!refs.wolf.current?.bite || s.strikeIn > 0 } : null;
     if (wolf) groundWolf(refs, dt, grounded && !floating && s.ground === PLANET && !s.onRock && !s.caught && !s.limp, (p) => {
       const l = refs.root.current.parent.worldToLocal(tmp.ikP.copy(p)).sub(PLANET.center);
       const r = l.length();

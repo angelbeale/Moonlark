@@ -221,6 +221,8 @@ function seaSpot(r, away, apart = 0.6, self = null) {
   return OCEAN_B.clone();
 }
 const CARRY_SWIM = 5, CARRY_RUN = 5.5; // m/s: making off with its catch
+const FLEE_FOR = 6; // s: struck by the wolf, it makes off this long (user)
+const WOLF_BACK = -0.35; // the wolf's back is to it: its head well behind the wolf's shoulders (cos of its angle off the wolf's facing, ~110°)
 const SWIM_DEPTH = 1.35; // m of water: deeper than this it swims, shallower it walks on the bottom
 const LURK_Y = -1.12; // m: the model's origin below the surface while stalking (eyes just out)
 const SWIM_Y = -0.98; // ...while swimming hard
@@ -1221,7 +1223,13 @@ function Croc({ croc }) {
         // (The hammerhead strikes only at a bird over the water: user, it rose up after one on land.)
         const reachable = c.kind !== 'sea' || (PLANET.height(bird) < SEA && !p.onRock && (!c.rainOnly || c.raining) && !c.yields); // (not on a rock either: user; the little ones only in the rain)
         const airborne = c.kind === 'sea' && birdUp > SHARK_JUMP_MIN; // (in the air: only a leap reaches it, and only fast enough: sharkMind)
-        if (dist < LUNGE_RANGE * k && inFront && (c.kind !== 'wanderer' || c.sees) && roused && reachable && (!airborne || canLeap(c, c.speed, birdUp))) {
+        // (The wolf (user): struck only in the water or with its back to it; never as it attacks.)
+        // (Where its head is, from the wolf, against the way the wolf faces.)
+        const headAt = THREAT.backs[c.index]?.secs[0].p;
+        const behind = headAt ? to.copy(headAt).sub(p.pos).addScaledVector(up, -to.copy(headAt).sub(p.pos).dot(up)).normalize().dot(p.face) : 1;
+        const wolfOpen = !p.wolf || (!p.wolf.attacking && (p.wolf.inWater || behind < WOLF_BACK));
+        if (!wolfOpen && dist < LUNGE_RANGE * k * 1.3) speed = 0; // (a wolf facing it: it holds off just out of reach, watching for its back)
+        if (dist < LUNGE_RANGE * k && inFront && wolfOpen && (c.kind !== 'wanderer' || c.sees) && roused && reachable && (!airborne || canLeap(c, c.speed, birdUp))) {
           // In range: it always strikes.
           c.mode = 'lunge'; c.timer = 0; c.bitten = false; c.lungeInWater = swimming || c.kind === 'sea';
           if (airborne) sharkLeap(c, birdUp);
@@ -1299,7 +1307,7 @@ function Croc({ croc }) {
         const contact = alive && across < BITE_REACH * k && Math.abs(rise) < BITE_HEIGHT * k;
         const missed = contact && c.r() < (c.kind === 'giant' ? GIANT_MISS : MISS);
         if (alive) c.bite = { across, rise, contact, missed, fwd: gap.dot(c.heading) }; // (for tests)
-        if (contact && !missed && THREAT.eat && THREAT.eat(up.clone())) {
+        if (contact && !missed && !p.wolf?.attacking && THREAT.eat && THREAT.eat(up.clone())) { // (a wolf fighting back isn't taken: user)
           // Got it: it turns away and makes off with the bird in its jaws.
           c.mode = 'carry'; c.timer = 0; c.prey = p;
           c.away.copy(c.heading).negate().applyAxisAngle(up, (c.r() - 0.5) * 1.4);
@@ -1327,6 +1335,19 @@ function Croc({ croc }) {
       }
       goal = next.copy(c.dir).addScaledVector(c.away, 0.2);
       speed = swimming ? CARRY_SWIM : CARRY_RUN;
+    } else if (c.mode === 'flee') {
+      // Struck by the wolf: it makes off away from it for a while (user), then rests.
+      c.timer += dt;
+      if (p) { c.away.copy(c.dir).sub(bird); tangent(c.away, up); }
+      if (!clearAhead(c, c.away)) {
+        for (let a = 1; a <= 8; a++) {
+          const way = to.copy(c.away).applyAxisAngle(up, (a % 2 ? 1 : -1) * Math.ceil(a / 2) * 0.4);
+          if (clearAhead(c, way)) { c.away.copy(way); break; }
+        }
+      }
+      goal = next.copy(c.dir).addScaledVector(c.away, 0.2);
+      speed = swimming ? CARRY_SWIM : CARRY_RUN;
+      if (c.timer > FLEE_FOR) { c.mode = 'rest'; c.timer = 0; }
     } else if (c.mode === 'wander') {
       // Roaming the water: a spot some way off, then a pause there, then another.
       if (c.pause > 0) c.pause -= dt;
@@ -1597,7 +1618,7 @@ function Croc({ croc }) {
       c.dir.copy(c.hit.dir); c.heading.copy(c.hit.heading); c.speed = 0;
       play(c.hit.name, 1, 0.12);
       c.hit.t += dt;
-      if (c.hit.t >= c.hit.len - 0.1) c.hit = null;
+      if (c.hit.t >= c.hit.len - 0.1) { c.hit = null; if (c.mode !== 'carry') { c.mode = 'flee'; c.timer = 0; c.prey = null; } }
     }
     if (seen) inst.mixer.update(dt);
 

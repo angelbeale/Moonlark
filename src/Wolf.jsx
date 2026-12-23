@@ -13,7 +13,7 @@ export const WOLF_URL = `${import.meta.env.BASE_URL}models/wolf.glb`;
 export const WOLF_SCALE = 2.5; // life size (1.74 m nose to tail) ×2.5: about the size of the wild dogs
 // m/s, at the game's size: how fast each gait travels at its clip's own pace.
 const WALK = 1.03 * WOLF_SCALE, TROT = 1.46 * WOLF_SCALE, RUN = 3.11 * WOLF_SCALE;
-export const WOLF_RUN = 14; // m/s: its top speed on the ground (user: faster; was 9), the run played quicker to keep pace
+export const WOLF_RUN = 17; // m/s: its top speed on the ground (user: faster twice; was 9, then 14), the run played quicker to keep pace
 export const WOLF_SWIM = 5.5; // m/s: paddling (user: faster; was 3.5)
 // Afloat it sits low (user): the water up to just under its eyes (its eyes 0.85-0.96 m up, life size,
 // in the swim and the tread; its back just under), only its head out. Eased in and out of the water.
@@ -183,7 +183,9 @@ export function animateWolf(refs, state, dt) {
       : THREE.MathUtils.lerp(JUMP_TOP[j.name], JUMP_END[j.name] - 0.01, THREE.MathUtils.clamp(-vUp / j.v0, 0, 1));
     a.setEffectiveTimeScale(0);
     j.vUp = vUp;
-    lift = -lowAt(j.name, a.time);
+    // (Lifted only as far as its hanging legs need to clear the ground under it: high in the air its body
+    // keeps to the jump's own arc (user: the arc was off, bumped up by the legs' full hang at take-off).)
+    lift = Math.max(0, -lowAt(j.name, a.time) - Math.max(0, state.above ?? 0) / WOLF_SCALE);
   } else {
     let fade = 0.25;
     if (w.jump) {
@@ -210,7 +212,7 @@ export function animateWolf(refs, state, dt) {
       else if (gait === 'run' && g < TR - M) gait = g < WT ? 'walk' : 'trot';
       if (gait === 'walk') play(w, 'walk', THREE.MathUtils.clamp(speed / WALK, 0.5, 1.3), fade);
       else if (gait === 'trot') play(w, 'trot', THREE.MathUtils.clamp(speed / TROT, 0.8, 1.6), fade);
-      else play(w, 'run', THREE.MathUtils.clamp(speed / RUN, 0.7, 1.9), fade);
+      else play(w, 'run', THREE.MathUtils.clamp(speed / RUN, 0.7, 2.3), fade);
     }
     const L = w.land;
     if (L) {
