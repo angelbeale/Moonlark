@@ -34,7 +34,7 @@ import { THREAT } from './threats.js';
 import { POOL, POOL2, giantWater, inMarsh } from './pool.js';
 import { HUNTER_START, GUARD_POSTS, GUARD_RANGE } from './places.js'; // (chosen by the user)
 import { emitSplash } from './Feathers.jsx';
-import { crocBody, CROC_BODY_N } from './wake.js';
+import { crocBody, CROC_BODY_N, updateCrocTrail } from './wake.js';
 import { GLOW } from './glow.js';
 import { pressGrass } from './leafSway.js';
 import { inView } from './quality.js';
@@ -93,7 +93,7 @@ const REST = 2.5; // s after a lunge before it hunts again
  * there), it may come up the wet sand, it swims SEA_PACE times the others' speeds, turns quicker, and
  * is back on the hunt soon after a strike.
  */
-const SEA_PACE = 2, SEA_TURN = 1.8, SEA_REST = 0.8;
+const SEA_PACE = 2.3, SEA_TURN = 1.8, SEA_REST = 0.8; // (2.3: a bit faster: user, was 2)
 const SEA_TURN_SWIM = 2.5; // m/s: the least it swims at while coming round
 // Every crocodile turns in a curve, not on the spot (user): its tightest turn is TURN_RADIUS m times its size
 // (the sea crocodile's about 10 m), it keeps on at TURN_SWIM m/s at least while coming round, and standing
@@ -430,6 +430,29 @@ const SEA_EDGE = 3.5; // m: the least depth that far beyond its nose, tail and f
 const SHARK_POINTS = [[186, 0], [100, 78], [100, -78], [0, 60], [0, -60], [-110, 0], [-220, 0], [0, 0]];
 const SHARK_TURN = 0.9, SHARK_TURN_STRIKE = 2.5, SHARK_RISE = 2; // rad/s, rad/s, m/s
 const SHARK_BREACH = 0.6; // m: the most it rises over the water, striking
+/*
+ * The jump strike (user: the Attack clip, a leap, for catching the bird in flight). At a bird in the air over
+ * the water, it leaps, its jaws shutting on it at the top. All as gravity has it (user):
+ * - Its speed makes the leap: angled up at most SHARK_JUMP_PITCH, it breaks the surface going up at most
+ *   its speed × sin(that), and rises as anything thrown up does (SHARK_JUMP_G); it leaps only at a bird
+ *   that speed can carry its jaws up to (canLeap).
+ * - Slow (under a bird hovering, say), it can't: it makes off, down deep, for a run-up, then turns and
+ *   comes in at the bird from below, gathering speed (sharkMind, 'runup'). Fast already (chasing), it
+ *   leaps straight from the chase.
+ * - Not flat out of the water (user: a shark can't): from near the surface it dips under first, then
+ *   climbs steeply, nose first, its whole body along its path; level at the top as it snaps; falls back,
+ *   on past its depth with what it fell with, the water slowing it, then eases back up to swim.
+ */
+const SHARK_JUMP_MIN = 0.8, SHARK_JUMP_MAX = 12; // m: the bird's feet over the water
+const SHARK_JUMP_G = 9.8; // m/s²
+const SHARK_JUMP_PITCH = 1.2; // rad (about 70°): its steepest
+const SHARK_JUMP_DOWN = 4, SHARK_JUMP_DIP = 10; // m: under its swimming depth before it climbs (if it can); m/s going down to it
+const SHARK_JUMP_SPRING = 6, SHARK_JUMP_DRAG = 3; // back in the water: its pull back to its depth (1/s²), the water's drag (1/s)
+const SHARK_RUNUP = 45, SHARK_RUNUP_DEEP = 4; // m: how far off it goes for a run-up; how deep it swims then
+/** Whether at speed v (m/s) it can leap high enough for a bird up m over the water. */
+// (From its swimming depth, back just under, its jaws up to the bird's middle: its jaws, level at the top, are about as high as its back.)
+const canLeap = (c, v, up) => v * Math.sin(SHARK_JUMP_PITCH) >= Math.sqrt(2 * SHARK_JUMP_G * (up + BIRD_MIDDLE + SHARK_BACK * SCALE * c.size + SHARK_FIN_SINK + 0.3));
+const SHARK_FIN_SINK = 0.15; // m: chasing, its back this far under the surface (its fin out)
 const SHARK_BELLY = 45, SHARK_BACK = 60; // (cm: its belly below its origin, its back (not the fin) above)
 const _sr = new THREE.Vector3(), _sq = new THREE.Vector3();
 // The new world's rocks standing low (in the water or at its edge), as 2 m cells within SEA_ROOM of one:
@@ -561,9 +584,44 @@ function circleMark(c, centre, edge, dt) {
   return (c.circleMark = null);
 }
 /** The ocean shark's goal and speed while it hunts (see above), or null: as before (the rest of stalk). */
+/** Shark c sets off on its leap at a bird up m over the water (see SHARK_JUMP_MIN). */
+function sharkLeap(c, up) {
+  c.mode = 'lunge'; c.timer = 0; c.bitten = false; c.lungeInWater = true; c.runup = null;
+  c.jump = { t: 0, v0: c.speed };
+  // (Its Attack clip paced to toss its head up as it reaches the top: about there in ~1 s at its own pace.)
+  const exit = Math.min(c.speed * Math.sin(SHARK_JUMP_PITCH), Math.sqrt(2 * SHARK_JUMP_G * (up + BIRD_MIDDLE + 0.5)));
+  c.jumpClip = THREE.MathUtils.clamp(1.05 / (0.6 + exit / SHARK_JUMP_G), 0.5, 1.8);
+}
+const SHARK_ALERT = 1; // s: the Triggered clip (a start, its head jerked round), as it first notices the bird
 function sharkMind(c, p, bird, low, wn, close, dist, k, dt) {
+  // (Noticing the bird, from patrolling or searching: a start (the Triggered clip) as it turns to it.)
+  c.alertT = Math.max(0, (c.alertT ?? 0) - dt);
+  if ((c.sees || c.feels) && (c.state === 'patrol' || c.state === 'search' || !c.state)) c.alertT = SHARK_ALERT;
   const reach = PLANET.height(bird) < SEA && inMainSea(bird) && !p.onRock; // (water under the bird, at the edge of deep water it can get to (SEA_MAP))
-  if (c.sees || c.feels) {
+  // (Off on a run-up, the bird behind it out of sight: it still knows where it is, as long as it remembers.)
+  if (c.sees || c.feels || (c.runup && c.memory > 0)) {
+    const up = p.pos.distanceTo(PLANET.center) - R;
+    if (reach && up > SHARK_JUMP_MIN && up < SHARK_JUMP_MAX) {
+      // (A bird in the air within a leap: fast enough, near, and it ahead: the leap. Else a run-up: off
+      // and down for room, then in at it from below, gathering speed; past it too slow: off again.)
+      const side = _sd.copy(bird).sub(c.dir).addScaledVector(c.dir, -_sd.dot(c.dir));
+      const ahead = side.lengthSq() > 1e-12 && side.normalize().dot(c.heading) > Math.cos(LUNGE_ARC);
+      if (ahead && dist < LUNGE_RANGE * k && canLeap(c, c.speed, up) && !c.yields) {
+        sharkLeap(c, up); return null;
+      }
+      c.state = 'runup';
+      if (c.runup !== 'in' && c.runup !== 'out') c.runup = dist > SHARK_RUNUP * 0.6 ? 'in' : 'out';
+      if (c.runup === 'out') {
+        if (dist > SHARK_RUNUP * 0.85) c.runup = 'in';
+        const away = _sk.copy(c.dir).sub(bird); away.addScaledVector(bird, -away.dot(bird));
+        if (away.lengthSq() < 1e-12) away.copy(c.heading).negate();
+        const goal = bird.clone().addScaledVector(away.normalize(), SHARK_RUNUP / R).normalize();
+        return { goal, speed: SEA_CRUISE };
+      }
+      if (dist < LUNGE_RANGE * k * 0.5 && !canLeap(c, c.speed, up)) c.runup = 'out'; // (under it and too slow)
+      return { goal: bird, speed: dist < SHARK_RUNUP ? SPRINT_SWIM : SHARK_CHASE }; // (in at it flat out: that's what the run-up is for)
+    }
+    c.runup = null;
     if (reach && low) { c.state = 'chase'; return { goal: bird, speed: SHARK_CHASE + (SPRINT_SWIM - SHARK_CHASE) * close * close }; }
     if (reach) { c.state = 'shadow'; return { goal: bird, speed: dist > 15 ? SEA_CRUISE : SEA_ROAM }; }
     c.state = 'circle';
@@ -1149,9 +1207,11 @@ function Croc({ croc }) {
         const inFront = to.copy(bird).sub(c.dir).addScaledVector(c.dir, -to.dot(c.dir)).normalize().dot(c.heading) > Math.cos(LUNGE_ARC);
         // (The hammerhead strikes only at a bird over the water: user, it rose up after one on land.)
         const reachable = c.kind !== 'sea' || (PLANET.height(bird) < SEA && !p.onRock && (!c.rainOnly || c.raining) && !c.yields); // (not on a rock either: user; the little ones only in the rain)
-        if (dist < LUNGE_RANGE * k && inFront && (c.kind !== 'wanderer' || c.sees) && roused && reachable) {
+        const airborne = c.kind === 'sea' && birdUp > SHARK_JUMP_MIN; // (in the air: only a leap reaches it, and only fast enough: sharkMind)
+        if (dist < LUNGE_RANGE * k && inFront && (c.kind !== 'wanderer' || c.sees) && roused && reachable && (!airborne || canLeap(c, c.speed, birdUp))) {
           // In range: it always strikes.
           c.mode = 'lunge'; c.timer = 0; c.bitten = false; c.lungeInWater = swimming || c.kind === 'sea';
+          if (airborne) sharkLeap(c, birdUp);
           // Bursting up out of the water.
           if (swimming) emitSplash(snout.copy(c.dir).addScaledVector(c.heading, (SNOUT * k * 0.6) / R).setLength(R).add(PLANET.center), up, 14 * k);
         }
@@ -1197,28 +1257,35 @@ function Croc({ croc }) {
         // bird's middle by the time they shut: forward, sideways, and up or down.
         const jaws = snout.copy(inst.mouthLocal).applyMatrix4(inst.head.matrixWorld);
         const gap = to.copy(p.pos).addScaledVector(up, BIRD_MIDDLE).sub(jaws);
-        const left = Math.max(dt, BITE_AT - c.timer), f = Math.min(1, dt / left);
+        const left = Math.max(dt, c.jump ? c.jump.left ?? 1 : BITE_AT - c.timer), f = Math.min(1, dt / left);
         // (Allowing for the lift of its head as the jaws shut, and for the rise or dip of its body and
         // head already on the way.)
         const coming = (c.place ?? c.base ?? 0) - (c.base ?? 0) - (Math.sin(c.dipTo ?? 0) - Math.sin(c.dip ?? 0)) * SNOUT * k;
         const rise = gap.dot(up) - JAW_LIFT * k - coming;
         gap.addScaledVector(up, -rise);
-        const ahead = gap.dot(c.heading);
+        // (In the leap, nose up, its jaws are back from where they'll be once it levels at the top.)
+        const ahead = gap.dot(c.heading) - (c.jump ? SNOUT * k * (1 - Math.cos(c.dip ?? 0)) : 0);
         speed = THREE.MathUtils.clamp(ahead / left, 0, 8);
         gap.addScaledVector(c.heading, -Math.max(0, ahead)); // (what's left: sideways, and back if the bird is behind its jaws)
         const slide = Math.min(gap.length() * f, AIM_SLIDE * k * dt);
         if (slide > 1e-5) c.dir.addScaledVector(gap.normalize(), slide / R).normalize();
-        c.aim = THREE.MathUtils.clamp((c.aim ?? 0) + THREE.MathUtils.clamp(rise * f, -AIM_DROP * k * dt, AIM_DROP * k * dt), -2 * k, (c.lungeInWater ? 1.2 + LURK_Y - STRIKE_Y : 1.2) * k); // (in the water, with its body lower, its head reaches that much higher)
+        if (c.jump) {
+          // (The leap: how high its body must be at the snap for its jaws to be at the bird's middle;
+          // till it leaves the water: then it's committed, and the bird may yet get out of the way.)
+          c.jump.jawsUp ??= jaws.distanceTo(PLANET.center) - (c.base ?? R); // (as it sets off, level: as it will be at the top)
+          if (!c.jump.phase || c.jump.phase === 'dip' || c.jump.phase === 'climb') c.jump.top = p.pos.distanceTo(PLANET.center) + BIRD_MIDDLE - c.jump.jawsUp;
+          c.aim = 0;
+        } else c.aim = THREE.MathUtils.clamp((c.aim ?? 0) + THREE.MathUtils.clamp(rise * f, -AIM_DROP * k * dt, AIM_DROP * k * dt), -2 * k, (c.lungeInWater ? 1.2 + LURK_Y - STRIKE_Y : 1.2) * k); // (in the water, with its body lower, its head reaches that much higher)
       }
       // The jaws snap: caught if the bird is within reach of the snout.
-      if (!c.bitten && c.timer >= BITE_AT) {
+      if (!c.bitten && (c.jump ? !!c.jump.apex : c.timer >= BITE_AT)) {
         c.bitten = true;
         snout.copy(inst.mouthLocal).applyMatrix4(inst.head.matrixWorld); // between its jaws, as they are now
         const gap = to.copy(p.pos).addScaledVector(up, BIRD_MIDDLE).sub(snout), rise = gap.dot(up);
         const across = gap.addScaledVector(up, -rise).length();
         const contact = alive && across < BITE_REACH * k && Math.abs(rise) < BITE_HEIGHT * k;
         const missed = contact && c.r() < (c.kind === 'giant' ? GIANT_MISS : MISS);
-        if (alive) c.bite = { across, rise, contact, missed }; // (for tests)
+        if (alive) c.bite = { across, rise, contact, missed, fwd: gap.dot(c.heading) }; // (for tests)
         if (contact && !missed && THREAT.eat && THREAT.eat(up.clone())) {
           // Got it: it turns away and makes off with the bird in its jaws.
           c.mode = 'carry'; c.timer = 0; c.prey = p;
@@ -1227,7 +1294,7 @@ function Croc({ croc }) {
         // The jaws slam down into the water.
         if (swimming) emitSplash(snout.copy(c.dir).addScaledVector(c.heading, (SNOUT * k) / R).setLength(R).add(PLANET.center), up, 8 * k);
       }
-      if (c.mode === 'lunge' && c.timer > inst.actions[c.lungeInWater ? 'bite' : 'landbite'].getClip().duration / LUNGE_PACE) { c.mode = 'rest'; c.timer = 0; }
+      if (c.mode === 'lunge' && (c.jumpClip ? (c.bitten && (!c.jump || c.jump.phase === 'wet')) || c.timer > 8 : c.timer > inst.actions[c.lungeInWater ? 'bite' : 'landbite'].getClip().duration / LUNGE_PACE)) { c.mode = 'rest'; c.timer = 0; c.jumpClip = 0; }
     } else if (c.mode === 'carry' && c.kind === 'giant') {
       // The giant doesn't run: it sinks back to its nest on the bottom with its catch.
       c.timer += dt;
@@ -1454,6 +1521,9 @@ function Croc({ croc }) {
     let target = wading ? ground + Math.max(0, lift) : Math.max(ground, R + c.y + lift); // (wading: its feet on the bottom)
     // (The hammerhead: its belly kept SEA_FLOOR clear of the seabed under its whole length.)
     // (And never so high its back leaves the water, whatever: at most its fin out.)
+    // (Chasing, it rides with its back just under the surface: only its fin out (user).)
+    if (c.kind === 'sea' && c.state === 'chase' && c.mode === 'stalk') target = R - SHARK_BACK * SCALE * c.size - SHARK_FIN_SINK;
+    if (c.kind === 'sea' && c.state === 'runup' && c.mode === 'stalk') target = R - SHARK_BACK * SCALE * c.size - SHARK_RUNUP_DEEP; // (deep for its run-up: it comes up from below)
     if (c.kind === 'sea') target = Math.min(c.mode === 'lunge' ? R + SHARK_BREACH : R - SHARK_BACK * SCALE * c.size, Math.max(target, PLANET.radius + seaWorst(c, c.dir, c.heading, 0) + SHARK_BELLY * SCALE * c.size + SEA_FLOOR));
     // On land it can't sink into the ground to bring its jaws down to a bird on it: what of its aim
     // the ground blocks, it makes up by dipping its head, nose down, for the snap.
@@ -1465,6 +1535,50 @@ function Croc({ croc }) {
     c.place = target; c.dipTo = dipTo;
     c.dip = (c.dip ?? 0) + (dipTo - (c.dip ?? 0)) * (1 - Math.exp(-(Math.abs(dipTo) > Math.abs(c.dip ?? 0) ? 25 : 3) * dt));
     c.base = c.base === undefined ? target : c.base + THREE.MathUtils.clamp((target - c.base) * (1 - Math.exp(-(c.kind === 'sea' && c.mode !== 'lunge' ? 1.5 : 8) * dt)), -SHARK_RISE * dt, c.kind === 'sea' ? SHARK_RISE * dt * (c.mode === 'lunge' ? 4 : 1) : Infinity); // (a shark eases up and down: user, it shook)
+    if (c.jump) {
+      // The leap: up to its height at the snap (slowing to the top), then falling back, and the splash.
+      const j = c.jump, y0 = j.y ?? c.base;
+      j.t += dt;
+      const S = R - SHARK_BACK * SCALE * c.size - SHARK_FIN_SINK; // (its swimming depth: back just under)
+      const floor = PLANET.radius + PLANET.height(c.dir) + SHARK_BELLY * SCALE * c.size + SEA_FLOOR;
+      j.y ??= c.base; j.v ??= 0; j.top ??= S;
+      const low = Math.max(floor, S - SHARK_JUMP_DOWN);
+      j.phase ??= j.y > low + 1 ? 'dip' : 'climb';
+      // (Its speed up as it breaks the surface: what it takes to reach the top, no more than its speed allows.)
+      const exit = Math.min(j.v0 * Math.sin(SHARK_JUMP_PITCH), Math.sqrt(2 * SHARK_JUMP_G * Math.max(0, j.top - S)));
+      if (j.phase === 'dip') {
+        j.v = -SHARK_JUMP_DIP; j.y += j.v * dt;
+        if (j.y <= low) { j.y = low; j.phase = 'climb'; }
+        j.left = (j.y - low) / SHARK_JUMP_DIP + 2 * (S - low) / Math.max(1, exit) + exit / SHARK_JUMP_G;
+      } else if (j.phase === 'climb') {
+        // Up, gathering speed, to the surface at exit.
+        const d = Math.max(0.3, S - j.y);
+        j.v = Math.max(j.v, 0) + Math.max(0, (exit * exit - j.v * j.v) / (2 * d)) * dt;
+        j.y += j.v * dt;
+        if (j.y >= S) { j.phase = 'air'; emitSplash(tmp.fa.copy(c.dir).multiplyScalar(R).add(PLANET.center), tmp.fb.copy(c.dir), 14 * k); }
+        j.left = 2 * d / Math.max(1, j.v + exit) + exit / SHARK_JUMP_G;
+      } else if (j.phase === 'air') {
+        // Thrown up: slowing to the top (the snap), then falling back.
+        j.v -= SHARK_JUMP_G * dt; j.y += j.v * dt;
+        if (j.v <= 0) j.apex = true;
+        j.left = Math.max(0, j.v) / SHARK_JUMP_G;
+        if (j.y <= S && j.v < 0) { j.phase = 'wet'; emitSplash(tmp.fa.copy(c.dir).multiplyScalar(R).add(PLANET.center), tmp.fb.copy(c.dir), 16 * k); }
+      } else {
+        // Back in: on down past its depth with what it fell with, the water slowing it, then back up (user).
+        j.apex = true;
+        j.v += (-SHARK_JUMP_SPRING * (j.y - S) - SHARK_JUMP_DRAG * j.v) * dt;
+        j.y += j.v * dt;
+        if (Math.abs(j.y - S) < 0.05 && Math.abs(j.v) < 0.3) { j.y = S; c.jump = null; }
+      }
+      if (j.y < floor) { j.y = floor; j.v = Math.max(0, j.v); }
+      c.base = j.y;
+      // Its whole body along its path: nose up as it climbs, level at the top, nose down as it falls.
+      const vy = (j.y - y0) / Math.max(dt, 1e-3);
+      const wet = j.phase === 'wet' || j.phase === 'dip';
+      const pitch = THREE.MathUtils.clamp(Math.atan2(vy, Math.max(wet ? 10 : 3, c.speed)), -SHARK_JUMP_PITCH, SHARK_JUMP_PITCH); // (back in the water, gentler)
+      if (wet) c.dip += (-pitch - c.dip) * (1 - Math.exp(-14 * dt)); else c.dip = -pitch; // (in the air, exactly along its path: level at the snap, its jaws where it aimed them)
+      if (!c.jump) c.dip = 0;
+    }
     const rear = 0; // (no rearing up as it strikes: the jaws come down on the bird at its height)
     if (seen) inst.mixer.update(dt);
 
@@ -1650,6 +1764,37 @@ const SHARK_URL = `${BASE}models/hammerhead.glb`;
 // the shark is 5.81 m long, its nose at z 2.05, its middle at y 1.15.)
 const SHARK_BELLY_GLOW = 0.06; // (very, very faint: user)
 const SHARK_FIT = 406 / 5.81, SHARK_AT = [0, 30 - 1.15 * SHARK_FIT, 186 - 2.05 * SHARK_FIT];
+/*
+ * Froth where its fin cuts the water (user), drawn by the water as it draws the crocodiles' (wake.js), in
+ * the shark's place in that list (croc.slot): a short streak along the fin's line at the waterline, wider
+ * the faster it goes; and swimming fast (FIN_TRAIL_SPEED), a trail of froth behind it. (Striking or
+ * carrying its catch: the body's own froth, from the crocodile it rides on.)
+ */
+const FIN_TRAIL_SPEED = 7; // m/s
+const _fb = new THREE.Vector3(), _ft = new THREE.Vector3(), _fw = new THREE.Vector3(), _fh = new THREE.Vector3();
+function finFroth(croc, inst, dt) {
+  const slot = croc.slot ?? croc.index;
+  if (croc.mode === 'lunge' || croc.mode === 'carry') { updateCrocTrail(slot, dt, croc.at ?? _fw, false); return; }
+  inst.finBase ??= inst.root.getObjectByName('BN_DorsalFin_00_2');
+  inst.finTip ??= inst.root.getObjectByName('BN_DorsalFin_03_2');
+  if (!inst.finBase || !inst.finTip) return;
+  inst.finBase.getWorldPosition(_fb); inst.finTip.getWorldPosition(_ft);
+  const hb = _fb.distanceTo(PLANET.center) - R, ht = _ft.distanceTo(PLANET.center) - R;
+  const out = ht > 0 && croc.seen !== false && WORLDS.bird === croc.world;
+  const f = out ? THREE.MathUtils.clamp(-hb / Math.max(1e-3, ht - hb), 0, 1) : 0;
+  _fw.lerpVectors(_fb, _ft, f).sub(PLANET.center).setLength(R).add(PLANET.center); // (where it cuts the water)
+  const chord = _fb.distanceTo(_ft) * 0.85 * (1 - f) + 0.3; // m: the fin's length front to back, there
+  _fh.copy(croc.heading);
+  const sp = croc.speed ?? 0;
+  const pts = out ? [[0.35 * chord, 0.12], [0, 0.25 + 0.03 * sp], [-0.65 * chord, 0.18 + 0.02 * sp], [-0.65 * chord - 0.6, 0.08]] : [];
+  for (let i = 0; i < CROC_BODY_N; i++) {
+    const v = crocBody[slot * CROC_BODY_N + i];
+    if (i >= pts.length) { v.w = -1; continue; }
+    const q = _ft.copy(_fw).addScaledVector(_fh, pts[i][0]).sub(PLANET.center).setLength(R).add(PLANET.center);
+    v.set(q.x, q.y, q.z, pts[i][1]);
+  }
+  updateCrocTrail(slot, dt, _fw, out && sp > FIN_TRAIL_SPEED);
+}
 const SHARK_ANIM = { lurk: 'SlowSwim', idle: 'Idle', swim: 'Swim', walk: 'Swim', trot: 'Swim', run: 'Swim' };
 function SharkBody({ croc }) {
   const { scene, animations } = useGLTF(SHARK_URL);
@@ -1671,7 +1816,7 @@ function SharkBody({ croc }) {
       for (const t of clip.tracks) t.shift(-start);
       clip.resetDuration();
       const a = mixer.clipAction(clip), name = clip.name.replace(/_Shark$/, '');
-      if (/Attack|Spin/.test(name)) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
+      if (/Attack|Spin|Triggered/.test(name)) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
       actions[name] = a;
     }
     actions.SlowSwim.play();
@@ -1723,13 +1868,14 @@ function SharkBody({ croc }) {
     inst.carryT = croc.mode === 'carry' ? (inst.carryT ?? -1) < 0 ? 0 : inst.carryT + Math.min(rawDt, 0.1) : -1;
     // Striking: one of its three attacks, chosen afresh each strike (user: variety).
     const biting = croc.anim === 'bite' || croc.anim === 'landbite';
-    if (biting && !inst.wasBiting) inst.attack = ['Attack', 'Attack2', 'Attack3'][Math.floor(Math.random() * 3)];
+    if (biting && !inst.wasBiting) inst.attack = croc.jump ? 'Attack' : ['Attack2', 'Attack3'][Math.floor(Math.random() * 2)]; // (the leap: Attack, its head tossed up; else the other two)
     inst.wasBiting = biting;
-    const name = croc.mode === 'carry' ? (inst.carryT < inst.actions.Spin.getClip().duration ? 'Spin' : 'Swim') : biting ? inst.attack : SHARK_ANIM[croc.anim] || 'Swim';
+    const name = croc.mode === 'carry' ? (inst.carryT < inst.actions.Spin.getClip().duration ? 'Spin' : 'Swim') : biting ? inst.attack : croc.alertT > 0 && inst.actions.Triggered ? 'Triggered' : SHARK_ANIM[croc.anim] || 'Swim';
     const a = inst.actions[name];
-    if (inst.current !== name) { a.reset().play(); inst.actions[inst.current].crossFadeTo(a, /Attack/.test(name) ? 0.15 : 0.5, false); inst.current = name; }
-    a.setEffectiveTimeScale(name === 'Swim' || name === 'SlowSwim' ? THREE.MathUtils.clamp(croc.animRate ?? 1, 0.6, 1.6) : 1);
+    if (inst.current !== name) { a.reset().play(); inst.actions[inst.current].crossFadeTo(a, /Attack|Triggered/.test(name) ? 0.15 : 0.5, false); inst.current = name; }
+    a.setEffectiveTimeScale(name === 'Swim' || name === 'SlowSwim' ? THREE.MathUtils.clamp(croc.animRate ?? 1, 0.6, 1.6) : name === 'Attack' ? croc.jumpClip || 1 : 1);
     if (croc.seen !== false) inst.mixer.update(Math.min(rawDt, 0.1)); // (off the screen: not animated)
+    finFroth(croc, inst, Math.min(rawDt, 0.1));
     far(inst.parts, camera.position.distanceTo(inst.at.copy(croc.dir).multiplyScalar(PLANET.radius)) > SHARK_FAR_AT * croc.size);
     // (Night where it is: the sun below its horizon, fading in through dusk.)
     const sunUp = sunDirectionAt(WORLD_TIME.t, _sun).dot(croc.dir);

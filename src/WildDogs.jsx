@@ -57,9 +57,9 @@ const DOGS = { list: [] }; // (for tests)
 const FROTH = [[2.1, 0.25], [1.4, 0.55], [0.4, 0.75], [-0.6, 0.75], [-1.5, 0.55], [-2.2, 0.3]];
 const _fp = new THREE.Vector3();
 // (Off the water when the bird changes world: the old world's crocodiles draw theirs in these places.)
-onBirdWorld(() => { for (let k = 1; k < CROC_MAX; k++) for (let i = 0; i < CROC_TRAIL_N; i++) crocTrailPts[k * CROC_TRAIL_N + i].w = 0; });
+onBirdWorld(() => { for (let k = 0; k < CROC_MAX; k++) for (let i = 0; i < CROC_TRAIL_N; i++) crocTrailPts[k * CROC_TRAIL_N + i].w = 0; }); // (the sharks' trails too)
 function froth(dog, dt, swimming) {
-  const slot = 1 + dog.key;
+  const slot = 4 + dog.key; // (0: the big shark, 1: the lake's, 2-3: the little ones; the dogs after them)
   if (slot >= CROC_MAX) return;
   for (let i = 0; i < CROC_BODY_N; i++) {
     const v = crocBody[slot * CROC_BODY_N + i];
