@@ -4,6 +4,8 @@ import { THREAT } from './threats.js';
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Character, useCharacterRefs, animateCharacter } from './Bird.jsx';
+import { animateWolf, groundWolf, WOLF_RUN, WOLF_SWIM, WOLF_BODY, WOLF_WADE, wolfTurnRate } from './Wolf.jsx';
+import { PLAYER, setPlayerKind } from './playerKind.js';
 import { COLLIDERS, FLORA } from './flora.js';
 import * as THREE from 'three';
 import Feathers, { emitImpact, emitCrash, emitSplash, emitFeather, clearDebris } from './Feathers.jsx';
@@ -17,6 +19,7 @@ import {
   AIR_DRAG, inPortal, WORLDS, WORLD_A, WORLD_B, nearestPortal, setBirdWorld, PORTAL_BIRD,
 } from './world.js';
 import { ISLAND_SCALE } from './island.js';
+
 
 import { islandPlants } from './islandPlants.js';
 import { PRESETS } from './islandTree.js';
@@ -196,6 +199,41 @@ const ROCK_STEP = 0.6; // m: below a rock's top no more than this, you're put on
 const rk = { u: new THREE.Vector3(), o: new THREE.Vector3(), d: new THREE.Vector3(), p: new THREE.Vector3(), off: new THREE.Vector3(), out: new THREE.Vector3(), at: new THREE.Vector3() };
 const STEP_UP = 0.5; // m: below its back no more than this, you're put on top (not pushed off the side)
 const cb = { u: new THREE.Vector3(), seg: new THREE.Vector3(), q: new THREE.Vector3(), m: new THREE.Vector3(), side: new THREE.Vector3(), mv: new THREE.Vector3() };
+// The wolf's attack reaching a crocodile: its jaws or paw (WOLF_REACH ahead of its feet, a little up)
+// within WOLF_STRIKE of the body's side. The side it came from: ahead of the crocodile's neck within
+// 30° (or lunging at the wolf), the front; else its left or right (from behind too: the pack has
+// front hits only).
+const WOLF_STRIKE_AT = 0.3, WOLF_REACH = 2.6, WOLF_STRIKE = 1.4; // s into the attack; m; m
+const ws = { at: new THREE.Vector3(), u: new THREE.Vector3(), seg: new THREE.Vector3(), m: new THREE.Vector3(), q: new THREE.Vector3(), left: new THREE.Vector3(), to: new THREE.Vector3() };
+function wolfStrike(s) {
+  if (WORLDS.bird !== WORLD_A) return; // (the crocodiles are this world's)
+  const u = ws.u.copy(s.pos).sub(PLANET.center).normalize();
+  const at = ws.at.copy(s.pos).addScaledVector(s.face, WOLF_REACH).addScaledVector(u, 1);
+  let best = null;
+  for (const back of THREAT.backs) {
+    if (!back || back.croc.hidden || back.croc.mode === 'carry') continue;
+    const S = back.secs;
+    if (at.distanceTo(S[Math.floor(S.length / 2)].p) > 15 * back.croc.size) continue;
+    for (let i = 0; i < S.length - 1; i++) {
+      const A = S[i], B = S[i + 1];
+      ws.seg.subVectors(B.p, A.p);
+      const t = THREE.MathUtils.clamp(ws.q.subVectors(at, A.p).dot(ws.seg) / Math.max(ws.seg.lengthSq(), 1e-6), 0, 1);
+      ws.m.copy(A.p).addScaledVector(ws.seg, t);
+      const gap = at.distanceTo(ws.m) - (A.hw + (B.hw - A.hw) * t);
+      if (gap < WOLF_STRIKE && (!best || gap < best.gap)) best = { gap, croc: back.croc, head: S[0].p, neck: S[1].p };
+    }
+  }
+  if (!best) return;
+  const c = best.croc;
+  const fwd = ws.seg.subVectors(best.head, best.neck); // (where its snout points: from the body, not c.heading, which can lag)
+  fwd.addScaledVector(u, -fwd.dot(u)).normalize();
+  const left = ws.left.crossVectors(u, fwd).normalize(); // (its left)
+  const to = ws.to.subVectors(s.pos, best.neck); // (from its neck: a lunging snout can already be past the wolf)
+  to.addScaledVector(u, -to.dot(u));
+  const ang = Math.atan2(to.dot(left), to.dot(fwd));
+  c.hitFrom = c.mode === 'lunge' || Math.abs(ang) < Math.PI / 6 ? 'F' : ang > 0 ? 'FL' : 'FR'; c.hitAng = ang; // (for tests)
+}
+
 function standOnCrocs(s, prevGround) {
   THREAT.riding = null;
   if (s.caught || s.broken) return;
@@ -419,6 +457,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       s.pos.copy(d).multiplyScalar(groundRadius(PLANET, d));
       s.vel.set(0, 0, 0); s.up.copy(d); s.fwd.copy(tangentize(new THREE.Vector3(0, 0, 1), d)); s.face.copy(s.fwd); s.ground = PLANET;
     };
+    window.wolfAnim = () => { const w = refs.wolf.current; return w && { clip: w.current, t: +w.actions[w.current].time.toFixed(3), rate: +w.actions[w.current].getEffectiveTimeScale().toFixed(2), lift: +w.root.position.y.toFixed(3), turn: +w.turn.toFixed(2), paws: (w.debug = true, w.paws), pawsBefore: w.pawsBefore, ik: +(w.ikW ?? 0).toFixed(2), sides: [...w.sides].map((n) => n + ':' + w.actions[n].getEffectiveWeight().toFixed(2)).join(' '), crouch: +w.actions.crouch.getEffectiveWeight().toFixed(2), shown: refs.wolfBody.current.visible }; };
+    window.wolfRig = () => refs.wolf.current; // (tests)
     window.birdAnim = () => { const b = refs.bird.current; return b && { clip: b.current, t: +b.actions[b.current].time.toFixed(3) }; };
     window.groundNow = () => { const gf = groundFrame(st.current.ground ?? MOON, st.current.pos, newGroundFrame()); return { water: gf.water, gap: +(gf.r - gf.ground).toFixed(2) }; };
   }
@@ -487,6 +527,12 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         st.current = s;
         clearDebris();
         clearCraters();
+        return;
+      }
+      // C (character): the bird or the wolf, wherever it is (user). The wolf can't fly or dive: in the
+      // air it falls; under water it comes up.
+      if (e.code === 'KeyC' && !paused.current && !e.repeat) {
+        setPlayerKind(PLAYER.kind === 'wolf' ? 'bird' : 'wolf');
         return;
       }
       // H (home): start again at the bird's start on the planet, as a respawn does.
@@ -650,7 +696,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     splashAt: new THREE.Vector3(),
     mUp: new THREE.Vector3(),
     mBase: new THREE.Vector3(),
-    up: V(), upAxis: V(), islandUp: V(), right: V(), wish: V(), vTan: V(), d: V(), g: V(), rel: V(), thrust: V(), heading: V(), vert: V(), vel: V(), liftDir: V(), across: V(), q: new THREE.Quaternion(), tumbleAxis: V(0.6, 0.3, 0.74).normalize(), target: V(), desired: V(), knockAt: V(), knockN: V(), m: new THREE.Matrix4(),
+    up: V(), upAxis: V(), islandUp: V(), right: V(), wish: V(), vTan: V(), d: V(), g: V(), rel: V(), thrust: V(), heading: V(), vert: V(), ikP: V(), vel: V(), liftDir: V(), across: V(), q: new THREE.Quaternion(), tumbleAxis: V(0.6, 0.3, 0.74).normalize(), target: V(), desired: V(), knockAt: V(), knockN: V(), m: new THREE.Matrix4(),
   }).current;
 
   // Bumping into something: feathers fly, more the harder the knock, none for a light one.
@@ -826,7 +872,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       if (s.under || afloat) s.strokeLeft = SWIPE_BEAT;
       else s.touchDive = true;
     }
-    const stroke = s.strokeLeft > 0;
+    const wolf = PLAYER.kind === 'wolf'; // (the wolf: runs, jumps and swims on top; no flying, no diving)
+    const stroke = !wolf && s.strokeLeft > 0;
     s.strokeLeft = Math.max(0, s.strokeLeft - dt);
     if (s.ground || TOUCH.beats !== s.beatsSeen) s.touchDive = false;
     const fingerFwd = k !== NO_KEYS && TOUCH.fingers > 0 && !s.touchDive ? 1 : 0;
@@ -837,7 +884,15 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const inWater = s.ground === PLANET && !s.onRock && waterDepth > 0.2; // (not standing on a rock in it)
     // Deep water: you float on the surface. The dive key (or a swipe down) takes you under; see DIVE_SWIM_GAMMA.
     const seaR = PLANET.radius + SEA;
-    const diveKey = DIVE_KEYS.some((c) => k[c]); // Alt, or Command on a Mac (see diveKey.js)
+    const diveKey = !wolf && DIVE_KEYS.some((c) => k[c]); // Alt, or Command on a Mac (see diveKey.js)
+    // The wolf: the same key bites (user: an attack), on the press.
+    const attackDown = wolf && DIVE_KEYS.some((c) => k[c]);
+    const attackPressed = attackDown && !s.attackHeld;
+    s.attackHeld = attackDown;
+    // Its attack lands a moment after it starts: a crocodile in reach reacts (user).
+    if (attackPressed && s.ground && !s.under && !(s.ground === PLANET && !s.onRock && waterDepth > FLOAT_DEPTH)) s.strikeIn = WOLF_STRIKE_AT; // (on its feet: not afloat, as its attack plays)
+    if (s.strikeIn > 0 && (s.strikeIn -= dt) <= 0) wolfStrike(s);
+    if (wolf && s.under) s.under = false; // (the wolf, changed into under water: it comes up)
     if (s.under && waterDepth <= FLOAT_DEPTH) s.under = false; // paddled into the shallows
     if (!s.under && (diveKey || stroke) && s.ground === PLANET && !s.onRock && waterDepth > FLOAT_DEPTH) {
       s.under = true;
@@ -876,10 +931,27 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     let sp = vTan.length();
     // On land the bird walks and on the water it paddles; only in the air (after a jump) does it
     // glide. Touch down from a fast glide and it brakes straight back to a walk.
-    const maxSpeed = inWater ? WATER_WALK_SPEED : WALK_SPEED_BIRD;
+    const maxSpeed = wolf ? (inWater ? WOLF_SWIM : WOLF_RUN) : inWater ? WATER_WALK_SPEED : WALK_SPEED_BIRD;
 
+    s.wolfTurn = 0;
+    if (!(standing && hasInput && wolf)) s.wolfHead = null;
     if (standing) {
-      if (hasInput) {
+      if (hasInput && wolf) {
+        // The wolf keeps a heading of its own, turned only by the controls: round in a curve to the way
+        // it's sent (after a landing out of line with the camera, or any turn), never snapping round
+        // (user); its turn clips blend in (Wolf.jsx). Knocked by a tree or a rock, it slides along it
+        // and loses speed, but keeps facing and running its way (user: it was spun round by them).
+        if (!s.wolfHead) s.wolfHead = sp > 0.5 ? vTan.clone().divideScalar(sp) : wish.clone();
+        const head = s.wolfHead.addScaledVector(up, -s.wolfHead.dot(up)).normalize();
+        const ang = Math.atan2(tmp.heading.crossVectors(head, wish).dot(up), head.dot(wish));
+        const most = wolfTurnRate(sp) * dt, t = THREE.MathUtils.clamp(ang, -most, most);
+        head.applyAxisAngle(up, t).normalize();
+        s.wolfTurn = t / Math.max(dt, 1e-4);
+        const along = Math.max(0, vTan.dot(head)); // (its speed its way: what a knock left of it)
+        const accel = GROUND_ACCEL * 2;
+        const sp2 = along > maxSpeed ? Math.max(maxSpeed, along - BRAKE * dt) : Math.min(maxSpeed, Math.max(along, START_SPEED) + accel * dt);
+        vTan.copy(head).multiplyScalar(sp2);
+      } else if (hasInput) {
         const accel = GROUND_ACCEL * 2;
         if (sp < 0.5) {
           vTan.copy(wish).multiplyScalar(Math.min(maxSpeed, Math.max(sp, START_SPEED)));
@@ -909,10 +981,10 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       // Letting go doesn't dive at once: the bird glides on for DIVE_DELAY first (a swipe down, or the dive key held, dives now).
       s.handsOff = hasInput || space ? 0 : (s.handsOff || 0) + dt;
       s.knocked = Math.max(0, (s.knocked || 0) - dt); // (just bounced off the hawk: thrown out of its dive, Hawk.jsx)
-      s.diving = !s.limp && !s.under && !s.knocked && (s.inSpace || (air > 1e-4 && (s.touchDive || diveKey || s.handsOff >= DIVE_DELAY)));
+      s.diving = !wolf && !s.limp && !s.under && !s.knocked && (s.inSpace || (air > 1e-4 && (s.touchDive || diveKey || s.handsOff >= DIVE_DELAY)));
       // The change between gliding and diving is eased: the wings fold over DIVE_EASE seconds and
       // open again in DIVE_OPEN.
-      const free = !s.limp && !s.under;
+      const free = !s.limp && !s.under && !wolf; // (the wolf: no wings; it just falls)
       const mixGoal = s.diving ? 1 : 0;
       s.diveMix = s.diveMix ?? 0;
       s.diveMix = mixGoal > s.diveMix
@@ -1028,7 +1100,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // Jump the moment Space is pressed.
     // Launch speed for that height under inverse-square gravity: v² = 2·g·h·r0/(r0 + h).
     let jumped = false;
-    if (jumpPressed && standing) {
+    // (The wolf swimming out of its depth, its feet off the bottom: no jump (user).)
+    if (jumpPressed && standing && !(wolf && inWater && waterDepth > WOLF_WADE)) {
       const h = JUMP_RUN_HEIGHT;
       const from = s.ground === CROC_BACK ? PLANET : s.ground || PLANET;
       // (The island's pull doesn't fade over a jump's height: treat it as coming from far below.)
@@ -1059,8 +1132,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const headUnder = rel.copy(s.pos).addScaledVector(up, HEAD_HEIGHT).length() < PLANET.radius + SEA;
     // Wings need air (they have it at any height now: see wingAir).
     const wing = airAt(s.pos);
-    const jetOn = airborne && hasInput && !headUnder && wing > 0.01;
-    const liftOn = airborne && space && !s.jumpHold && !headUnder && wing > 0.01;
+    const jetOn = !wolf && airborne && hasInput && !headUnder && wing > 0.01;
+    const liftOn = !wolf && airborne && space && !s.jumpHold && !headUnder && wing > 0.01;
     const thrust = tmp.thrust.set(0, 0, 0);
     if (jetOn) {
       thrust.copy(s.face); // a push along the heading; WASD turn the heading (below)
@@ -1418,6 +1491,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     if (birdPortal.above(s.pos) < 0 && birdPortal.inside(s.pos, 1)) {
       birdPortal.point(s.pos);
       for (const v of [s.vel, s.fwd, s.face, s.up, up, wish]) birdPortal.vector(v);
+      if (s.wolfHead) birdPortal.vector(s.wolfHead);
       // ...and out it launches you, up through the water and into the air (user).
       // (Tilted PORTAL_LAUNCH_TILT the way it faces, so it comes down clear of the opening; and for
       // PORTAL_GRACE s the openings don't pull, so it isn't drawn straight back through.)
@@ -1445,8 +1519,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     tangentize(s.face, up);
     const hSpeed = vTan.length();
     if (hasInput) {
-      if (standing) tangentize(s.face.lerp(wish, 1 - Math.exp(-12 * dt)), up);
-      else {
+      if (standing && wolf && s.wolfHead) tangentize(s.face.copy(s.wolfHead), up); // (the wolf faces its heading: round its curve, and on past a knock)
+      else if (standing) tangentize(s.face.lerp(wish, 1 - Math.exp(-12 * dt)), up);
+      else if (!wolf) { // (the wolf: no turning in the air; it finishes its jump the way it set off (user))
         // In the air the heading banks round toward WASD at a bird's turn rate.
         const ang = Math.atan2(tmp.heading.crossVectors(s.face, wish).dot(up), s.face.dot(wish));
         tangentize(s.face.applyAxisAngle(up, Math.sign(ang) * Math.min(Math.abs(ang), AIR_TURN * dt)), up);
@@ -1464,7 +1539,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       const tt = s.broken;
       root.quaternion.multiply(tmp.q.setFromAxisAngle(tmp.target.set(0, 0, 1), Math.sin(tt * 17) * 0.22 + Math.sin(tt * 29) * 0.12));
       root.quaternion.multiply(tmp.q.setFromAxisAngle(tmp.target.set(0, 1, 0), Math.sin(tt * 13) * 0.18));
-      root.position.copy(THREAT.mouth.pos).sub(tmp.target.copy(BIRD_CORE).applyQuaternion(root.quaternion)); // (bitten through its middle (user))
+      root.position.copy(THREAT.mouth.pos).sub(tmp.target.copy(BIRD_CORE).setY(wolf ? WOLF_BODY : BIRD_CORE.y).applyQuaternion(root.quaternion)); // (bitten through its middle (user))
       if (!s.ghost) {
         s.pos.copy(root.position); // (the camera follows)
         s.vel.set(0, 0, 0);
@@ -1508,11 +1583,18 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         if (land) approach = 1 - Math.max(0, near.alt) / H;
       }
     }
-    animateCharacter(
+    // The one being played shown, the other hidden; each animated only while it's shown.
+    refs.body.current.visible = !wolf;
+    refs.wolfBody.current.visible = wolf;
+    (wolf ? animateWolf : animateCharacter)(
       refs,
       {
         grounded,
         floating,
+        depth: waterDepth,
+        turn: s.wolfTurn || 0,
+        height: s.pos.dot(up), // (its height, for riding over bumps smoothly)
+        attack: attackPressed,
         under: s.under,
         kicking: s.under && !(s.swimIdle > 0), // swimming under water (WASD or the dive key): the feet kick
         speed: hSpeed,
@@ -1532,11 +1614,17 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       },
       dt,
     );
+    // The wolf's paws on the planet's ground (user): not on a rock, a moon or a crocodile.
+    if (wolf) groundWolf(refs, dt, grounded && !floating && s.ground === PLANET && !s.onRock && !s.caught && !s.limp, (p) => {
+      const l = refs.root.current.parent.worldToLocal(tmp.ikP.copy(p)).sub(PLANET.center);
+      const r = l.length();
+      return r - groundRadius(PLANET, l.divideScalar(r));
+    });
 
     // Third-person camera: pulls back with altitude so the world stays in view.
     const near = nearestSurface(s.pos, d);
     const { target, desired } = tmp;
-    const dist = L.dist + Math.max(0, near.alt) * 0.6;
+    const dist = L.dist * (wolf ? 1.35 : 1) + Math.max(0, near.alt) * 0.6; // (the wolf: bigger, the camera a little farther back)
     // (Launched out of an opening, the bird comes through upside down and rolls upright as it rises:
     // meanwhile the camera keeps to the world's own up, behind and above it, not the bird's, which
     // would put it under the bird, in the rock round the opening, looking up through the ground.)
@@ -1548,7 +1636,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       if (camBack.lengthSq() < 1e-4) camBack.set(0, 1, 0).cross(camAxis);
       camBack.normalize();
     }
-    target.copy(s.pos).addScaledVector(camAxis, 1.6);
+    target.copy(s.pos).addScaledVector(camAxis, wolf ? 2.4 : 1.6);
     VIEW.target.copy(target);
     desired
       .copy(target)

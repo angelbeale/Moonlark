@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { PLANET, CRATERS, rng, WORLD_A } from './world.js';
 import { grassPatches, grassChance, grassRegion } from './grassPlaces.js';
 import { LIGHT } from './quality.js';
+import Still from './Still.jsx';
 
 export { grassChance, grassRegion }; // (GroundFuzz.jsx reads grassChance from here)
 
@@ -237,5 +238,5 @@ export default function Grass({ world = WORLD_A }) {
     });
   });
 
-  return patches.map((p, i) => <GrassPatch key={i} near={near} far={far} material={material} tufts={p.tufts} ground={p.ground} patchRef={setters[i]} home={home} />);
+  return <Still>{patches.map((p, i) => <GrassPatch key={i} near={near} far={far} material={material} tufts={p.tufts} ground={p.ground} patchRef={setters[i]} home={home} />)}</Still>;
 }

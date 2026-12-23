@@ -38,6 +38,7 @@ import { crocBody, CROC_BODY_N, updateCrocTrail } from './wake.js';
 import { GLOW } from './glow.js';
 import { pressGrass } from './leafSway.js';
 import { inView } from './quality.js';
+import { skippable, boneChain, placeChain } from './Still.jsx';
 import { far, farParts } from './farModel.js';
 const FAR_AT = 30; // m (times its size): farther from the camera than this, a crocodile is drawn with its simpler shape (farModel.js)
 const SHARK_FAR_AT = 50; // m (times its size): the hammerhead's
@@ -1025,7 +1026,7 @@ function Croc({ croc }) {
     const actions = {};
     for (const clip of animations) {
       const a = mixer.clipAction(clip);
-      if (clip.name === 'bite' || clip.name === 'landbite') { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
+      if (clip.name === 'bite' || clip.name === 'landbite' || clip.name.startsWith('hit')) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
       actions[clip.name] = a;
     }
     croc.obj = root; // (for tests)
@@ -1043,10 +1044,13 @@ function Croc({ croc }) {
     croc.anim = 'lurk';
     // (Drawn as something else, the hammerhead (SharkBody): its own body unseen, still moving and biting.)
     if (croc.hidden) root.traverse((o) => { if (o.isMesh) o.visible = false; });
+    skippable(root); // (its bones placed only while it may be seen: Still.jsx)
     if (croc.hidden) {
-      // (The hammerhead's mouth instead, under its head behind the hammer (its lower jaw, measured in the
-      // model, carried into these cm by SHARK_AT and SHARK_FIT): fixed to the body, not the unseen head.)
-      return { root, mixer, actions, current: 'lurk', head: root, mouthLocal: new THREE.Vector3(0, 4, 139), holdLocal: held, sections: crossSections(root, SCALE * croc.size) };
+      // (Its own bones never placed as it's drawn, unseen: only the hammerhead on it; and by hand, the few
+      // its back is measured from, for the bird to stand on.)
+      root.userData.only = (o) => o.userData.shark;
+      const sections = crossSections(root, SCALE * croc.size);
+      return { root, mixer, actions, current: 'lurk', head: root, mouthLocal: new THREE.Vector3(0, 4, 139), holdLocal: held, sections, chain: boneChain(root, sections.map((s) => s.bone)) };
     }
     return { root, mixer, actions, current: 'lurk', head, mouthLocal, holdLocal, sections: crossSections(root, SCALE * croc.size) };
   }, [scene, animations, croc]);
@@ -1055,6 +1059,7 @@ function Croc({ croc }) {
   const tmp = useMemo(() => ({ up: new THREE.Vector3(), to: new THREE.Vector3(), right: new THREE.Vector3(), m: new THREE.Matrix4(), next: new THREE.Vector3(), snout: new THREE.Vector3(), bird: new THREE.Vector3(), fa: new THREE.Vector3(), fb: new THREE.Vector3(), fn: new THREE.Vector3(), h0: new THREE.Vector3(), n: new THREE.Vector3(), fwd: new THREE.Vector3(), pitch: new THREE.Quaternion() }), []);
 
   const play = (name, rate = 1, fade = 0.3) => {
+    if (croc.hit && name !== croc.hit.name) return; // (hit: its reaction plays through first)
     const a = inst.actions[name];
     a.setEffectiveTimeScale(rate);
     croc.anim = name; croc.animRate = rate;
@@ -1067,15 +1072,23 @@ function Croc({ croc }) {
   useFrame(({ camera }, rawDt) => {
     const g0 = group.current;
     // (Resting in the other world from the bird: its bones placed only when it can be seen, user: speed.)
-    if (g0 && !THREAT.paused && WORLDS.bird !== croc.world) croc.seen = g0.matrixWorldAutoUpdate = inView(camera, croc.world, g0.position, 8 * croc.size);
+    if (g0 && !THREAT.paused && WORLDS.bird !== croc.world) inst.root.userData.skip = !(croc.seen = g0.matrixWorldAutoUpdate = inView(camera, croc.world, g0.position, 8 * croc.size));
     if (THREAT.paused || WORLDS.bird !== croc.world) return; // (paused with the game: frozen mid-move; and while the bird is in the other world)
     // On the screen (or near the bird, or striking or carrying): animated, its bones placed. Off it: only moved.
     const seen = !g0 || croc.mode === 'carry' || croc.mode === 'lunge' || (THREAT.player && g0.position.distanceTo(THREAT.player.pos) < 30 * croc.size) || inView(camera, croc.world, g0.position, 8 * croc.size);
-    croc.seen = seen;
+    croc.seen = seen; inst.root.userData.skip = !seen;
     far(croc.farParts, camera.position.distanceTo(g0.position) > FAR_AT * croc.size);
     const dt = Math.min(rawDt, 0.1);
     bellyStrength.value = 0.35 + 1.1 * GLOW.night;
     const c = croc;
+    // Struck by the wolf (user): its reaction to the side it was hit from (Player sets hitFrom: F, FL,
+    // FR), on land or swimming; it holds where it is till that's played through, then goes on.
+    if (c.hitFrom && inst.actions['hit' + c.hitFrom]) {
+      const name = 'hit' + c.hitFrom + (c.land === false ? 'Swim' : '');
+      c.hit = { name, t: 0, len: inst.actions[name].getClip().duration, dir: c.dir.clone(), heading: c.heading.clone() };
+      if (inst.current === name) inst.actions[name].reset().play();
+    }
+    c.hitFrom = null;
     const k = c.size; // (the giant: everything about it twice as big)
     const { up, to, right, m, next, snout, bird } = tmp;
     up.copy(c.dir);
@@ -1580,6 +1593,12 @@ function Croc({ croc }) {
       if (!c.jump) c.dip = 0;
     }
     const rear = 0; // (no rearing up as it strikes: the jaws come down on the bird at its height)
+    if (c.hit) {
+      c.dir.copy(c.hit.dir); c.heading.copy(c.hit.heading); c.speed = 0;
+      play(c.hit.name, 1, 0.12);
+      c.hit.t += dt;
+      if (c.hit.t >= c.hit.len - 0.1) c.hit = null;
+    }
     if (seen) inst.mixer.update(dt);
 
     // Its up: the slope of the ground under it on land (from the heights fore, aft and to the sides),
@@ -1608,7 +1627,11 @@ function Croc({ croc }) {
     // (Its own placing allowed while it's done here: with matrixWorldAutoUpdate off, three skips the
     // group's own even when asked, and the crocodiles stayed at the planet's centre, unseen and harmless
     // (user). Then off again, but for the hammerhead seen: not placed again as the scene is drawn.)
-    if (seen) { g.matrixWorldAutoUpdate = true; g.updateMatrixWorld(true); }
+    if (seen) {
+      g.matrixWorldAutoUpdate = true; g.updateMatrixWorld(true);
+      if (inst.chain) placeChain(inst.chain); // (the unseen crocodile under the hammerhead: only its back's bones)
+      else inst.root.userData.fresh = true; // (and not again as the scene is drawn)
+    }
     g.matrixWorldAutoUpdate = c.kind === 'sea' && seen;
 
     // The catch, held in its jaws (the player places the bird there).
@@ -1693,20 +1716,26 @@ export function SeaCroc() {
   }, []);
   useLayoutEffect(() => sharkIn(croc), [croc]);
   useEffect(() => { const t = setTimeout(rockCells, 2500); return () => clearTimeout(t); }, []); // (ready before it's needed)
-  // (Its reachable water, 2 ms a frame after that (phones: done in a minute or so; meanwhile any deep water); then, if where it was put isn't in it, put again.)
+  // (Its reachable water, worked out after that a little at a time (meanwhile any deep water); then, if
+  // where it was put isn't in it, put again. Only in the time each frame leaves spare, where the browser
+  // can say (user: lag; it took 2 ms of every frame, for a minute on a phone); else, or with none spare for a second, 1 ms.)
   useEffect(() => {
-    let raf = 0, gen = null;
-    const step = () => {
+    let raf = 0, idle = 0, gen = null;
+    const work = (ms) => {
       gen ??= seaMapSteps(croc);
       const t0 = performance.now();
-      while (performance.now() - t0 < 2) if (gen.next().done) {
+      while (performance.now() - t0 < ms) if (gen.next().done) {
         if (!inMainSea(croc.dir)) croc.arrived = true; // (moved to good water when next it's about, as on the bird's coming)
-        return;
+        return true;
       }
-      raf = requestAnimationFrame(step);
+      return false;
     };
-    const t = setTimeout(() => { rockCells(); raf = requestAnimationFrame(step); }, 3500);
-    return () => { clearTimeout(t); cancelAnimationFrame(raf); };
+    const step = window.requestIdleCallback
+      ? (deadline) => { if (!work(deadline.didTimeout ? 1 : Math.min(4, deadline.timeRemaining() - 1))) idle = requestIdleCallback(step, { timeout: 1000 }); }
+      : () => { if (!work(1)) raf = requestAnimationFrame(step); };
+    const start = () => { rockCells(); if (window.requestIdleCallback) idle = requestIdleCallback(step, { timeout: 1000 }); else raf = requestAnimationFrame(step); };
+    const t = setTimeout(start, 3500);
+    return () => { clearTimeout(t); cancelAnimationFrame(raf); if (idle) cancelIdleCallback(idle); };
   }, [croc]);
   croc.hidden = true; // (a hammerhead now (user): SharkBody draws it)
   return (
@@ -1853,6 +1882,7 @@ function SharkBody({ croc }) {
     // (Put on its body at once, wherever the bird is: in the scene, its shaders are prepared ahead
     // with the rest (App.jsx NewWorldOnly), not on first going into its world, which stalled: user.)
     if (croc.obj && inst.parent !== croc.obj) {
+      inst.root.userData.shark = true; // (placed as it's drawn: Still.jsx skippable)
       croc.obj.add(inst.root); inst.parent = croc.obj;
       // Its catch held in its own jaws, fixed to its head (so it turns with it as it spins): the mouth and
       // the hold as Croc has them on the body, worked out now in the rest pose, carried onto the head.

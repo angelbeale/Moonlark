@@ -25,6 +25,7 @@
 //   along the bird's own path and turns to watch: Player.jsx. The bird respawns as after a crash.)
 // Missed, it flaps away and climbs back up to prowl again a little later.
 import { Suspense, useEffect, useMemo, useRef } from 'react';
+import { PLAYER } from './playerKind.js';
 import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
@@ -340,6 +341,7 @@ function sideOn(from, to, axis) {
 function huntable() {
   const p = THREAT.player;
   if (!p || p.broken || p.limp > 0 || p.caught) return null;
+  if (PLAYER.kind === 'wolf') return null; // (the wolf: too big for it; it leaves it be)
   if (p.ground?.isMoon || radius(p.pos) > PLANET.radius + 110) return null;
   if (radius(p.pos) - PLANET.radius > SAFE_ALT && inMoonBeam(p.pos) > 0.5) return null;
   return p;

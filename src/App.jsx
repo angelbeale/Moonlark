@@ -30,6 +30,7 @@ const HINTS = TOUCH.device
       { id: 'mouse', keys: [], label: 'Mouse', text: 'steer' },
       { id: 'space', keys: ['Space'], label: 'Spacebar', text: 'jump and fly' },
       { id: 'dive', keys: DIVE_KEYS, label: DIVE_LABEL, text: 'nose dive and swim under' },
+      { id: 'wolf', keys: ['KeyC'], label: 'C', text: 'change into the wolf and back' },
     ];
 
 /** The hawk coming from off the screen: a soft shadow along the edge it's on (it fades in and out, never flashes). */

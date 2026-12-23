@@ -544,6 +544,37 @@ const cullCam = new THREE.Vector3();
 const cullSphere = new THREE.Sphere();
 const cullDir = new THREE.Vector3();
 const ROCKY = /^desert/;
+/**
+ * The items grouped by where they stand (in the mesh's own space, so a moon's move with it), each
+ * group with a sphere holding every item's test sphere: a group out of view is passed over whole,
+ * not item by item. (All of a planet's plants, tested one by one each time the camera moved 2 m,
+ * every kind at once: frames of 75 ms on a phone, user: lag.)
+ */
+const CELLS_PER_FACE = 8;
+function cellsOf(items) {
+  const groups = new Map(), d = new THREE.Vector3(), mid = new THREE.Vector3();
+  items.forEach((it, i) => {
+    d.copy(it.base).normalize();
+    const ax = Math.abs(d.x), ay = Math.abs(d.y), az = Math.abs(d.z);
+    const [face, u, v] = ax >= ay && ax >= az ? [d.x > 0 ? 0 : 1, d.y / ax, d.z / ax] : ay >= az ? [d.y > 0 ? 2 : 3, d.x / ay, d.z / ay] : [d.z > 0 ? 4 : 5, d.x / az, d.y / az];
+    const q = (t) => Math.min(CELLS_PER_FACE - 1, Math.floor(((t + 1) / 2) * CELLS_PER_FACE));
+    const key = (face * CELLS_PER_FACE + q(u)) * CELLS_PER_FACE + q(v);
+    let g = groups.get(key);
+    if (!g) groups.set(key, (g = []));
+    g.push(i);
+  });
+  const centre = (it, out) => out.copy(it.base).addScaledVector(d.copy(it.dir), it.height * 0.5);
+  return [...groups.values()].map((list) => {
+    const c = new THREE.Vector3();
+    for (const i of list) c.add(centre(items[i], mid));
+    c.divideScalar(list.length);
+    let r = 0;
+    for (const i of list) r = Math.max(r, centre(items[i], mid).distanceTo(c) + items[i].height + 6 + 2);
+    return { idx: Int32Array.from(list), sphere: new THREE.Sphere(c, r) };
+  });
+}
+const cellSphere = new THREE.Sphere();
+
 function visibleItems(items, mesh, camera) {
   let c = CULL.get(items);
   if (!c) CULL.set(items, (c = { key: null, idx: new Int32Array(items.length), count: 0, frame: -1 }));
@@ -559,8 +590,14 @@ function visibleItems(items, mesh, camera) {
   cullFrustum.setFromProjectionMatrix(cullMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(mesh.matrixWorld));
   let n = 0;
   const camR2 = cullCam.lengthSq();
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i];
+  c.cells ??= cellsOf(items);
+  for (const cell of c.cells) {
+    // (Every item's sphere is inside the group's, and its margin for distance no more than the group's.)
+    cellSphere.center.copy(cell.sphere.center);
+    cellSphere.radius = cell.sphere.radius * 1.12 + 0.12 * cell.sphere.center.distanceTo(cullCam);
+    if (!cullFrustum.intersectsSphere(cellSphere)) continue;
+  for (let k = 0; k < cell.idx.length; k++) {
+    const i = cell.idx[k], it = items[i];
     const reach = it.height + 6; // tall crowns and wide spreaders peek over the horizon
     // Horizon: the camera must be above the plant's ground plane, lowered by the plant's height; or,
     // for what stands higher than the camera (on a cliff or hilltop), the line between the two must
@@ -576,6 +613,7 @@ function visibleItems(items, mesh, camera) {
     cullSphere.radius = reach + 2 + 0.12 * cullSphere.center.distanceTo(cullCam);
     if (!cullFrustum.intersectsSphere(cullSphere)) continue;
     c.idx[n++] = i;
+  }
   }
   c.count = n;
   return c;
@@ -619,6 +657,9 @@ function SpeciesVariant({ geometry, material, items }) {
       C.set(all.colors.subarray(i * 3, i * 3 + 3), k * 3);
     }
     mesh.count = v.count;
+    // (Sent to the graphics card: only the ones shown, not the whole list.)
+    mesh.instanceMatrix.clearUpdateRanges(); mesh.instanceMatrix.addUpdateRange(0, v.count * 16);
+    mesh.instanceColor.clearUpdateRanges(); mesh.instanceColor.addUpdateRange(0, v.count * 3);
     mesh.instanceMatrix.needsUpdate = true;
     mesh.instanceColor.needsUpdate = true;
   });

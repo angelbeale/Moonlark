@@ -5,7 +5,9 @@
 // walking, taking off, flapping or gliding, banking into turns,
 // landing, floating and paddling, diving and surfacing.
 // Same interface as the old Character: <Character refs/>, useCharacterRefs(), animateCharacter().
-import { Suspense, useEffect, useRef } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
+import { WolfModel, WOLF_SCALE } from './Wolf.jsx';
+import { PLAYER } from './playerKind.js';
 import { useGLTF } from '@react-three/drei';
 import { LoadedMark } from './loaded.js';
 import * as THREE from 'three';
@@ -219,7 +221,7 @@ function makeUnderSwim(take) {
 /* ---------- Component ---------- */
 /** Create the refs object the Character and animateCharacter() share. */
 export function useCharacterRefs() {
-  const names = ['root', 'body', 'bird', 'flameL', 'flameR', 'liftL', 'liftR'];
+  const names = ['root', 'body', 'bird', 'flameL', 'flameR', 'liftL', 'liftR', 'wolf', 'wolfBody'];
   const refs = {};
   // eslint-disable-next-line react-hooks/rules-of-hooks -- fixed list, same order every render
   for (const n of names) refs[n] = useRef();
@@ -273,6 +275,13 @@ function Model({ refs }) {
 }
 
 export function Character({ refs }) {
+  // (The wolf loaded only once first chosen: not in the download before the game starts.)
+  const [wolf, setWolf] = useState(PLAYER.kind === 'wolf');
+  useEffect(() => {
+    const on = (e) => { if (e.detail === 'wolf') setWolf(true); };
+    window.addEventListener('player-kind', on);
+    return () => window.removeEventListener('player-kind', on);
+  }, []);
   return (
     <group ref={refs.root}>
       <group ref={refs.body} scale={SCALE}>
@@ -280,6 +289,13 @@ export function Character({ refs }) {
           <Model refs={refs} />
           <LoadedMark name="bird" />
         </Suspense>
+      </group>
+      <group ref={refs.wolfBody} scale={WOLF_SCALE} visible={false}>
+        {wolf && (
+          <Suspense fallback={null}>
+            <WolfModel refs={refs} />
+          </Suspense>
+        )}
       </group>
       {/* A bird has no thrusters: the player still toggles these, so they exist, empty. */}
       <group ref={refs.flameL} visible={false} />

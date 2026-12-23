@@ -14,6 +14,7 @@ import * as THREE from 'three';
 import { PLANET, SEA, rng, WORLD_A } from './world.js';
 import { PLANET_TERRAIN, TERRAIN_OF, PLANET_B } from './Planet.jsx';
 import { grassChance } from './Grass.jsx';
+import Still from './Still.jsx';
 
 const LAYERS = 14;
 const HEIGHT = 0.24; // m: the fuzz's full height
@@ -232,15 +233,18 @@ function setLayers(g, n) {
 /** Draw patches (makePatches) of fur, only those near the camera. */
 function FuzzPatches({ patches, material }) {
   const refs = useRef([]);
-  const c = useMemo(() => new THREE.Vector3(), []);
+  const centres = useMemo(() => patches.map(() => new THREE.Vector3()), [patches]);
+  const known = useRef(-1);
   useFrame(({ camera }, dt) => {
     material.userData.uniforms.uTime.value += dt;
+    // (The patches' centres in the world, worked out again only when they've moved: a moon's fur moves with its moon.)
+    const v = refs.current[0]?.parent?.userData.still?.v ?? -1, again = v !== known.current || v < 0;
+    known.current = v;
     for (let i = 0; i < patches.length; i++) {
       const mesh = refs.current[i];
       if (!mesh) continue;
-      const s = patches[i].boundingSphere;
-      // (The patch's centre in the world: a moon's fur moves with its moon.)
-      c.copy(s.center).applyMatrix4(mesh.matrixWorld);
+      const s = patches[i].boundingSphere, c = centres[i];
+      if (again) c.copy(s.center).applyMatrix4(mesh.matrixWorld);
       // (Only the layers that reach that high at its nearest point: the rest would be thrown away in the shader.)
       const near = 1 - sm(camera.position.distanceTo(c) - s.radius, FADE_START, FADE_END);
       mesh.visible = near > 0;
@@ -248,7 +252,7 @@ function FuzzPatches({ patches, material }) {
     }
   });
   // (Never moved within their parent: their own matrices left as they are, user 2026-12-22: speed.)
-  return patches.map((g, i) => <mesh key={i} ref={(m) => (refs.current[i] = m)} geometry={g} material={material} matrixAutoUpdate={false} raycast={() => null} />);
+  return <Still>{patches.map((g, i) => <mesh key={i} ref={(m) => (refs.current[i] = m)} geometry={g} material={material} matrixAutoUpdate={false} raycast={() => null} />)}</Still>;
 }
 
 /** A planet's fur. The new world's: on all its dry ground, clusters and sand alike, the colour of the ground under it (user). */

@@ -1,11 +1,13 @@
 // African wild dogs in the new world (user's model, built to public/models/wilddog.glb by a Blender
-// script: its clips Walk_Forward, Run_Forward, IdleA, IdleB, Eat, Howl, Swim_Forward_2). They don't
+// script; its moves now the wolf pack's (scratchpad wolf/retarget.mjs), all but its own swim: walk, trot
+// and run (each with a left and a right turn, blended in on curves), a crouched creep, idles, eating,
+// drinking, digging, a howl, a shake, a yawn, a stretch, and sitting, lying and sleeping with their
+// moves down and up again (user: all of them, when they fit). They don't
 // attack yet (no attack clips: user). Two packs roam the land after their leaders, resting now and then
 // (idling, howling); but not always together (user): a dog now and then goes off on its own (to drink
 // at the water's edge, to sniff about, to run, or to swim a while), and now and then a whole pack
 // scatters for a time and each goes its own way, then they come back together. When the bird is on the
-// ground near a pack they come over and stand round it, watching. (The model has no drinking or
-// sniffing clip: Eat, head down at the ground, does for both.) Loaded only once the new world is
+// ground near a pack they come over and stand round it, watching. Loaded only once the new world is
 // first seen (App.jsx), so the start is no slower.
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
@@ -15,6 +17,8 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 import { PLANET, SEA, WORLDS, WORLD_B, nearestPortal, rng, surfaceNormal, onBirdWorld } from './world.js';
 import { THREAT } from './threats.js';
 import { inView } from './quality.js';
+import { skippable } from './Still.jsx';
+import { restore, makeRig, groundLegs, pawHeights } from './legIK.js';
 import { far, farParts } from './farModel.js';
 const DOG_FAR = 35; // m from the camera: farther, a dog is drawn with its simpler shape (farModel.js)
 import { crocBody, crocTrailPts, CROC_BODY_N, CROC_TRAIL_N, CROC_MAX, updateCrocTrail } from './wake.js';
@@ -24,16 +28,23 @@ const MODEL_URL = `${BASE}models/wilddog.glb`;
 const PACK_SIZES = [2, 1]; // three dogs (user, for speed; earlier five, then seven)
 const SCALE = 3; // the model is life size (about 1.4 m nose to tail): ×3 like the bird (Bird.jsx: the cormorant ×3: user)
 // Their legs match their speed over the ground (measured from the clips' footfalls, at its size): the
-// walk carries it WALK_CLIP m/s, the run RUN_CLIP; each plays faster or slower only a little either side.
-// (The walk was reworked in Blender (scratchpad dog/plant.py): each paw now stays put on the ground while
-// it's down, carried back under the body at one steady 2.2 m/s; the idles' front paws pinned where they
-// stand (user: they slid to and fro while it panted).)
-const WALK_CLIP = 2.2, RUN_CLIP = 11.5, SWIM_CLIP = 7.5; // m/s at clip speed: how fast its feet sweep back over the ground, at its size (life size x3; measured from the clips: user, feet sliding)
+// walk carries it WALK_CLIP m/s, the trot TROT_CLIP, the run RUN_CLIP; each plays faster or slower only a little either side.
+// (Its moves are the wolf's now (user): the wolf pack's clips put onto the dog's skeleton (scratchpad
+// wolf/retarget.mjs), lifted so its hind paws meet the ground; the paces measured from its paws.)
+// (Measured from its planted paws, all four: the run's hind legs swing wider than the wolf's clip gave
+// them, scripts in the scratchpad dogstride/, so they keep pace with the front ones: user.)
+const WALK_CLIP = 2.7, TROT_CLIP = 3.75, RUN_CLIP = 10.4, SWIM_CLIP = 7.5; // m/s at clip speed: how fast its feet sweep back over the ground, at its size (life size x3; the swim is the dog's own: user, better than the wolf's)
+const CROUCH_CLIP = 1.9, CREEP = 1.3, CREEP_AT = 12; // m/s at the creep's pace; creeping; within m of the bird it's sniffing at
+// Its turns (rad/s at clip pace) in each gait's left and right clips: turning this fast, all turn clip.
+const LEAN = { Walk_Forward: ['Walk_L', 'Walk_R', 0.83], Trot_Forward: ['Trot_L', 'Trot_R', 0.9], Run_Forward: ['Run_L', 'Run_R', 1.28] };
+// Played once (the moves between poses, and the one-off moves), held at their end.
+const ONCE = new Set(['Sit_To', 'Sit_From', 'Lie_To', 'Lie_From', 'Sleep_To', 'Sleep_From', 'Stretch', 'Yawn', 'Shake']);
+const LONG_REST = 0.3; // each time a pack stops: the chance it stops a good while (time to lie down, or sleep)
 const MOVING = 0.2; // m/s: slower than this it stands (idle); faster, it walks, its legs at its pace (any slower than a walk: they'd slide)
 const WALK = 1.9, BRISK = 2.6, LOPE = 7.5, RUN = 11; // m/s: strolling, walking on, loping to catch up, running flat out
 const SWIM = 2.6;
 const TURN = 2.6; // rad/s at most
-const SWIM_SINK = 2.0; // m: its feet under the surface as it swims (user: deeper; the water at its back, the head out)
+const SWIM_SINK = 2.4; // m: its feet under the surface as it swims (user: deeper; the water at its back, the head out: 0.8 m life size, as the wolf: its back bones 0.75 m up in its swim, its head 0.82-0.91 m)
 const ROAM = 90; // m: how far the leader's next spot may be (water between is no bar: they swim it: user)
 const NOTICE = 35, GATHER = 11; // m: the bird noticed on the ground within NOTICE; they stand GATHER off
 // Curious (user): now and then one of a pack comes over to sniff the bird on the ground within CURIOUS m.
@@ -71,6 +82,11 @@ function froth(dog, dt, swimming) {
 }
 
 const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), v3 = new THREE.Vector3();
+// Its legs, for its paws on the real ground (legIK.js): each from its top to its paw.
+const DOG_LEGS = [['l', 'Front', ['Hip', 'Knee', 'Ankle', 'Ball']], ['r', 'Front', ['Hip', 'Knee', 'Ankle', 'Ball']], ['l', 'Hind', ['Hip', 'Knee1', 'Knee2', 'Ankle', 'Ball']], ['r', 'Hind', ['Hip', 'Knee1', 'Knee2', 'Ankle', 'Ball']]]
+  .map(([s, f, js]) => js.map((j) => `Wolf_${s}_${f}Leg_${j}SHJnt`));
+const PAWS_NEAR = 60; // m from the camera: nearer, its paws are put on the ground
+const _io = new THREE.Vector3(), _iu = new THREE.Vector3(), _il = new THREE.Vector3(), _iq = new THREE.Quaternion();
 const heightAt = (d) => WORLD_B.height(d);
 const groundAt = (p) => PLANET.radius + Math.max(heightAt(v3.copy(p).normalize()), SEA - SWIM_SINK);
 /** Direction d moved dist metres along tangent t (unit, at d). */
@@ -138,29 +154,75 @@ function Dog({ dog }) {
   const { scene, animations } = useDogModel();
   const group = useRef();
   const inst = useMemo(() => {
-    const root = cloneSkinned(scene);
+    const root = skippable(cloneSkinned(scene)); // (its bones placed only while on the screen: Still.jsx)
     const mixer = new THREE.AnimationMixer(root);
     const actions = {};
-    for (const clip of animations) actions[clip.name] = mixer.clipAction(clip);
+    for (const clip of animations) {
+      const a = mixer.clipAction(clip);
+      if (ONCE.has(clip.name)) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
+      actions[clip.name] = a;
+    }
     actions.IdleA.play();
     mixer.update(dog.seed * 3); // (not all in step)
-    return { root, mixer, actions, current: 'IdleA', parts: farParts(root) };
+    return { root, mixer, actions, current: 'IdleA', parts: farParts(root), sides: new Set() };
   }, [scene, animations, dog]);
   useEffect(() => () => inst.mixer.stopAllAction(), [inst]);
-  useEffect(() => { dog.anim = (name, rate = 1) => {
+  useEffect(() => { dog.anim = (name, rate = 1, fade = 0.3, again = false) => {
     const a = inst.actions[name];
     a.timeScale = rate;
-    if (inst.current === name) return;
+    if (inst.current === name && !again) return;
     const from = inst.actions[inst.current];
     a.reset().play();
-    from.crossFadeTo(a, 0.3, false);
+    if (from !== a) from.crossFadeTo(a, fade, false);
     inst.current = name;
-  }; dog.mixer = inst.mixer; }, [dog, inst]);
+  };
+  dog.clipLength = (name) => inst.actions[name].getClip().duration;
+  // Its paws on the ground (user), eased in and out (none swimming, or far off): after its clip.
+  dog.model = inst.root; // (tests)
+  const rig = makeRig(inst.root, DOG_LEGS, 0.03, 0.45); // (its clips' front paws hover up to 0.35 m: down below 0.45)
+  dog.ground = (dt, on) => {
+    const g = group.current;
+    if (!g || !rig) return;
+    dog.ikW = (dog.ikW ?? 0) + ((on ? 1 : 0) - (dog.ikW ?? 0)) * Math.min(1, dt * 5);
+    inst.root.position.y = 0;
+    if (dog.ikW < 0.01) { restore(rig); return; }
+    // (Placed for this step: its own frame ran before it moved.)
+    g.position.copy(dog.pos);
+    _il.crossVectors(dog.up, dog.fwd).normalize();
+    g.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(_il, dog.up, v2.crossVectors(_il, dog.up)));
+    g.updateWorldMatrix(true, false);
+    g.getWorldPosition(_io);
+    _iu.set(0, 1, 0).applyQuaternion(g.getWorldQuaternion(_iq)).normalize();
+    const above = (p) => { const l = g.parent.worldToLocal(_il.copy(p)); return l.length() - groundAt(l); };
+    if (dog.debug) dog.pawsBefore = pawHeights(rig, above);
+    groundLegs(rig, inst.root, SCALE, _iu, _io, above, dog.ikW, 0.4, 0.5, dt);
+    if (dog.debug) dog.paws = pawHeights(rig, above);
+    if (dog.debug) dog.ikLast = rig.last;
+  };
+  // Turning (rad/s, + to its left): its gait's turn clip blended in, in step with it.
+  dog.leanTo = (rate) => {
+    const lean = LEAN[inst.current], main = inst.actions[inst.current];
+    let k = 0;
+    if (lean) k = THREE.MathUtils.clamp(rate / (lean[2] * Math.max(0.3, main.timeScale)), -1, 1);
+    for (const n of inst.sides) if (!lean || (n !== lean[0] && n !== lean[1])) { inst.actions[n].stop(); inst.sides.delete(n); }
+    if (!lean) return;
+    for (const [n, w] of [[lean[0], Math.max(0, k)], [lean[1], Math.max(0, -k)]]) {
+      const a = inst.actions[n];
+      if (w > 0.03) {
+        if (!inst.sides.has(n)) { a.reset().play(); inst.sides.add(n); }
+        a.setEffectiveWeight(1.5 * w); // (shared with the gait's own: at most 60% the turn)
+        a.timeScale = main.timeScale;
+        a.time = (main.time / main.getClip().duration) * a.getClip().duration;
+      } else if (inst.sides.has(n)) { a.stop(); inst.sides.delete(n); }
+    }
+  };
+  dog.mixer = inst.mixer; }, [dog, inst]);
   useFrame(({ camera }) => {
     const g = group.current;
     if (!g) return;
-    g.matrixWorldAutoUpdate = dog.seen !== false; // (off the screen: its bones left as they were, WildDogs)
-    far(inst.parts, camera.position.distanceTo(dog.pos) > DOG_FAR);
+    g.matrixWorldAutoUpdate = dog.seen !== false; inst.root.userData.skip = dog.seen === false; // (off the screen: its bones left as they were, WildDogs)
+    dog.camDist = camera.position.distanceTo(dog.pos);
+    far(inst.parts, dog.camDist > DOG_FAR);
     g.position.copy(dog.pos);
     // Model: +Y up, +Z forward.
     v1.crossVectors(dog.up, dog.fwd).normalize(); // its left... (x = y × z)
@@ -191,6 +253,7 @@ export default function WildDogs() {
         offset: new THREE.Vector2((r() - 0.5) * 22, -5 - r() * 16), // its place behind and beside the leader
         rest: 0, mood: 'IdleA', speed: 0, anim: null, mixer: null, key: key++,
         task: null, think: 8 + r() * 20, gait: 'idle',
+        pose: 'stand', busy: 0, queue: [], still: 0, turnRate: 0, // (sitting, lying, asleep; a move of its own playing, s; its next moves; s standing still)
       });
     }
     all.push(...dogs);
@@ -226,13 +289,13 @@ function soloTask(dog, r) {
   const x = r();
   if (x < 0.3) {
     const w = spotNear(d, 5, 150, r, waterside);
-    if (w) legs.push({ goal: w.clone(), speed: WALK, then: 'Eat', for: 6 + r() * 8, drink: true }); // (head down at the water: drinking)
+    if (w) legs.push({ goal: w.clone(), speed: WALK, then: 'Drink', for: 6 + r() * 8, drink: true }); // (head down at the water: drinking)
   } else if (x < 0.55) {
     let at = d;
     for (let n = 0; n < 2 + Math.floor(r() * 3); n++) {
       const p = spotNear(at, 4, 25, r, dry);
       if (!p) break;
-      legs.push({ goal: p.clone(), speed: WALK, then: 'Eat', for: 2 + r() * 4 }); // (nose to the ground: sniffing)
+      legs.push({ goal: p.clone(), speed: WALK, then: r() < 0.3 ? 'Dig' : 'Look_Down', for: 2 + r() * 4 }); // (nose to the ground: sniffing, or digging)
       at = p.clone();
     }
   } else if (x < 0.8) {
@@ -244,10 +307,65 @@ function soloTask(dog, r) {
       legs.push({ goal: w.clone(), speed: BRISK, then: null, for: 0 });
       const w2 = spotNear(w, 20, 50, r, deep);
       if (w2) legs.push({ goal: w2.clone(), speed: SWIM, then: null, for: 0 });
-      legs.push({ goal: landFor(w2 ?? w, 20, r), speed: SWIM, then: 'IdleA', for: 3 }); // (out again, a shake)
+      legs.push({ goal: landFor(w2 ?? w, 20, r), speed: SWIM, then: 'Shake', for: 3 }); // (out again, a shake)
     }
   }
   return legs.length ? { legs, leg: 0, timer: 0 } : null;
+}
+
+/** Its next move in its queue: { clip, pose (its pose from now), then (its loop once it's done), rate }. */
+function nextMove(dog) {
+  const m = dog.queue.shift();
+  if (m.pose) dog.pose = m.pose;
+  if (m.then) dog.mood = m.then;
+  dog.anim(m.clip, m.rate ?? 1, 0.3, true);
+  dog.busy = dog.clipLength(m.clip) / (m.rate ?? 1) - 0.2;
+}
+function settle(dog, ...moves) { dog.queue.length = 0; dog.queue.push(...moves); nextMove(dog); }
+
+/** Up from sitting, lying or sleep (and, unhurried, after a lie or a sleep, a stretch or a yawn). */
+function getUp(dog, r, hurry) {
+  const up = { clip: { sit: 'Sit_From', lie: 'Lie_From', sleep: 'Sleep_From' }[dog.pose], pose: 'stand', then: 'IdleA' };
+  if (!hurry && dog.pose !== 'sit' && r() < 0.6) settle(dog, up, { clip: r() < 0.7 ? 'Stretch' : 'Yawn' });
+  else settle(dog, up);
+  dog.rest = 2 + r() * 4;
+}
+
+/**
+ * Resting, what it does next: standing, an idle (looking about, sniffing, eating, digging, a howl) or a
+ * one-off move (a yawn, a stretch, a shake); the longer it's been still, the likelier it sits, lies down,
+ * or (a long stop) sleeps; round the bird, watching it, standing or sitting. From a sit, a lie or a sleep,
+ * now and then up again (a lie down from a long sit).
+ */
+function restChoice(dog, r, gather) {
+  const x = r();
+  if (dog.pose === 'sit') {
+    if (!gather && dog.still > 20 && x < 0.3) { settle(dog, { clip: 'Sit_From', pose: 'stand' }, { clip: 'Lie_To', pose: 'lie', then: 'Lie' }); dog.rest = 15 + r() * 25; }
+    else if (x < 0.45) { settle(dog, { clip: 'Sit_From', pose: 'stand', then: 'IdleA' }); dog.rest = 3 + r() * 5; }
+    else dog.rest = 6 + r() * 10;
+    return;
+  }
+  if (dog.pose === 'lie' || dog.pose === 'sleep') {
+    if (x < (dog.pose === 'lie' ? 0.35 : 0.25)) getUp(dog, r, false);
+    else dog.rest = dog.pose === 'lie' ? 10 + r() * 20 : 20 + r() * 30;
+    return;
+  }
+  dog.rest = 3 + r() * 6;
+  if (gather) {
+    if (x < 0.25) { settle(dog, { clip: 'Sit_To', pose: 'sit', then: 'Sit' }); dog.rest = 8 + r() * 12; }
+    else dog.mood = x < 0.65 ? 'IdleA' : x < 0.85 ? 'IdleB' : 'Look_Side';
+    return;
+  }
+  if (dog.still > 25 && x < 0.25) { settle(dog, { clip: 'Sleep_To', pose: 'sleep', then: 'Sleep' }); dog.rest = 30 + r() * 40; }
+  else if (dog.still > 12 && x < 0.35) { settle(dog, { clip: 'Lie_To', pose: 'lie', then: 'Lie' }); dog.rest = 15 + r() * 25; }
+  else if (dog.still > 6 && x < 0.3) { settle(dog, { clip: 'Sit_To', pose: 'sit', then: 'Sit' }); dog.rest = 8 + r() * 12; }
+  else {
+    const y = r();
+    if (y < 0.06) settle(dog, { clip: 'Yawn', then: 'IdleA' });
+    else if (y < 0.1) settle(dog, { clip: 'Stretch', then: 'IdleA' });
+    else if (y < 0.13) settle(dog, { clip: 'Shake', then: 'IdleA' });
+    else dog.mood = y < 0.45 ? 'IdleA' : y < 0.6 ? 'IdleB' : y < 0.7 ? 'Look_Side' : y < 0.8 ? 'Look_Down' : y < 0.88 ? 'Eat' : y < 0.94 ? 'Dig' : 'Howl';
+  }
 }
 
 /** One pack's step: its leader's roam (or its scattering, or the gathering round the bird), then each dog's. */
@@ -256,9 +374,11 @@ function stepPack(pack, dt) {
     const lead = dogs[0];
     const bird = THREAT.player;
     // The bird on the ground near the pack (in their world): they gather round it, watching.
-    const birdNear = bird && WORLDS.bird === WORLD_B && bird.ground === PLANET && dogs.some((g) => bird.pos.distanceTo(g.pos) < NOTICE);
+    // (Not the one creeping up to sniff it: it carries on, and the gathering leaves it be.)
+    const sniffing = (g) => g.task?.legs[g.task.leg]?.sniff;
+    const birdNear = bird && WORLDS.bird === WORLD_B && bird.ground === PLANET && dogs.some((g) => !sniffing(g) && bird.pos.distanceTo(g.pos) < NOTICE);
     if (birdNear) {
-      if (!pack.gather) for (const g of dogs) g.task = null;
+      if (!pack.gather) for (const g of dogs) if (!sniffing(g)) g.task = null;
       pack.gather = true;
       pack.scatter = 0;
       pack.target.copy(bird.pos).normalize();
@@ -277,7 +397,7 @@ function stepPack(pack, dt) {
       if (dLead.angleTo(pack.target) * PLANET.radius < 4) {
         pack.rest -= dt;
         if (pack.rest <= 0) {
-          pack.rest = 6 + r() * 12;
+          pack.rest = r() < LONG_REST ? 45 + r() * 60 : 6 + r() * 12;
           if (r() < SCATTER_CHANCE) {
             pack.scatter = SCATTER_TIME[0] + r() * (SCATTER_TIME[1] - SCATTER_TIME[0]);
             for (const g of dogs) g.think = r() * 6; // (each off its own way, soon)
@@ -293,15 +413,16 @@ function stepPack(pack, dt) {
       const free = dogs.filter((g) => g !== lead && !g.task);
       if (!pack.gather && bird && !bird.caught && WORLDS.bird === WORLD_B && bird.ground === PLANET && free.length && bird.pos.distanceTo(lead.pos) < CURIOUS) {
         const g = free[Math.floor(r() * free.length)];
-        g.task = { legs: [{ goal: bird.pos.clone().normalize(), speed: LOPE, then: 'Eat', for: 3 + r() * 3, sniff: true }], leg: 0, timer: 0 };
+        g.task = { legs: [{ goal: bird.pos.clone().normalize(), speed: LOPE, then: 'Look_Down', for: 3 + r() * 3, sniff: true }], leg: 0, timer: 0 };
       }
     }
     for (const dog of dogs) {
       const d = dog.pos.clone().normalize(); // (its own: the spot finders use the shared scratch vectors)
+      if (dog.busy > 0) { dog.busy -= dt; if (dog.busy <= 0 && dog.queue.length) nextMove(dog); }
       // The shark seen while swimming: out of the water, fast, to the nearest land.
       if (heightAt(d) < SEA - 0.1 && sharkFrom(d) < SHARK_SEE && !dog.task?.legs[dog.task.leg]?.flee) {
         const land = landFor(d, 6, r);
-        dog.task = { legs: [{ goal: land.clone(), speed: RUN, then: 'IdleA', for: 2, flee: true }], leg: 0, timer: 0 };
+        dog.task = { legs: [{ goal: land.clone(), speed: RUN, then: 'Shake', for: 2, flee: true }], leg: 0, timer: 0 };
         if (dog === lead) pack.target.copy(land); // (the pack's spot too: not back into the water)
       }
       // Sniffing the bird: after it as it moves; given up if it flies off, leaves, or is caught.
@@ -325,7 +446,7 @@ function stepPack(pack, dt) {
         leg = dog.task.legs[dog.task.leg];
         goal = leg.goal.clone();
         arrive = 2;
-      } else if (pack.gather) {
+      } else if (pack.gather && !sl?.sniff) {
         const a = (dog.i / dogs.length) * Math.PI * 2;
         const t1 = v1.set(0, 1, 0).cross(pack.target).normalize();
         const t2 = v3.crossVectors(pack.target, t1);
@@ -345,7 +466,7 @@ function stepPack(pack, dt) {
       const swimming = heightAt(d) < SEA - 0.1;
       // Speed: on a task, the task's; catching up, lope or run; to the bird, lope then walk; else walk.
       if (leg) {
-        if (dist > arrive) want = swimming ? (leg.flee ? FLEE_SWIM : SWIM) : leg.speed;
+        if (dist > arrive) want = swimming ? (leg.flee ? FLEE_SWIM : SWIM) : leg.sniff && dist < CREEP_AT ? CREEP : leg.speed; // (creeping up on the bird)
         else {
           // There: its clip at the spot for a while (facing the water, to drink), then the next leg.
           dog.task.timer += dt;
@@ -361,6 +482,13 @@ function stepPack(pack, dt) {
       }
       // (Well off the way it has to face: it walks round to it, never turning on the spot: user.)
       if ((dog.turnNeed ?? 0) > 0.6 && want < ARC_WALK && (dog.speed > 0.2 || dist <= arrive)) want = ARC_WALK;
+      // Sitting, lying or asleep, or in the middle of a move of its own (getting up, a stretch): it stays
+      // put till that's done; wanting to go, it gets up first.
+      const settled = dog.busy > 0 || dog.pose !== 'stand';
+      if (settled) {
+        if (want > 0 && dog.pose !== 'stand' && dog.busy <= 0 && dog.anim) getUp(dog, r, want >= LOPE || leg?.flee);
+        want = 0;
+      }
       dog.speed += (want - dog.speed) * Math.min(1, dt * (want > dog.speed ? 2 : 4));
       if (want === 0 && dog.speed < MOVING) dog.speed = 0;
       // Turn toward the way to go (or, gathered, toward the bird; drinking, toward the water).
@@ -368,14 +496,17 @@ function stepPack(pack, dt) {
       if ((pack.gather && dist < 3 && bird) || (leg?.sniff && dist <= arrive + 0.5 && bird)) face = bird.pos.clone().sub(dog.pos); // (facing the bird: watching it, or nose to it)
       else if (leg?.drink && dist <= arrive) face = surfaceNormal(GROUND, d, v1).clone(); // (its slope's fall: toward the water)
       face.addScaledVector(d, -face.dot(d));
-      if (face.lengthSq() > 1e-4 && (dog.speed > 0.2 || dist <= arrive)) {
+      let turned = 0;
+      if (!settled && face.lengthSq() > 1e-4 && (dog.speed > 0.2 || dist <= arrive)) {
         face.normalize();
         const ang = Math.atan2(v1.crossVectors(dog.fwd, face).dot(d), dog.fwd.dot(face));
         // Round in an arc (user: no pivoting): no tighter than ARC_RADIUS walking, RUN_ARC running.
         const most = Math.min(TURN, dog.speed / (dog.speed > 5 ? RUN_ARC : ARC_RADIUS)) * dt;
-        dog.fwd.applyAxisAngle(d, THREE.MathUtils.clamp(ang, -most, most));
+        turned = THREE.MathUtils.clamp(ang, -most, most);
+        dog.fwd.applyAxisAngle(d, turned);
         dog.turnNeed = Math.abs(ang);
       } else dog.turnNeed = 0;
+      dog.turnRate += (turned / Math.max(dt, 1e-3) - dog.turnRate) * Math.min(1, dt * 5);
       // Move along the ground, and settle onto it (or float in water).
       walkDir(d, dog.fwd, dog.speed * dt, v3);
       const nd = v3.clone();
@@ -385,26 +516,26 @@ function stepPack(pack, dt) {
       dog.fwd.addScaledVector(dog.up, -dog.fwd.dot(dog.up)).normalize();
       // Its clip: the gait chosen by the speed it's making for (so it doesn't switch back and forth as it
       // speeds up), played at the rate its feet keep pace with the ground.
-      if (dog.anim) {
+      if (dog.anim && !(dog.busy > 0)) {
+        if (dog.speed > MOVING || swimming) dog.still = 0;
         if (swimming) dog.anim('Swim_Forward_2', THREE.MathUtils.clamp(dog.speed / SWIM_CLIP, 0.4, 1.4));
-        else if (want > 5 || (dog.gait === 'run' && dog.speed > 5)) { dog.gait = 'run'; dog.anim('Run_Forward', THREE.MathUtils.clamp(dog.speed / RUN_CLIP, 0.3, 1.25)); }
+        else if (leg?.sniff && dist < CREEP_AT + 2 && dog.speed > MOVING && dog.speed < 3) { dog.gait = 'creep'; dog.anim('Crouch_Forward', THREE.MathUtils.clamp(dog.speed / CROUCH_CLIP, 0.3, 1.5)); }
+        else if ((want > 6 && dog.speed > 4) || (dog.gait === 'run' && dog.speed > 5)) { dog.gait = 'run'; dog.anim('Run_Forward', THREE.MathUtils.clamp(dog.speed / RUN_CLIP, 0.3, 1.25)); }
+        else if (Math.max(want, dog.speed) > 3.3 || (dog.gait === 'trot' && dog.speed > 2.8)) { dog.gait = 'trot'; /* (also on its way up to a run or down from one) */ dog.anim('Trot_Forward', THREE.MathUtils.clamp(dog.speed / TROT_CLIP, 0.3, 1.6)); }
         else if (dog.speed > MOVING) { dog.gait = 'walk'; dog.anim('Walk_Forward', THREE.MathUtils.clamp(dog.speed / WALK_CLIP, 0.08, 1.8)); }
         else {
           dog.gait = 'idle';
-          if (leg && leg.then && dist <= arrive) dog.anim(leg.then); // (drinking, sniffing, a howl or a rest)
+          if (leg && leg.then && dist <= arrive && dog.pose === 'stand') dog.anim(leg.then); // (drinking, sniffing, a howl, a shake)
           else {
-            // At rest: idle, now and then eat or howl.
+            // At rest: what it does, chosen now and then (restChoice).
+            dog.still += dt;
             dog.rest -= dt;
-            if (dog.rest <= 0) {
-              const x = r();
-              dog.mood = pack.gather ? (x < 0.75 ? 'IdleA' : 'IdleB') : x < 0.45 ? 'IdleA' : x < 0.7 ? 'IdleB' : x < 0.88 ? 'Eat' : 'Howl';
-              dog.rest = 3 + r() * 6;
-            }
-            dog.anim(dog.mood);
+            if (dog.rest <= 0) restChoice(dog, r, pack.gather);
+            if (!(dog.busy > 0)) dog.anim(dog.mood);
           }
         }
       }
       froth(dog, dt, swimming);
-      if (dog.seen) dog.mixer?.update(dt);
+      if (dog.seen) { dog.leanTo?.(dog.gait === 'idle' ? 0 : dog.turnRate); dog.mixer?.update(dt); dog.ground?.(dt, !swimming && (dog.camDist ?? Infinity) < PAWS_NEAR); }
     }
 }
