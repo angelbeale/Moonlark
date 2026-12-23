@@ -162,7 +162,7 @@ const BUOYANCY = 1 + BUOYANCY_NET;
 // break): it takes to the path over CAM_PATH_IN s as the bird is drawn in, keeps to it until the bird
 // is out of the water on the other side, then eases back to its usual place over CAM_PATH_OUT s.
 const CAM_PATH_IN = 0.5, CAM_PATH_OUT = 2.5, CAM_TRAIL = 120; // s, s, frames kept
-const VIEW_ROLL = THREE.MathUtils.degToRad(80), VIEW_ROLL_END = 0.35, VIEW_ROLL_MIN = 0.6, VIEW_ROLL_KEEP = 3; // rad/s, rad, rad/s, rad/s: the camera's up, eased (the roll through an opening)
+const VIEW_ROLL = THREE.MathUtils.degToRad(80), VIEW_ROLL_END = 0.35, VIEW_ROLL_MIN = 0.6, VIEW_ROLL_KEEP = 3, VIEW_ROLL_BIG = 0.6; // rad/s, rad, rad/s, rad/s, rad: the camera's up, eased (the roll through an opening)
 const CAM_ROCK_GAP = 0.8; // m: in an opening's channel, the camera's distance kept from its rock
 const PORTAL_PULL_REACH = 1.2, PORTAL_DEPTH_PULL = 14, PORTAL_PULL = 30, PORTAL_HOLD = 10, PORTAL_DRAW = 16, PORTAL_LAUNCH = 7, PORTAL_LAUNCH_TIME = 6, PORTAL_LAUNCH_TILT = 0.44, PORTAL_GRACE = 5;
 // (Out the other side it rises at PORTAL_LAUNCH m/s, slowly enough to watch it come up through the
@@ -788,6 +788,19 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         // (VIEW_ROLL), so the two turn together and it holds still in view while the world turns
         // round it (user: it spun, quicker than the view).)
         if (s.launchT > 0) turn = Math.min(turn, VIEW_ROLL * Math.min(1, ang / VIEW_ROLL_END) * dt + 1e-4);
+        if (s.launchT > 0 && ang > 0.6) {
+          // (Come through an opening upside down: it pulls over as at the top of a loop, turning about
+          // its wings' line, not rolling (user: the view spun round); heading and all turn with it, so the
+          // camera behind only tilts as it follows. It comes out heading back over its own back.)
+          axis.crossVectors(s.up, s.fwd);
+          if (axis.lengthSq() > 1e-8) {
+            axis.normalize();
+            const tryUp = tmp.tryUp || (tmp.tryUp = new THREE.Vector3());
+            if (tryUp.copy(s.up).applyAxisAngle(axis, turn).dot(d) < tryUp.copy(s.up).applyAxisAngle(axis, -turn).dot(d)) turn = -turn;
+            s.fwd.applyAxisAngle(axis, turn);
+            s.face.applyAxisAngle(axis, turn);
+          }
+        }
         s.up.applyAxisAngle(axis, turn);
       }
     }
@@ -1217,7 +1230,13 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     }
     s.pos.addScaledVector(s.vel, dt);
     // Back at the surface: afloat again.
-    if (s.under && !diveKey && !stroke && rel.copy(s.pos).sub(PLANET.center).length() >= seaR - 0.05) s.under = false;
+    // (Held down by the dive key it stays under, unless it's carried up out of it: launched up from an
+    // opening, or clear above the water (user: holding the dive key through an opening, it came out
+    // still swimming, in the air).)
+    {
+      const r = rel.copy(s.pos).sub(PLANET.center).length();
+      if (s.under && r >= seaR - 0.05 && ((!diveKey && !stroke) || s.launchT > 0 || r > seaR + 0.3)) s.under = false;
+    }
 
     // Ground collision against every body, using the same height functions as their meshes.
     const prevGround = s.ground;
@@ -1252,7 +1271,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         }
       }
       // While walking, follow the ground down slopes instead of skipping off every bump.
-      const stick = !jumped && prevGround === b && s.vel.dot(rel) <= 0 && r - gr < 0.6;
+      // (Not under water: the sea floor isn't ground there, only something it swims along (user: touching
+      // the bottom, it stuck to it, walking slowly, its strokes gone).)
+      const stick = !jumped && !s.under && prevGround === b && s.vel.dot(rel) <= 0 && r - gr < 0.6;
       if (b.isMoon && !(s.onIsland && b === M)) {
         // Off limits: an island's underside and cliffs only bounce you away.
         if (r <= gr) {
@@ -1276,7 +1297,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
           if (!onWater) knock(s, -vn + 0.2 * Math.sqrt(Math.max(0, s.vel.lengthSq() - vn * vn)), rel);
         }
         if (vn < 0) s.vel.addScaledVector(rel, -vn);
-        s.ground = b;
+        if (!(s.under && b === PLANET)) s.ground = b; // (under water: kept off the bottom, still swimming)
       }
     }
 
@@ -1644,9 +1665,24 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         if (step >= ang - 1e-9) s.viewUp.copy(camUp);
         else {
           const axis = tmp.viewAxis || (tmp.viewAxis = new THREE.Vector3());
-          axis.crossVectors(s.viewUp, camUp);
-          if (axis.lengthSq() < 1e-8) axis.copy(birdCam).sub(camera.position); // (straight opposite: about the line of sight)
-          s.viewUp.applyAxisAngle(axis.normalize(), step).normalize();
+          // (A big turn, an opening's: about the line of sight, a roll of the picture with the bird held
+          // in the middle of it; turned about any other way the view tumbled (user). A small one, as the
+          // up turns round the planet: straight toward it, so looking round never rolls the view.)
+          axis.copy(birdCam).sub(camera.position);
+          if (ang > VIEW_ROLL_BIG && !(s.launchT > 0) && axis.lengthSq() > 1e-6) { // (out of an opening it follows the bird's own turn, a pull over, not a roll)
+            axis.normalize();
+            const a = tmp.viewA || (tmp.viewA = new THREE.Vector3()), b = tmp.viewB || (tmp.viewB = new THREE.Vector3());
+            a.copy(s.viewUp).addScaledVector(axis, -s.viewUp.dot(axis));
+            b.copy(camUp).addScaledVector(axis, -camUp.dot(axis));
+            if (a.lengthSq() > 1e-6 && b.lengthSq() > 1e-6) {
+              const roll = Math.atan2(tmp.viewC ? tmp.viewC.crossVectors(a, b).dot(axis) : (tmp.viewC = new THREE.Vector3()).crossVectors(a, b).dot(axis), a.dot(b));
+              s.viewUp.applyAxisAngle(axis, Math.sign(roll) * Math.min(Math.abs(roll), step)).normalize();
+            } else s.viewUp.copy(camUp);
+          } else {
+            axis.crossVectors(s.viewUp, camUp);
+            if (axis.lengthSq() < 1e-8) axis.copy(birdCam).sub(camera.position); // (straight opposite: about the line of sight)
+            s.viewUp.applyAxisAngle(axis.normalize(), step).normalize();
+          }
         }
       }
       target.copy(birdCam).addScaledVector(s.viewUp, 1.6); // (its aim: over the bird, by its up as it rolls)

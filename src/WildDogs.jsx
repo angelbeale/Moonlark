@@ -25,7 +25,11 @@ const PACK_SIZES = [2, 1]; // three dogs (user, for speed; earlier five, then se
 const SCALE = 3; // the model is life size (about 1.4 m nose to tail): ×3 like the bird (Bird.jsx: the cormorant ×3: user)
 // Their legs match their speed over the ground (measured from the clips' footfalls, at its size): the
 // walk carries it WALK_CLIP m/s, the run RUN_CLIP; each plays faster or slower only a little either side.
-const WALK_CLIP = 2.8, RUN_CLIP = 11.5, SWIM_CLIP = 7.5; // m/s at clip speed: how fast its feet sweep back over the ground, at its size (life size x3; measured from the clips: user, feet sliding)
+// (The walk was reworked in Blender (scratchpad dog/plant.py): each paw now stays put on the ground while
+// it's down, carried back under the body at one steady 2.2 m/s; the idles' front paws pinned where they
+// stand (user: they slid to and fro while it panted).)
+const WALK_CLIP = 2.2, RUN_CLIP = 11.5, SWIM_CLIP = 7.5; // m/s at clip speed: how fast its feet sweep back over the ground, at its size (life size x3; measured from the clips: user, feet sliding)
+const MOVING = 0.2; // m/s: slower than this it stands (idle); faster, it walks, its legs at its pace (any slower than a walk: they'd slide)
 const WALK = 1.9, BRISK = 2.6, LOPE = 7.5, RUN = 11; // m/s: strolling, walking on, loping to catch up, running flat out
 const SWIM = 2.6;
 const TURN = 2.6; // rad/s at most
@@ -358,7 +362,7 @@ function stepPack(pack, dt) {
       // (Well off the way it has to face: it walks round to it, never turning on the spot: user.)
       if ((dog.turnNeed ?? 0) > 0.6 && want < ARC_WALK && (dog.speed > 0.2 || dist <= arrive)) want = ARC_WALK;
       dog.speed += (want - dog.speed) * Math.min(1, dt * (want > dog.speed ? 2 : 4));
-      if (want === 0 && dog.speed < 0.2) dog.speed = 0;
+      if (want === 0 && dog.speed < MOVING) dog.speed = 0;
       // Turn toward the way to go (or, gathered, toward the bird; drinking, toward the water).
       let face = to;
       if ((pack.gather && dist < 3 && bird) || (leg?.sniff && dist <= arrive + 0.5 && bird)) face = bird.pos.clone().sub(dog.pos); // (facing the bird: watching it, or nose to it)
@@ -383,8 +387,8 @@ function stepPack(pack, dt) {
       // speeds up), played at the rate its feet keep pace with the ground.
       if (dog.anim) {
         if (swimming) dog.anim('Swim_Forward_2', THREE.MathUtils.clamp(dog.speed / SWIM_CLIP, 0.4, 1.4));
-        else if (want > 5 || (dog.gait === 'run' && dog.speed > 5)) { dog.gait = 'run'; dog.anim('Run_Forward', THREE.MathUtils.clamp(dog.speed / RUN_CLIP, 0.55, 1.25)); }
-        else if (dog.speed > 0.4) { dog.gait = 'walk'; dog.anim('Walk_Forward', THREE.MathUtils.clamp(dog.speed / WALK_CLIP, 0.35, 1.6)); }
+        else if (want > 5 || (dog.gait === 'run' && dog.speed > 5)) { dog.gait = 'run'; dog.anim('Run_Forward', THREE.MathUtils.clamp(dog.speed / RUN_CLIP, 0.3, 1.25)); }
+        else if (dog.speed > MOVING) { dog.gait = 'walk'; dog.anim('Walk_Forward', THREE.MathUtils.clamp(dog.speed / WALK_CLIP, 0.08, 1.8)); }
         else {
           dog.gait = 'idle';
           if (leg && leg.then && dist <= arrive) dog.anim(leg.then); // (drinking, sniffing, a howl or a rest)

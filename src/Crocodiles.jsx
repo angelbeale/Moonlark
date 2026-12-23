@@ -482,6 +482,109 @@ function patrolSpot(c, at) {
   }
   return at.clone();
 }
+
+/*
+ * The ocean shark's mind (user 2026-12-22: it wasn't very intelligent: it pushed at an island the bird stood
+ * on, though it could never get there). The usual pattern for an enemy of its kind (a patrol; senses with a
+ * memory; a chase; a search where it lost its prey; giving up), and what real sharks do: they stay in the
+ * water, they circle what they can't yet get at, and they strike from below.
+ *   patrol      it knows of no bird: roaming the water near where the bird is (as if on its scent), slow swim
+ *   chase       it senses a bird it can reach (low, over deep water joined to its own): straight at it, its
+ *               fast swim, faster still over the last stretch, then the strike from below
+ *   shadow      it senses a bird up high over deep water: it keeps underneath, waiting for it to come down
+ *   circle      it senses a bird it can't reach (on land, on a rock, in the shallows, up over an island):
+ *               round and round it in the deep water off its shore, never at the shore itself
+ *   investigate it has lost the bird: to where it last sensed it, at a cruise
+ *   search      there, or that was out of its reach: circling that spot a while; then back to its patrol
+ * Senses: sight (SHARK_SIGHT, nearly all round, not through land) and, for a bird in the water, its lateral
+ * line (SHARK_FEEL, any way it faces). It keeps after where it last sensed it for SHARK_MEMORY, then
+ * searches there for SHARK_SEARCH.
+ */
+const SHARK_SIGHT = 90, SHARK_FOV = 4.2; // m, rad (about 240°: a hammerhead's eyes, wide apart, see nearly all round)
+const SHARK_FEEL = 60; // m: a bird in the water this near, it feels (seen or not)
+const SHARK_MEMORY = 10, SHARK_SEARCH = 25; // s
+const SHARK_CHASE = 5; // m/s (before SEA_PACE): its fast swim, after a bird it senses and can get at (user)
+const SHARK_CIRCLE = 2.2; // m/s (before SEA_PACE): circling one it can't
+const SHARK_CIRCLE_GAP = 12, SHARK_CIRCLE_MIN = 20, SHARK_CIRCLE_AHEAD = 25; // m: its ring round the bird stays this far out past the deep water's edge nearest it (and no tighter than MIN); it aims this far on round it
+const SHARK_SLOW = 6; // m/s: not chasing, at this or slower: its slow swim (the SlowSwim clip)
+const _ss = new THREE.Vector3(), _st = new THREE.Vector3(), _sk = new THREE.Vector3(), _sd = new THREE.Vector3();
+/** No land between a and b (points from the planet's centre's frame: world positions). */
+function clearSight(a, b) {
+  const n = Math.max(2, Math.ceil(a.distanceTo(b) / 6)), last = 1 - 5 / Math.max(5.1, a.distanceTo(b)); // (not the ground the bird stands on, its last 5 m)
+  for (let i = 1; i < n; i++) {
+    if (i / n > last) break;
+    _sk.lerpVectors(a, b, i / n);
+    const r = _sk.distanceTo(PLANET.center);
+    if (r < PLANET.radius + PLANET.height(_sd.copy(_sk).sub(PLANET.center).normalize()) - 0.5) return false;
+  }
+  return true;
+}
+/** What shark c senses of the bird this frame: c.sees, c.feels, and where it last sensed it (c.lastSeen). */
+function sharkSenses(c, p, bird, alive, dt) {
+  c.sees = c.feels = false;
+  if (alive) {
+    const eye = _ss.copy(c.dir).multiplyScalar(R + 2).add(PLANET.center); // (its eyes, at the surface over it, as it looks)
+    const look = _st.copy(p.pos).sub(eye), d3 = look.length();
+    c.feels = PLANET.height(bird) < SEA && p.pos.distanceTo(PLANET.center) < R + 1.5 && d3 < SHARK_FEEL;
+    c.sees = d3 < SHARK_SIGHT && look.dot(c.heading) > d3 * Math.cos(SHARK_FOV / 2) && clearSight(eye, p.pos);
+    if (window.seaCroc === c) c.seeWhy = [d3, look.dot(c.heading) / d3, clearSight(eye, p.pos)]; // (for tests)
+  }
+  if (c.sees || c.feels) { c.memory = SHARK_MEMORY; c.searchT = SHARK_SEARCH; (c.lastSeen ??= new THREE.Vector3()).copy(bird); }
+  // (Prey it knows of that hasn't moved off from where it sensed it: it knows it's still there, and stays
+  // on it (circling an island the bird is on, as long as it stays: user).)
+  else if (alive && c.memory > 0 && c.lastSeen.angleTo(bird) * R < 12) c.memory = Math.max(c.memory, 1);
+  else if ((c.memory = (c.memory ?? 0) - dt) <= 0) c.searchT = (c.searchT ?? 0) - dt;
+}
+/** Its next mark going round centre in the deep water (see SHARK_CIRCLE_GAP), the way it is going round
+ * (the other way if that way is shut); null if there is no water round it it can get to. */
+function circleMark(c, centre, edge, dt) {
+  c.circleT = (c.circleT ?? 0) - dt;
+  if (c.circleMark && c.circleT > 0 && c.circleAbout.angleTo(centre) * R < 3) return c.circleMark;
+  c.circleT = 0.3; c.circleAbout = centre.clone();
+  const e1 = _ss.set(0, 1, 0).cross(centre); if (e1.lengthSq() < 1e-6) e1.set(1, 0, 0).cross(centre);
+  e1.normalize();
+  const e2 = _st.crossVectors(centre, e1);
+  const rel = _sk.copy(c.dir).addScaledVector(centre, -c.dir.dot(centre));
+  const ang = Math.atan2(rel.dot(e2), rel.dot(e1));
+  // (Which way round: the way it is heading already.)
+  if (!c.circleSide) c.circleSide = c.heading.dot(_sd.copy(e1).multiplyScalar(-Math.sin(ang)).addScaledVector(e2, Math.cos(ang))) >= 0 ? 1 : -1;
+  const r0 = Math.max(SHARK_CIRCLE_MIN, edge + SHARK_CIRCLE_GAP);
+  for (const s of [c.circleSide, -c.circleSide]) {
+    for (let extra = 0; extra <= 60; extra += 6) {
+      const rr = r0 + extra, a = ang + (s * SHARK_CIRCLE_AHEAD) / rr;
+      const d = centre.clone().addScaledVector(e1, (Math.cos(a) * rr) / R).addScaledVector(e2, (Math.sin(a) * rr) / R).normalize();
+      const h = new THREE.Vector3().copy(e1).multiplyScalar(-Math.sin(a) * s).addScaledVector(e2, Math.cos(a) * s);
+      h.addScaledVector(d, -h.dot(d)).normalize();
+      if (mayGo(c, d, h) && inMainSea(d)) { c.circleSide = s; return (c.circleMark = d); }
+    }
+  }
+  return (c.circleMark = null);
+}
+/** The ocean shark's goal and speed while it hunts (see above), or null: as before (the rest of stalk). */
+function sharkMind(c, p, bird, low, wn, close, dist, k, dt) {
+  const reach = PLANET.height(bird) < SEA && inMainSea(bird) && !p.onRock; // (water under the bird, at the edge of deep water it can get to (SEA_MAP))
+  if (c.sees || c.feels) {
+    if (reach && low) { c.state = 'chase'; return { goal: bird, speed: SHARK_CHASE + (SPRINT_SWIM - SHARK_CHASE) * close * close }; }
+    if (reach) { c.state = 'shadow'; return { goal: bird, speed: dist > 15 ? SEA_CRUISE : SEA_ROAM }; }
+    c.state = 'circle';
+    const m = circleMark(c, bird, wn?.dist ?? 0, dt);
+    return m ? { goal: m, speed: SHARK_CIRCLE } : null;
+  }
+  if (c.memory > 0 || c.searchT > 0) {
+    const at = c.lastSeen, wl = waterNear(at);
+    // (Still there, out of its reach: round it, as if it saw it.)
+    if (c.memory > 0 && wl.dist > 0) { c.state = 'circle'; const m = circleMark(c, at, wl.dist === Infinity ? 0 : wl.dist, dt); return m ? { goal: m, speed: SHARK_CIRCLE } : null; }
+    if (c.memory > 0 && wl.dist === 0 && inMainSea(at) && at.angleTo(c.dir) * R > 10) { c.state = 'investigate'; return { goal: at, speed: SEA_CRUISE }; }
+    c.memory = 0; c.state = 'search';
+    const m = circleMark(c, at, wl.dist === Infinity ? 0 : wl.dist, dt);
+    return m ? { goal: m, speed: SEA_ROAM } : null;
+  }
+  c.state = 'patrol';
+  c.patrolT = (c.patrolT ?? 0) - dt;
+  const anchor = wn?.at ?? c.dir;
+  if (!c.patrol || c.patrolT <= 0 || c.patrol.angleTo(c.dir) * R < 8) { c.patrol = patrolSpot(c, anchor); c.patrolT = SEA_PATROL_TIME; }
+  return { goal: c.patrol, speed: SEA_ROAM };
+}
 /** The water nearest dir (within SEA_INLAND + a little): how far, and where (remembered by 4 m squares). */
 const WATER_NEAR = new Map();
 const _wn = new THREE.Vector3(), _w1 = new THREE.Vector3(), _w2 = new THREE.Vector3();
@@ -965,7 +1068,9 @@ function Croc({ croc }) {
       }
       if (knows && (c.mode === 'wander' || c.mode === 'move')) { c.mode = 'stalk'; c.timer = 0; }
     } else if (c.kind === 'sea') {
-      // Always after the bird, wherever it is (user: tenacious).
+      // (What it senses of the bird: see sharkMind. It stays on the hunt (mode stalk) all the while; whether
+      // it knows where the bird is decides only what it does.)
+      sharkSenses(c, p, bird, alive, dt);
       knows = alive;
       if (knows && (c.mode === 'wander' || c.mode === 'move')) { c.mode = 'stalk'; c.timer = 0; }
     } else if (c.kind === 'wanderer') {
@@ -1079,6 +1184,11 @@ function Croc({ croc }) {
         goal = c.patrol;
         speed = anchor.angleTo(c.dir) * R > SEA_PATROL + 10 ? Math.max(speed, SEA_CRUISE) : SEA_ROAM;
       } else c.patrol = null;
+      // The ocean's sharks, hunting: patrol, chase, circle, search (sharkMind).
+      if (c.kind === 'sea' && !c.lake && alive && !far && !overBack && c.mode === 'stalk') {
+        const m = sharkMind(c, p, bird, low, wn, close, dist, k, dt);
+        if (m) { goal = m.goal; speed = m.speed; }
+      } else if (c.kind === 'sea') c.state = far ? 'away' : null;
     } else if (c.mode === 'lunge') {
       c.timer += dt;
       if (alive) { goal = bird; speed = 1.5 * LUNGE_PACE; }
@@ -1300,7 +1410,9 @@ function Croc({ croc }) {
     else if (swimming) {
       // (Always its ordinary swim, even at a burst or making off with a catch (the sprint clip looked
       // sped up: user); a bigger crocodile's strokes are slower for the same speed, and never hurried.)
-      if (c.speed > 0.25) play('swim', THREE.MathUtils.clamp(c.speed / (1.2 * ka), 0.5, 1.25), 0.5);
+      // (The sharks: their slow swim unless chasing or going fast; their swim quicker the faster they go (user).)
+      if (c.kind === 'sea' && c.speed > 0.25 && c.state !== 'chase' && c.speed <= SHARK_SLOW) play('lurk', THREE.MathUtils.clamp(c.speed / 4, 0.7, 1.3), 0.8);
+      else if (c.speed > 0.25) play('swim', THREE.MathUtils.clamp(c.speed / (1.2 * ka), 0.5, c.kind === 'sea' ? 1.6 : 1.25), 0.5);
       else play('lurk', 1, 0.6);
     } else if (c.speed > 4) play('run', c.speed / (RUN_PACE * ka), 0.3);
     else if (c.speed > 1.8) play('trot', c.speed / (TROT_PACE * ka), 0.3);
@@ -1379,8 +1491,11 @@ function Croc({ croc }) {
 
     // (Its bones where they are this frame, for the catch and the foam: placed here, and not again as the
     // scene is drawn; but the hammerhead's body is posed after this (SharkBody), so it's left to the drawing.)
+    // (Its own placing allowed while it's done here: with matrixWorldAutoUpdate off, three skips the
+    // group's own even when asked, and the crocodiles stayed at the planet's centre, unseen and harmless
+    // (user). Then off again, but for the hammerhead seen: not placed again as the scene is drawn.)
+    if (seen) { g.matrixWorldAutoUpdate = true; g.updateMatrixWorld(true); }
     g.matrixWorldAutoUpdate = c.kind === 'sea' && seen;
-    if (seen) g.updateMatrixWorld(true);
 
     // The catch, held in its jaws (the player places the bird there).
     if (c.mode === 'carry') {
@@ -1613,7 +1728,7 @@ function SharkBody({ croc }) {
     const name = croc.mode === 'carry' ? (inst.carryT < inst.actions.Spin.getClip().duration ? 'Spin' : 'Swim') : biting ? inst.attack : SHARK_ANIM[croc.anim] || 'Swim';
     const a = inst.actions[name];
     if (inst.current !== name) { a.reset().play(); inst.actions[inst.current].crossFadeTo(a, /Attack/.test(name) ? 0.15 : 0.5, false); inst.current = name; }
-    a.setEffectiveTimeScale(name === 'Swim' ? THREE.MathUtils.clamp(croc.animRate ?? 1, 0.6, 1.6) : 1);
+    a.setEffectiveTimeScale(name === 'Swim' || name === 'SlowSwim' ? THREE.MathUtils.clamp(croc.animRate ?? 1, 0.6, 1.6) : 1);
     if (croc.seen !== false) inst.mixer.update(Math.min(rawDt, 0.1)); // (off the screen: not animated)
     far(inst.parts, camera.position.distanceTo(inst.at.copy(croc.dir).multiplyScalar(PLANET.radius)) > SHARK_FAR_AT * croc.size);
     // (Night where it is: the sun below its horizon, fading in through dusk.)
