@@ -20,7 +20,6 @@ import {
 } from './world.js';
 import { ISLAND_SCALE } from './island.js';
 
-
 import { islandPlants } from './islandPlants.js';
 import { PRESETS } from './islandTree.js';
 import { isRock, rocksNear, rockHit } from './rocks.js';
@@ -107,7 +106,6 @@ function wingAir() {
 // (it sits mostly outside the planet's atmosphere, where they would otherwise be dead).
 const MOON_AIR = 90;
 const RIM_LEAP = 7; // m/s: the push off the island's rim, toward the planet
-const ISLAND_DRAG = 0.4; // per second, in the island's air: a fall onto it levels off near 15 m/s
 const RETURN_RADIUS = 340; // m from the planet's centre (just past the island's far side)
 const RETURN_BRAKE = 2; // per second: outward speed lost beyond it
 const RETURN_PULL = 6; // m/s²: extra pull home beyond it
@@ -463,6 +461,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     };
     window.wolfAnim = () => { const w = refs.wolf.current; return w && { clip: w.current, t: +w.actions[w.current].time.toFixed(3), rate: +w.actions[w.current].getEffectiveTimeScale().toFixed(2), lift: +w.root.position.y.toFixed(3), turn: +w.turn.toFixed(2), paws: (w.debug = true, w.paws), pawsBefore: w.pawsBefore, ik: +(w.ikW ?? 0).toFixed(2), sides: [...w.sides].map((n) => n + ':' + w.actions[n].getEffectiveWeight().toFixed(2)).join(' '), crouch: +w.actions.crouch.getEffectiveWeight().toFixed(2), shown: refs.wolfBody.current.visible }; };
     window.wolfRig = () => refs.wolf.current; // (tests)
+    window.planetGround = (dir) => ({ centre: PLANET.center.clone(), r: groundRadius(PLANET, dir.clone().normalize()) }); // (tests: the ground's radius that way, in the player's frame)
     window.birdAnim = () => { const b = refs.bird.current; return b && { clip: b.current, t: +b.actions[b.current].time.toFixed(3) }; };
     window.groundNow = () => { const gf = groundFrame(st.current.ground ?? MOON, st.current.pos, newGroundFrame()); return { water: gf.water, gap: +(gf.r - gf.ground).toFixed(2) }; };
   }
@@ -1171,9 +1170,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
 
     s.vel.copy(vTan).addScaledVector(up, vUp).addScaledVector(g, dt * gMult).addScaledVector(thrust, dt);
     if (!standing) {
-      // The island's thick air: a fall toward it levels off at a gentle speed (no slingshot past it).
-      // Wings tucked into a dive cut through it, so a hands-off dive still gathers speed there.
-      if (moonA > 0) s.vel.multiplyScalar(Math.exp(-ISLAND_DRAG * moonA * (1 - 0.85 * (s.diveMix || 0)) * dt));
+      // (The island's thick air, which slowed a fall toward it to ~15 m/s, is gone: user, with the moons
+      // pulling like Earth, falls and dives there are as over the planet.)
       // A soft edge to the world, past the island's far side: speed away from the planet bleeds
       // off out there, and its pull brings you home. Nothing flies off for good.
       const rOut = s.pos.length();
@@ -1201,10 +1199,11 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const wasLanding = s.landing; // once begun, a landing carries on (unless you take over with Space)
     s.landing = null;
     // It starts when you come down toward the garden from above FLARE_HEIGHT (so a jump, a hop or a
-    // take-off is left alone), and carries on while you're still coming down.
+    // take-off is left alone), and carries on while you're still coming down. Not while you dive (the dive
+    // key held, or a swipe down: user): then you nose-dive at it as at the planet, and pull out yourself.
     islandUp(tmp.islandUp, M);
     const sink = -s.vel.dot(tmp.islandUp);
-    if (!standing && s.onIsland && s.islandH < 90 && !space && !s.limp && !s.broken && !s.under
+    if (!standing && s.onIsland && s.islandH < 90 && !space && !s.limp && !s.broken && !s.under && !diveKey && !s.touchDive
       && (wasLanding ? sink > -0.5 : s.islandH > FLARE_HEIGHT && sink > LAND_START_SINK)) {
       const iu = tmp.islandUp;
       const h = Math.max(0, s.islandH);

@@ -18,7 +18,7 @@ import { PLANET, SEA, WORLDS, WORLD_B, nearestPortal, rng, surfaceNormal, onBird
 import { THREAT } from './threats.js';
 import { inView } from './quality.js';
 import { skippable } from './Still.jsx';
-import { restore, makeRig, groundLegs, pawHeights } from './legIK.js';
+import { restore, makeRig, groundLegs, pawHeights, tiltBody } from './legIK.js';
 import { far, farParts } from './farModel.js';
 const DOG_FAR = 35; // m from the camera: farther, a dog is drawn with its simpler shape (farModel.js)
 import { crocBody, crocTrailPts, CROC_BODY_N, CROC_TRAIL_N, CROC_MAX, updateCrocTrail } from './wake.js';
@@ -85,6 +85,10 @@ const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), v3 = new THREE.Vector3
 // Its legs, for its paws on the real ground (legIK.js): each from its top to its paw.
 const DOG_LEGS = [['l', 'Front', ['Hip', 'Knee', 'Ankle', 'Ball']], ['r', 'Front', ['Hip', 'Knee', 'Ankle', 'Ball']], ['l', 'Hind', ['Hip', 'Knee1', 'Knee2', 'Ankle', 'Ball']], ['r', 'Hind', ['Hip', 'Knee1', 'Knee2', 'Ankle', 'Ball']]]
   .map(([s, f, js]) => js.map((j) => `Wolf_${s}_${f}Leg_${j}SHJnt`));
+// On a slope its body tilts with the ground (legIK.js tiltBody, as the wolf's: user); its front legs
+// turn at their tops no more than FRONT_TOP_MAX.
+const DOG_TOPS = [DOG_LEGS[0][0], DOG_LEGS[1][0], DOG_LEGS[2][0], DOG_LEGS[3][0]];
+const FRONT_TOP_MAX = 0.4; // rad (~23°)
 const PAWS_NEAR = 60; // m from the camera: nearer, its paws are put on the ground
 const _io = new THREE.Vector3(), _iu = new THREE.Vector3(), _il = new THREE.Vector3(), _iq = new THREE.Quaternion();
 const heightAt = (d) => WORLD_B.height(d);
@@ -180,12 +184,13 @@ function Dog({ dog }) {
   // Its paws on the ground (user), eased in and out (none swimming, or far off): after its clip.
   dog.model = inst.root; // (tests)
   const rig = makeRig(inst.root, DOG_LEGS, 0.03, 0.45); // (its clips' front paws hover up to 0.35 m: down below 0.45)
+  if (rig) rig.legs[0].topMax = rig.legs[1].topMax = FRONT_TOP_MAX;
   dog.ground = (dt, on) => {
     const g = group.current;
     if (!g || !rig) return;
     dog.ikW = (dog.ikW ?? 0) + ((on ? 1 : 0) - (dog.ikW ?? 0)) * Math.min(1, dt * 5);
     inst.root.position.y = 0;
-    if (dog.ikW < 0.01) { restore(rig); return; }
+    if (dog.ikW < 0.01) { tiltBody(dog, inst.root, DOG_TOPS, dt, false); restore(rig); return; }
     // (Placed for this step: its own frame ran before it moved.)
     g.position.copy(dog.pos);
     _il.crossVectors(dog.up, dog.fwd).normalize();
@@ -194,6 +199,7 @@ function Dog({ dog }) {
     g.getWorldPosition(_io);
     _iu.set(0, 1, 0).applyQuaternion(g.getWorldQuaternion(_iq)).normalize();
     const above = (p) => { const l = g.parent.worldToLocal(_il.copy(p)); return l.length() - groundAt(l); };
+    tiltBody(dog, inst.root, DOG_TOPS, dt, on, above);
     if (dog.debug) dog.pawsBefore = pawHeights(rig, above);
     groundLegs(rig, inst.root, SCALE, _iu, _io, above, dog.ikW, 0.4, 0.5, dt);
     if (dog.debug) dog.paws = pawHeights(rig, above);

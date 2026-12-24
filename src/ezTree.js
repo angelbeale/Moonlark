@@ -3,6 +3,9 @@
 // random (gnarliness, stronger on thin wood), twists, and bends toward a growth force (up toward
 // the light, or down under its own weight). The last level of branches carries leaf cards:
 // textured quads cut out by an alpha test.
+// Forking (forks, per level; user: the trees looked like posts): a branch ends by splitting at its tip
+// into forks[level] limbs (now and then one more), one a little straighter and longer than the others,
+// as in a real broadleaf crown, instead of one trunk running to the top with branches off its sides.
 //
 // growTree(preset, r) returns { wood, leaves }: two BufferGeometries in the tree's own space
 // (+Y up, base at the origin). wood has position/normal/color/foliage, non-indexed so it merges
@@ -11,6 +14,12 @@ import * as THREE from 'three';
 
 const Y = new THREE.Vector3(0, 1, 0);
 const X = new THREE.Vector3(1, 0, 0);
+
+const FORK_COLLAR = 1.2; // × its parent's tip radius: how far up a forked limb narrows to its own size
+const FORK_NECK = 0.25; // of the way back to its parent's size, at the collar's top
+const KNOB_MIN = 0.07; // m: thinner forking wood gets no knob
+const FORK_MIN_UP = 0.15; // a forked limb's least upward lean at its start (the sine of its angle over level)
+const UPRIGHT = new THREE.Quaternion();
 
 /** Per-level option: a number applies to every level. */
 const at = (v, level) => (Array.isArray(v) ? v[Math.min(level, v.length - 1)] : v);
@@ -33,33 +42,38 @@ export function growTree(o, r) {
   const twistQ = new THREE.Quaternion();
   const jitter = new THREE.Quaternion();
   const e = new THREE.Euler();
+  const _ax = new THREE.Vector3();
+  const _unturn = new THREE.Quaternion();
 
   /** Grow one branch: rings of vertices, section by section. Returns its sections for children. */
   function grow(b) {
     const sectionsN = at(o.sections, b.level);
-    const segs = at(o.segments, b.level);
+    // (A limb forked off thick wood has as many sides as the wood it grows from: user, no crease where they meet.)
+    const segs = (b.segsUsed = Math.max(at(o.segments, b.level), b.base && b.base.radius > KNOB_MIN ? b.parentSegs : 0));
     const taper = at(o.taper, b.level);
     const gnarl = at(o.gnarliness, b.level);
     twistQ.setFromAxisAngle(Y, at(o.twist, b.level));
-    const step = b.length / sectionsN;
     const origin = b.origin.clone();
     const q = b.q.clone();
     const sections = [];
     const first = wood.pos.length / 3;
+    // A forked limb (b.base: its parent's tip) starts as that tip's ring itself, the same size and set
+    // square to the parent (user: a step where trunk and limb met), and narrows to its own size in a short
+    // collar (FORK_COLLAR × that ring's radius) along its own way: spread over a whole section, the bark
+    // between the two stretched into a slanting flap (user: a pinch at the joints).
+    let rings = 0, collar = 0;
+    if (b.base && b.base.radius > KNOB_MIN) { // (thin wood: too small to see, no collar)
+      ringAt(origin, b.base.q, b.base.radius, segs, b.level, 0, 0);
+      rings++;
+      collar = Math.min(b.base.radius * FORK_COLLAR, b.length * 0.3);
+      origin.addScaledVector(n.copy(Y).applyQuaternion(q), collar);
+    }
+    const step = (b.length - collar) / sectionsN;
+    const forking = b.level < o.levels && at(o.forks ?? 0, b.level) > 0; // (its tip: where its limbs start, as thick)
     for (let i = 0; i <= sectionsN; i++) {
-      const radius = i === sectionsN ? 0.002 : b.radius * (1 - taper * (i / sectionsN));
-      for (let j = 0; j <= segs; j++) {
-        const a = (j / segs) * Math.PI * 2;
-        n.set(Math.cos(a), 0, Math.sin(a)).applyQuaternion(q);
-        v.copy(n).multiplyScalar(radius).add(origin);
-        wood.pos.push(v.x, v.y, v.z);
-        wood.nor.push(n.x, n.y, n.z);
-        // Bark: streaky between two tones, a touch darker toward the ground.
-        const k = 0.5 + 0.5 * Math.sin(a * 3 + v.y * 2.3 + b.level * 1.7) * Math.sin(v.y * 7.1 + a);
-        c.copy(barkA).lerp(barkB, k).multiplyScalar(0.8 + 0.2 * Math.min(1, v.y / 4));
-        if (o.barkMarks && Math.sin(v.y * 5.3 + a * 2) * Math.sin(v.y * 1.7 - a * 3) > 0.55) c.setRGB(0.12, 0.11, 0.1);
-        wood.col.push(c.r, c.g, c.b);
-      }
+      let radius = i === sectionsN && !forking ? 0.002 : b.radius * (1 - taper * (i / sectionsN));
+      if (i === 0 && b.base) radius += (b.base.radius - b.radius) * FORK_NECK; // (the collar's top: still a little fuller)
+      ringAt(origin, q, radius, segs, b.level, 0, 0);
       sections.push({ origin: origin.clone(), q: q.clone(), radius });
       if (i === sectionsN) break;
       // Gnarliness: random curl, stronger on thin wood.
@@ -70,8 +84,15 @@ export function growTree(o, r) {
       q.rotateTowards(force, o.force.strength / Math.max(radius, 0.02));
       origin.addScaledVector(n.copy(Y).applyQuaternion(q), step);
     }
+    // A forking branch's open end closed with a rounded knob, filling the crotch between its limbs (else
+    // the open tube showed through there as a dark line).
+    rings += sectionsN + 1;
+    if (forking && sections[sectionsN].radius > KNOB_MIN) { // (on thin wood too small to see)
+      const r0 = sections[sectionsN].radius;
+      for (const [up, k, tilt] of [[0.45, 0.65, 0.55], [0.75, 0.002, 1]]) { ringAt(origin, q, r0 * k, segs, b.level, r0 * up, tilt); rings++; }
+    }
     const ring = segs + 1;
-    for (let i = 0; i < sectionsN; i++) {
+    for (let i = 0; i < rings - 1; i++) {
       for (let j = 0; j < segs; j++) {
         const a = first + i * ring + j;
         const b2 = a + ring;
@@ -79,6 +100,25 @@ export function growTree(o, r) {
       }
     }
     return sections;
+  }
+
+  /** One ring of bark round centre (frame rq), lifted along its axis by lift; its normals tipped that
+   * way by tilt (0 straight out … 1 along the axis: a knob's rounded end). */
+  function ringAt(centre, rq, radius, segs, level, lift, tilt) {
+    const ax = _ax.copy(Y).applyQuaternion(rq);
+    for (let j = 0; j <= segs; j++) {
+      const a = (j / segs) * Math.PI * 2;
+      n.set(Math.cos(a), 0, Math.sin(a)).applyQuaternion(rq);
+      v.copy(n).multiplyScalar(radius).add(centre).addScaledVector(ax, lift);
+      if (tilt) n.multiplyScalar(1 - tilt).addScaledVector(ax, tilt).normalize();
+      wood.pos.push(v.x, v.y, v.z);
+      wood.nor.push(n.x, n.y, n.z);
+      // Bark: streaky between two tones, a touch darker toward the ground.
+      const k = 0.5 + 0.5 * Math.sin(a * 3 + v.y * 2.3 + level * 1.7) * Math.sin(v.y * 7.1 + a);
+      c.copy(barkA).lerp(barkB, k).multiplyScalar(0.8 + 0.2 * Math.min(1, v.y / 4));
+      if (o.barkMarks && Math.sin(v.y * 5.3 + a * 2) * Math.sin(v.y * 1.7 - a * 3) > 0.55) c.setRGB(0.12, 0.11, 0.1);
+      wood.col.push(c.r, c.g, c.b);
+    }
   }
 
   /** A point, its radius and the branch's frame at fraction t along its sections. */
@@ -136,6 +176,32 @@ export function growTree(o, r) {
       continue;
     }
     const level = b.level + 1;
+    const forks = at(o.forks ?? 0, b.level);
+    if (forks > 0) {
+      // Its tip splits into limbs, spread evenly round it: the first leads (straighter, longer).
+      const nf = forks + (r() < (o.forkExtra ?? 0.2) ? 1 : 0);
+      const tip = along(sections, 1);
+      const turnF = rand(0, Math.PI * 2);
+      for (let i = 0; i < nf; i++) {
+        const lead = i === 0;
+        const turn = turnF + (i / nf) * Math.PI * 2 + rand(-0.35, 0.35);
+        // (The turn round the parent that picks its way, taken back off about its own length: else its
+        // bark rings were turned that much against the parent's, and the joint looked twisted: user.)
+        const qf = sprout(tip.q, at(o.angle, level) * (lead ? rand(0.25, 0.6) : rand(0.85, 1.3)), turn).multiply(_unturn.setFromAxisAngle(Y, -turn));
+        // (Never setting off below level-ish: a limb aimed down is turned up to FORK_MIN_UP.)
+        const up = v.copy(Y).applyQuaternion(qf).y;
+        if (up < FORK_MIN_UP) qf.rotateTowards(UPRIGHT, Math.acos(Math.max(-1, up)) - Math.acos(FORK_MIN_UP));
+        queue.push({
+          origin: tip.origin,
+          base: tip,
+          parentSegs: b.segsUsed,
+          q: qf,
+          length: at(o.length, level) * (lead ? rand(1.0, 1.2) : rand(0.75, 1.05)),
+          radius: Math.max(0.03, at(o.radius, level) * tip.radius * (lead ? 1.05 : rand(0.85, 1))),
+          level,
+        });
+      }
+    }
     const count = at(o.children, b.level);
     const turn0 = rand(0, Math.PI * 2);
     for (let i = 0; i < count; i++) {
@@ -208,7 +274,7 @@ export function varyPreset(base, r) {
   o.length = o.length.map((l, i) => l * (i === 0 ? trunk : i === 1 ? reach : rand(0.75, 1.3)));
   o.radius[0] *= Math.sqrt(trunk) * rand(0.85, 1.2);
   o.angle = o.angle.map((a, i) => (i === 0 ? 0 : THREE.MathUtils.clamp(a + rand(-16, 16), 15, 88)));
-  o.children = o.children.map((c) => Math.max(2, Math.round(c * rand(0.7, 1.35))));
+  o.children = o.children.map((c) => (o.forks ? Math.round(c * rand(0.6, 1.4)) : Math.max(2, Math.round(c * rand(0.7, 1.35)))));
   o.start = o.start.map((v, i) => (i === 0 ? 0 : THREE.MathUtils.clamp(v + rand(-0.15, 0.15), 0.05, 0.8)));
   o.falloff = o.falloff.map((v) => THREE.MathUtils.clamp(v + rand(-0.15, 0.15), 0, 0.7));
   o.gnarliness = o.gnarliness.map((g) => g * rand(0.5, 1.9));
@@ -221,45 +287,47 @@ export function varyPreset(base, r) {
   return o;
 }
 
-/** Tree presets: heights at scale 1 are roughly broadleaf 12 m, birch 14 m, pine 18 m, spreader 15 m (22 m wide), giant 28 m. */
+/** Tree presets: heights at scale 1 are roughly broadleaf 11 m, birch 12 m, pine 18 m, spreader 18 m (25 m wide), giant 26 m. All but the pine and the twig bush fork (forks). */
 export const TREE_PRESETS = {
   broadleaf: {
-    levels: 3,
-    length: [7, 4.6, 2.2, 1.0],
-    radius: [0.42, 0.55, 0.6, 0.6],
-    taper: 0.7,
-    sections: [8, 5, 4, 2],
-    segments: [7, 5, 3, 3],
-    angle: [0, 48, 45, 45],
-    children: [7, 4, 3],
-    start: [0, 0.35, 0.25, 0.2],
-    falloff: [0, 0.35, 0.2, 0.1],
-    twist: [0.03, 0.08, 0, 0],
-    gnarliness: [0.025, 0.1, 0.1, 0.1],
-    force: { direction: UP, strength: 0.004 },
+    levels: 5,
+    length: [3.11, 2.52, 2, 1.48, 1.04, 0.67],
+    radius: [0.42, 0.74, 0.76, 0.76, 0.76, 0.7],
+    taper: [0.3, 0.3, 0.3, 0.35, 0.5, 0.8],
+    sections: [6, 4, 3, 3, 2, 2],
+    segments: [8, 6, 5, 4, 3, 3],
+    angle: [0, 30, 28, 26, 28, 34],
+    forks: [3, 2, 2, 2, 2],
+    children: [0, 0, 0, 0, 1],
+    start: [0, 0.3, 0.3, 0.3, 0.3, 0.2],
+    falloff: [0, 0, 0, 0, 0, 0],
+    twist: [0.03, 0.05, 0, 0, 0, 0],
+    gnarliness: [0.025, 0.06, 0.08, 0.1, 0.1, 0.1],
+    force: { direction: UP, strength: 0.002 },
     bark: ['#5e4834', '#3a2a1d'],
     leafColor: '#5f8f3a',
-    leaves: { count: 7, size: 1.15, angle: 35, start: 0.1 },
+    leaves: { count: 8, size: 1.25, angle: 35, start: 0.1 },
     texture: 'broad',
   },
   birch: {
-    levels: 3,
-    length: [10.5, 3.4, 1.6, 0.8],
-    radius: [0.24, 0.5, 0.6, 0.6],
-    taper: 0.75,
-    sections: [9, 4, 3, 2],
-    segments: [6, 4, 3, 3],
-    angle: [0, 35, 40, 40],
-    children: [9, 3, 2],
-    start: [0, 0.42, 0.2, 0.2],
-    falloff: [0, 0.4, 0.2, 0.1],
-    twist: [0.02, 0.05, 0, 0],
-    gnarliness: [0.02, 0.08, 0.08, 0.08],
-    force: { direction: UP, strength: 0.006 },
+    levels: 5,
+    length: [4.68, 2.59, 1.94, 1.44, 1.01, 0.58],
+    radius: [0.24, 0.76, 0.76, 0.76, 0.74, 0.7],
+    taper: [0.3, 0.3, 0.3, 0.4, 0.6, 0.8],
+    sections: [7, 4, 3, 3, 2, 2],
+    segments: [6, 5, 4, 3, 3, 3],
+    angle: [0, 22, 25, 28, 32, 40],
+    forks: [2, 2, 2, 2, 2],
+    children: [0, 0, 0, 0, 1],
+    start: [0, 0.4, 0.3, 0.3, 0.2, 0.2],
+    falloff: [0, 0, 0, 0, 0, 0],
+    twist: [0.02, 0.04, 0, 0, 0, 0],
+    gnarliness: [0.02, 0.05, 0.07, 0.08, 0.08, 0.08],
+    force: { direction: UP, strength: 0.003 },
     bark: ['#e9e6df', '#cfc9bd'],
     barkMarks: true,
     leafColor: '#86b54c',
-    leaves: { count: 5, size: 0.85, angle: 40, start: 0.1 },
+    leaves: { count: 7, size: 0.85, angle: 40, start: 0.1 },
     texture: 'broad',
   },
   pine: {
@@ -283,103 +351,108 @@ export const TREE_PRESETS = {
   },
   // Broad umbrella crowns: a stout trunk and long, nearly level limbs that curve up at the ends.
   spreader: {
-    levels: 3,
-    length: [9, 11, 3.6, 1.6],
-    radius: [0.7, 0.5, 0.55, 0.6],
-    taper: 0.7,
-    sections: [8, 6, 4, 2],
-    segments: [9, 5, 3, 3],
-    angle: [0, 72, 45, 45],
-    children: [6, 7, 3],
-    start: [0, 0.55, 0.15, 0.2],
-    falloff: [0, 0.2, 0.1, 0.1],
-    twist: [0.02, 0.05, 0, 0],
-    gnarliness: [0.02, 0.06, 0.08, 0.1],
-    force: { direction: UP, strength: 0.006 },
+    levels: 5,
+    length: [3.69, 4.92, 3.69, 2.46, 1.64, 0.98],
+    radius: [0.7, 0.72, 0.74, 0.74, 0.74, 0.7],
+    taper: [0.3, 0.3, 0.3, 0.35, 0.5, 0.8],
+    sections: [6, 6, 4, 3, 2, 2],
+    segments: [9, 6, 5, 4, 3, 3],
+    angle: [0, 52, 36, 30, 32, 38],
+    forks: [3, 2, 2, 2, 2],
+    children: [0, 0, 0, 0, 1],
+    start: [0, 0.3, 0.3, 0.3, 0.3, 0.2],
+    falloff: [0, 0, 0, 0, 0, 0],
+    twist: [0.02, 0.04, 0, 0, 0, 0],
+    gnarliness: [0.02, 0.05, 0.07, 0.09, 0.1, 0.1],
+    force: { direction: UP, strength: 0.004 },
     bark: ['#655443', '#3d3127'],
     leafColor: '#557f36',
-    leaves: { count: 7, size: 1.7, angle: 40, start: 0.1 },
+    leaves: { count: 8, size: 1.75, angle: 40, start: 0.1 },
     texture: 'broad',
   },
   giant: {
-    levels: 3,
-    length: [20, 12, 4, 1.8],
-    radius: [0.85, 0.42, 0.55, 0.6],
-    taper: 0.72,
-    sections: [10, 6, 4, 2],
-    segments: [10, 6, 3, 3],
-    angle: [0, 62, 45, 45],
-    children: [9, 5, 3],
-    start: [0, 0.55, 0.25, 0.2],
-    falloff: [0, 0.3, 0.2, 0.1],
-    twist: [0.02, 0.06, 0, 0],
-    gnarliness: [0.015, 0.07, 0.08, 0.1],
-    force: { direction: UP, strength: 0.003 },
+    levels: 6,
+    length: [7.2, 5.6, 4.4, 3.2, 2.4, 1.6, 1.04],
+    radius: [0.85, 0.74, 0.76, 0.76, 0.76, 0.74, 0.7],
+    taper: [0.3, 0.3, 0.3, 0.3, 0.35, 0.5, 0.8],
+    sections: [8, 6, 4, 3, 3, 2, 2],
+    segments: [10, 7, 6, 5, 4, 3, 3],
+    angle: [0, 30, 28, 27, 28, 32, 36],
+    forks: [2, 2, 2, 2, 2, 2],
+    children: [0, 0, 0, 0, 0, 1],
+    start: [0, 0.3, 0.3, 0.3, 0.3, 0.3, 0.2],
+    falloff: [0, 0, 0, 0, 0, 0, 0],
+    twist: [0.02, 0.04, 0, 0, 0, 0, 0],
+    gnarliness: [0.015, 0.04, 0.06, 0.08, 0.1, 0.1, 0.1],
+    force: { direction: UP, strength: 0.002 },
     bark: ['#6f6252', '#463b30'],
     leafColor: '#4f7a34',
-    leaves: { count: 7, size: 1.8, angle: 40, start: 0.1 },
+    leaves: { count: 8, size: 1.9, angle: 40, start: 0.1 },
     texture: 'broad',
   },
-  // Tall broadleaf (about 24 m): the island's leafy crown on a long, straight trunk.
+  // Tall broadleaf (about 19 m): a straighter trunk forking into a high, narrow crown.
   tall: {
-    levels: 3,
-    length: [16, 6.5, 2.6, 1.2],
-    radius: [0.6, 0.5, 0.6, 0.6],
-    taper: 0.7,
-    sections: [10, 5, 4, 2],
-    segments: [8, 5, 3, 3],
-    angle: [0, 45, 45, 45],
-    children: [8, 4, 3],
-    start: [0, 0.5, 0.25, 0.2],
-    falloff: [0, 0.35, 0.2, 0.1],
-    twist: [0.02, 0.08, 0, 0],
-    gnarliness: [0.02, 0.1, 0.1, 0.1],
-    force: { direction: UP, strength: 0.005 },
+    levels: 5,
+    length: [6.08, 4.18, 3.27, 2.43, 1.75, 1.14],
+    radius: [0.6, 0.75, 0.76, 0.76, 0.76, 0.7],
+    taper: [0.3, 0.3, 0.3, 0.35, 0.5, 0.8],
+    sections: [8, 5, 4, 3, 2, 2],
+    segments: [8, 6, 5, 4, 3, 3],
+    angle: [0, 24, 27, 30, 32, 38],
+    forks: [2, 2, 2, 2, 2],
+    children: [0, 0, 0, 0, 1],
+    start: [0, 0.4, 0.3, 0.3, 0.3, 0.2],
+    falloff: [0, 0, 0, 0, 0, 0],
+    twist: [0.02, 0.05, 0, 0, 0, 0],
+    gnarliness: [0.02, 0.06, 0.08, 0.1, 0.1, 0.1],
+    force: { direction: UP, strength: 0.003 },
     bark: ['#5e4834', '#3a2a1d'],
     leafColor: '#5a8838',
-    leaves: { count: 7, size: 1.3, angle: 35, start: 0.1 },
+    leaves: { count: 9, size: 1.3, angle: 35, start: 0.1 },
     texture: 'broad',
   },
   // From the floating island, about 2.4× its size: a leaning trunk, long limbs, a flat olive crown.
   savanna: {
-    levels: 2,
-    length: [4.1, 5.8, 2.2],
-    radius: [0.36, 0.5, 0.55],
-    taper: 0.7,
-    sections: [7, 6, 3],
-    segments: [8, 5, 3],
-    angle: [0, 68, 45],
-    children: [5, 7],
-    start: [0, 0.55, 0.15],
-    falloff: [0, 0.2, 0.1],
-    twist: [0.02, 0.05, 0],
-    gnarliness: [0.05, 0.1, 0.1],
-    force: { direction: UP, strength: 0.004 },
+    levels: 4,
+    length: [1.98, 2.64, 2.11, 1.45, 0.92],
+    radius: [0.36, 0.74, 0.74, 0.74, 0.7],
+    taper: [0.3, 0.3, 0.35, 0.5, 0.8],
+    sections: [5, 5, 4, 3, 2],
+    segments: [8, 6, 4, 3, 3],
+    angle: [0, 45, 36, 32, 38],
+    forks: [3, 2, 2, 2],
+    children: [0, 0, 0, 1],
+    start: [0, 0.3, 0.3, 0.3, 0.2],
+    falloff: [0, 0, 0, 0, 0],
+    twist: [0.02, 0.04, 0, 0, 0],
+    gnarliness: [0.05, 0.07, 0.09, 0.1, 0.1],
+    force: { direction: UP, strength: 0.003 },
     bark: ['#6a5848', '#40342a'],
     leafColor: '#8e9b78',
-    leaves: { count: 10, size: 1.8, angle: 45, start: 0.1 },
+    leaves: { count: 12, size: 1.8, angle: 45, start: 0.1 },
     texture: 'small',
   },
   // Stone pine (about 13 m): a tall trunk in rust-orange bark, leaning and twisting, long limbs
   // only up top reaching outward, and the needles in flat, layered dark blue-green pads.
   stonePine: {
-    levels: 3,
-    length: [9.5, 7.5, 3.2, 1.4],
-    radius: [0.7, 0.45, 0.5, 0.55],
-    taper: 0.72,
-    sections: [10, 6, 4, 2],
-    segments: [10, 6, 4, 3],
-    angle: [0, 66, 50, 40],
-    children: [7, 4, 3],
-    start: [0, 0.55, 0.3, 0.3],
-    falloff: [0, 0.2, 0.15, 0.1],
-    twist: [0.06, 0.06, 0, 0],
-    gnarliness: [0.06, 0.1, 0.1, 0.1],
+    levels: 4,
+    length: [5.07, 3.9, 2.73, 1.87, 1.09],
+    radius: [0.7, 0.72, 0.74, 0.74, 0.7],
+    taper: [0.3, 0.3, 0.35, 0.5, 0.75],
+    sections: [8, 6, 4, 3, 2],
+    segments: [10, 6, 5, 4, 3],
+    angle: [0, 40, 40, 35, 40],
+    forks: [3, 2, 2, 2],
+    children: [0, 0, 0, 1],
+    start: [0, 0.3, 0.3, 0.3, 0.3],
+    falloff: [0, 0, 0, 0, 0],
+    twist: [0.06, 0.05, 0, 0, 0],
+    gnarliness: [0.06, 0.08, 0.1, 0.1, 0.1],
     force: { direction: UP, strength: 0.0025 },
     trunkLean: 0.38,
     bark: ['#b8622e', '#7a3a1c'],
     leafColor: '#4d7d68',
-    leaves: { count: 5, size: 3.2, angle: 30, start: 0.2, flat: true },
+    leaves: { count: 9, size: 3.2, angle: 30, start: 0.2, flat: true },
     texture: 'pad',
   },
   // Twiggy dry bush: many thin grey stems, a few small grey-green leaves (about 1.5 m tall).

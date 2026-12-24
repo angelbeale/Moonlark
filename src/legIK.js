@@ -80,6 +80,9 @@ function solveLeg(leg, up, move) {
   _a.subVectors(_P, _H); _b.subVectors(_T, _H);
   if (_a.lengthSq() > 1e-12 && _b.lengthSq() > 1e-12) {
     _q.setFromUnitVectors(_a.normalize(), _b.normalize());
+    // (A leg may have a most its top turns (topMax, rad): a big turn there folds the body's skin in.)
+    const ang = leg.topMax ? _a.angleTo(_b) : 0;
+    if (ang > leg.topMax) _q.copy(_q2.identity().slerp(_q, leg.topMax / ang));
     b0.getWorldQuaternion(_q2);
     setWorldQuat(b0, _q.multiply(_q2));
   }
@@ -128,4 +131,51 @@ export function groundLegs(rig, model, scale, up, origin, heightAbove, weight, m
     const move = THREE.MathUtils.clamp(_e[i] * weight - drop, -maxLift, maxLift);
     if (Math.abs(move) > 1e-3) solveLeg(leg, up, move);
   });
+}
+
+// A body tilted with the ground under it (user: on a slope the paws reaching for the ground folded the
+// legs up into the chest): pitched by the ground under its shoulders against under its hips, rolled by a
+// part (ROLL_PART) of the ground's side slope, eased; the legs (groundLegs, after) then only make up what's
+// left. root: the model turned (its own up its y); tops: its front left, front right, hind left, hind right
+// leg's top bones; st: where it keeps its tilt; on: standing on the ground (else eased back level).
+const PITCH_MAX = 0.55, ROLL_MAX = 0.2, ROLL_PART = 0.6, TILT_EASE = 8; // rad, rad, -, per s
+const _tO = new THREE.Vector3(), _tP = new THREE.Vector3(), _tF = new THREE.Vector3(), _tL = new THREE.Vector3(), _tU = new THREE.Vector3();
+const _tq = new THREE.Quaternion(), _tq2 = new THREE.Quaternion(), _tv = new THREE.Vector3();
+
+function tiltAxes(root, tops) {
+  root.updateMatrixWorld(true);
+  const at = (n) => { let o; root.traverse((x) => { if (x.name === n) o = x; }); return o && root.worldToLocal(o.getWorldPosition(new THREE.Vector3())); };
+  const [fl, fr, hl, hr] = tops.map(at);
+  if (!fl || !fr || !hl || !hr) return null;
+  const front = fl.clone().add(fr).multiplyScalar(0.5), hind = hl.clone().add(hr).multiplyScalar(0.5);
+  const fwd = front.clone().sub(hind); fwd.y = 0; fwd.normalize();
+  const side = fl.clone().sub(fr); side.y = 0; side.addScaledVector(fwd, -side.dot(fwd)).normalize(); // its left
+  return { fwd, side, up: new THREE.Vector3(0, 1, 0), front: front.dot(fwd), hind: hind.dot(fwd), half: Math.max(fl.distanceTo(fr), hl.distanceTo(hr)) / 2, base: root.quaternion.clone() };
+}
+
+export function tiltBody(st, root, tops, dt, on, heightAbove) {
+  if (st.tilt === undefined) st.tilt = tiltAxes(root, tops);
+  const t = st.tilt;
+  if (!t) return;
+  st.pitch ??= 0; st.roll ??= 0;
+  let pitch = 0, roll = 0;
+  if (on) {
+    // Its untilted frame in the world: the root's parent's turn with the model's own.
+    root.parent.getWorldQuaternion(_tq).multiply(t.base);
+    const s = root.getWorldScale(_tv).x;
+    _tF.copy(t.fwd).applyQuaternion(_tq); _tL.copy(t.side).applyQuaternion(_tq);
+    root.getWorldPosition(_tO);
+    const h = (along, aside) => heightAbove(_tP.copy(_tO).addScaledVector(_tF, along * s).addScaledVector(_tL, aside * s));
+    const hF = h(t.front, 0), hH = h(t.hind, 0), hL = h(0, t.half), hR = h(0, -t.half);
+    if ([hF, hH, hL, hR].every(Number.isFinite)) {
+      pitch = THREE.MathUtils.clamp(Math.atan2(hH - hF, (t.front - t.hind) * s), -PITCH_MAX, PITCH_MAX);
+      roll = THREE.MathUtils.clamp(Math.atan2(hR - hL, 2 * t.half * s) * ROLL_PART, -ROLL_MAX, ROLL_MAX);
+    }
+  }
+  const k = Math.min(1, dt * TILT_EASE);
+  st.pitch += (pitch - st.pitch) * k; st.roll += (roll - st.roll) * k;
+  // Nose up by pitch (its forward turned toward its up), its left side up by roll.
+  _tq.setFromUnitVectors(t.fwd, _tU.copy(t.fwd).multiplyScalar(Math.cos(st.pitch)).addScaledVector(t.up, Math.sin(st.pitch)));
+  _tq2.setFromUnitVectors(t.side, _tU.copy(t.side).multiplyScalar(Math.cos(st.roll)).addScaledVector(t.up, Math.sin(st.roll)));
+  root.quaternion.copy(t.base).multiply(_tq).multiply(_tq2);
 }

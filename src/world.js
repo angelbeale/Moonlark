@@ -9,16 +9,16 @@ export const SEA = 0; // planet sea level, relative to its radius
 export const PLANET_RADIUS = 100;
 export const PLANET_GRAVITY = 9.8; // m/s² at the planet's surface (like Earth)
 // Earth gravity at all heights (user's trial, 2026-12-16): the planet pulls PLANET_GRAVITY however
-// high you are, and there's no tripling in space. Except near a moon's garden, where the planet's
-// pull is the old inverse-square one (else it would pull you off the moon), blending into the
-// constant pull between EARTH_NEAR_MOON and EARTH_FAR_MOON from the garden.
+// high you are, and there's no tripling in space. Except near a moon's garden (in its beam), where the
+// planet doesn't pull at all (user: diving to a moon floated down softly; like on Earth there, only the
+// moon's own pull), its pull coming back between EARTH_NEAR_MOON and EARTH_FAR_MOON from the garden.
 // false: the old rules (inverse square everywhere, ×3 beyond the atmosphere).
 export const EARTH_GRAVITY = true;
 const EARTH_NEAR_MOON = 60, EARTH_FAR_MOON = 100; // m from a moon's garden
 // The moon is the floating island from the BLDG study, about 120 m long (see island.js).
 export const MOON_RADIUS = 30; // a nominal size (for escape speed and the like): it's a slab, not a ball
 export const MOON_REACH = ISLAND_REACH + 2; // the farthest the island reaches from its centre (the larger moon's)
-export const MOON_GRAVITY = 4; // m/s² (before the planet's pull against it), pulling into the slab: light on its feet
+export const MOON_GRAVITY = 9.8; // m/s², pulling into the slab: like Earth's (user; was 4, light on its feet, with the planet's pull against it)
 export const MOON_DISTANCE = PLANET_RADIUS + 150; // center to center: its planted top about 120–145 m up
 export const MOON_DIR = new THREE.Vector3(0.35, 0.8, 0.45).normalize();
 // The sun circles the planet once every SUN_PERIOD seconds, on an orbit tilted like Earth's axis.
@@ -928,7 +928,7 @@ export const BODIES = [PLANET, ...MOONS];
 
 const MOONS_A = [...MOONS];
 /*
- * The new world's moon (user): twice as far away as the first moon, on the same orbit a little behind
+ * The new world's moon (user): as high as the old world's moons (was twice as far: user, lowered), on the same orbit a little behind
  * where the first starts, lying the other way in the sky (its length along its path, not across it),
  * and broken in two (user): two halves (island.js HALF_B1, HALF_B2) riding together end to end along
  * that length, MOON_B_GAP m apart at their ends, each rolled MOON_B_ROLL about its length, opposite ways.
@@ -941,7 +941,7 @@ const ISLAND_B_X = MOON_B_DIR.clone().negate().cross(ISLAND_X).normalize(); // (
 function moonHalf(name, island, roll, along, yaw = 0, nearer = 0) {
   const Y = MOON_B_DIR.clone().negate().applyAxisAngle(ISLAND_B_X, roll);
   const X = ISLAND_B_X.clone().applyAxisAngle(Y, yaw), Z = X.clone().cross(Y).normalize(); // (yaw: turned about its own face)
-  const m = makeMoon(name, island, MOON_B_DIR, X, Y, Z, 1, MOON_DISTANCE * 2);
+  const m = makeMoon(name, island, MOON_B_DIR, X, Y, Z, 1, MOON_DISTANCE);
   m.offset = ISLAND_B_X.clone().multiplyScalar(along).addScaledVector(MOON_B_DIR, -nearer);
   m.center.add(m.offset);
   m.recolor = true; // (the new world's colours on its plants: Planet.jsx)
@@ -1149,7 +1149,7 @@ export function inMoonBeam(p) {
 const gUp = new THREE.Vector3(), gw = new THREE.Vector3();
 export function gravityAt(p, out) {
   out.set(0, 0, 0);
-  let moonish = 0; // how much the old (inverse-square) planet pull applies here: 1 near a moon's garden
+  let moonish = 0; // how far the planet's pull is gone here: 1 near a moon's garden
   for (const m of MOONS) {
     zq.copy(p).sub(m.center);
     if (zq.lengthSq() >= (m.reach + 200) ** 2) continue;
@@ -1175,7 +1175,7 @@ export function gravityAt(p, out) {
     const r2 = Math.max(dx * dx + dy * dy + dz * dz, b.radius * b.radius);
     const r = Math.sqrt(r2);
     let mag = (b.surfaceGravity * b.radius * b.radius) / r2;
-    if (EARTH_GRAVITY && b === PLANET) mag = b.surfaceGravity + (mag - b.surfaceGravity) * moonish;
+    if (EARTH_GRAVITY && b === PLANET) mag = b.surfaceGravity * (1 - moonish);
     out.x -= (dx / r) * mag;
     out.y -= (dy / r) * mag;
     out.z -= (dz / r) * mag;
