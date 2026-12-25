@@ -237,6 +237,7 @@ export function isleGardens(w) {
   PLANET.height = w.height;
   try {
     w.portals.forEach((P, n) => {
+      if (P.bare) return; // (no island)
       const rand = rng(4300 + n);
       const d = new THREE.Vector3();
       const dirAt = (x, z) => d.copy(P.C).addScaledVector(P.a, x).addScaledVector(P.b, z).normalize();

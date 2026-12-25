@@ -154,6 +154,7 @@ function isleGrass(w) {
   PLANET.height = w.height;
   try {
     for (const P of w.portals) {
+      if (P.bare) continue; // (no island)
       if (w === WORLD_A) { isleMeadow(P, w, r, onRock, out); continue; }
       let area = 0;
       for (let j = 0; j < 64; j++) area += 0.5 * P.isleAt((j / 64) * Math.PI * 2) ** 2 * ((Math.PI * 2) / 64);

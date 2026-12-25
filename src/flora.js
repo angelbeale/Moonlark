@@ -752,6 +752,19 @@ function marshPlants(w) {
       }
     }
     out.push(...stonePole(w, P.u.clone().negate(), r));
+    // A small tree by the small opening (user), just past its pool's edge, on the highest ground round it.
+    const Q = w.portals.find((o) => o.bare);
+    if (Q) {
+      const q = rng(7272), e = (th) => Math.atan((Q.lip * Q.scale(th)) / Q.rp) * R + 2;
+      let best = null, bh = -Infinity;
+      for (let i = 0; i < 48; i++) for (const out of [7, 9, 11]) {
+        const th = (i / 48) * Math.PI * 2, m = (e(th) + out) / R;
+        const d = Q.u.clone().addScaledVector(Q.a, Math.cos(th) * m).addScaledVector(Q.b, Math.sin(th) * m).normalize();
+        const h = w.height(d);
+        if (h > bh) { bh = h; best = d; }
+      }
+      out.push(makeItem('broadleaf', PLANET, best, q, SHORTER * 0.75));
+    }
   } finally { PLANET.height = height; }
   return out;
 }
@@ -802,6 +815,7 @@ export function islePlants(w) {
   PLANET.height = w.height;
   try {
     w.portals.forEach((P, n) => {
+      if (P.bare) return; // (no island)
       const r = rng(9100 + n); // (the same in both worlds: the two halves of one island match)
       const spot = () => { // (a random spot on its land)
         for (let t = 0; t < 60; t++) {

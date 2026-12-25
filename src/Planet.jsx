@@ -26,7 +26,7 @@ import {
 } from './world.js';
 import { shoreType } from './world.js';
 import { WAKE_GLSL, wakePlanet, CROC_WAKE_GLSL, crocBody, crocTrailPts } from './wake.js';
-import { MOONS, MOON_B, MOON_B2, MOON_B3, DEBRIS_B, WORLDS, OCEAN_B, OCEAN_DROP, OCEAN_EASE, ISLES_B, ISLE_DOME, ISLET_B, ISLE_SHORE_GLSL, DEEPEN_TEXTURE, DEEPEN_SCALE, WORLD_A, WORLD_B, WORLD_C, C_CLEAR, buildMarshGrid, PLANET_B_WAVES, PLANET_BASE_HEIGHT } from './world.js';
+import { MOONS, MOON_B, MOON_B2, MOON_B3, MOON_C, DEBRIS_B, WORLDS, OCEAN_B, OCEAN_DROP, OCEAN_EASE, ISLES_B, ISLE_DOME, ISLET_B, ISLE_SHORE_GLSL, DEEPEN_TEXTURE, DEEPEN_SCALE, WORLD_A, WORLD_B, WORLD_C, C_CLEAR, buildMarshGrid, MARSH_DOOR_A, PLANET_B_WAVES, PLANET_BASE_HEIGHT } from './world.js';
 import { worldFlora } from './flora.js';
 import MarshPads from './MarshPads.jsx';
 import { loadBakedB } from './baked.js';
@@ -352,6 +352,7 @@ function isleShoreTexture(w) {
     for (let j = 0; j < n; j++) {
       const th = (j / n) * Math.PI * 2, ca = Math.cos(th), sa = Math.sin(th);
       const h = (rho) => w.height(d.copy(P.u).multiplyScalar(R).addScaledVector(P.a, ca * rho).addScaledVector(P.b, sa * rho).normalize());
+      if (P.bare) { const o = (k * n + j) * 4; data[o] = half(-100); data[o + 1] = half(-99); data[o + 3] = half(1); continue; } // (no island: no shallows)
       let r0 = h(0) > SEA ? -1 : 0, r1 = -1;
       for (let rho = 0; rho < P.waist * 1.2 && r1 < 0; rho += 0.1) {
         const z = h(rho);
@@ -785,9 +786,11 @@ function WaterC() {
  * The marsh world (world.js WORLD_C, a test: user): put up only once the bird or the camera is out
  * of the first world (its one opening is in the new world's ocean), a part at a time.
  */
+const MARSH_DOOR_NEAR = 110; // m
 function MarshWorld() {
   const [go, setGo] = useState(false), [ready, setReady] = useState(false);
-  useFrame(() => { if (!go && (WORLDS.bird !== WORLD_A || WORLDS.cam !== WORLD_A)) setGo(true); });
+  // (Or as the bird nears the first world's own small opening into it, so it's up by the time it's seen through it.)
+  useFrame(({ camera }) => { if (!go && (WORLDS.bird !== WORLD_A || WORLDS.cam !== WORLD_A || camera.position.distanceTo(MARSH_DOOR_A.C) < MARSH_DOOR_NEAR)) setGo(true); });
   // (Its ground's grid and its grass worked out first, in the time each frame leaves spare, so nothing
   // holds the game up: world.js buildMarshGrid, grassPlaces.js marshGrassSteps.)
   useEffect(() => {
@@ -809,7 +812,7 @@ function MarshWorld() {
   if (!ready) return null;
   return (
     <Layer layer={WORLD_C.layer}>
-      <Staged layer={WORLD_C.layer}>
+      <Staged layer={WORLD_C.layer} prep={prepMoonC} gate={6 + WORLD_C.portals.length}>
         <Terrain body={PLANET_C} detail={110} colorFn={planetColorC} material={TERRAIN_MATERIAL_C} portals={WORLD_C.portals} />
         {WORLD_C.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL_B} colorFn={planetColorC} />)}
         <WaterC />
@@ -817,6 +820,8 @@ function MarshWorld() {
         <MarshPads />
         <Grass world={WORLD_C} />
         <GroundFuzz world={WORLD_C} />
+        <Moon moon={MOON_C} />
+        <Beam moon={MOON_C} />
       </Staged>
     </Layer>
   );
@@ -921,6 +926,7 @@ export function warmUp(gl, scene, camera) {
 }
 
 // (The new world's moons' planting, worked out a little each frame before they go up: islandPlants.js.)
+const prepMoonC = () => growIslandPlants(MOON_C.island, 4) && MOON_C.island.growGeometry(4);
 const prepMoonsB = () => [MOON_B, MOON_B2, MOON_B3].every((m) => growIslandPlants(m.island, 4) && m.island.growGeometry(4));
 
 /** The marsh world's trees and shrubs, round its opening's pond (flora.js marshPlants). */

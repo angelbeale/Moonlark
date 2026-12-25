@@ -161,6 +161,7 @@ function* growSteps(T, seed) {
     const g = T.green(p.x, p.z);
     if (rand() < g * g || (rand() < 0.015 && T.clearing(p.x, p.z) < 0.05)) {
       if (!dry(p.x, p.z, 0.9)) continue;
+      if (T.plants.shrubNear && !spots.some((q) => Math.hypot(q.x - p.x, q.z - p.z) < T.plants.shrubNear * K * TREE)) continue; // (only round the trees: some moons, user)
       shrub(p.x, p.z, (0.35 + rand() * 0.45) * K * SHRUB, rand() < 0.2 ? SILVER : SHRUB_GREENS);
       n++;
     }

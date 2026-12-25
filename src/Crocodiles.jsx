@@ -1737,7 +1737,7 @@ export default function Crocodiles() {
  * enough now to go right under), hunting the bird only while it comes within MARSH_RANGE of it, and
  * never farther than MARSH_LEASH from its clearing; then back to it.
  */
-const MARSH_RANGE = 22, MARSH_LEASH = 40, MARSH_APART = 30, MARSH_GUARDS = 9; // m, m, m (between their clearings)
+const MARSH_RANGE = 22, MARSH_LEASH = 40, MARSH_APART = 30, MARSH_GUARDS = 14; // m, m, m (between their clearings); (five more: user 2026-12-25)
 const MARSH_POOL = (() => {
   const P = WORLD_C.portals[0], R0 = PLANET.radius;
   // (The deep ring between the opening's own hole (never into it: it would cross) and the pond's edge,
@@ -1754,7 +1754,7 @@ function marshPosts() {
   for (let i = 0; i < n; i++) {
     const y = 1 - (2 * (i + 0.5)) / n, rr = Math.sqrt(1 - y * y), d = new THREE.Vector3(Math.cos(golden * i) * rr, y, Math.sin(golden * i) * rr);
     const deep = SEA - WORLD_C.height(d);
-    if (deep > DIVE_DEPTH + 0.3 && !MARSH_POOL.near(d) && d.angleTo(WORLD_C.portals[0].u) * R > 30) spots.push({ d, deep });
+    if (deep > DIVE_DEPTH + 0.3 && !MARSH_POOL.near(d) && WORLD_C.portals.every((Q) => d.angleTo(Q.u) * R > 30)) spots.push({ d, deep });
   }
   spots.sort((a, b) => b.deep - a.deep);
   const out = [];
@@ -1764,7 +1764,7 @@ function marshPosts() {
 export function MarshCrocs() {
   const crocs = useMemo(() => {
     const giant = makeCroc(MARSH_POOL.lair.clone(), 69, 'giant');
-    const list = [...marshPosts().map((d, k) => makeCroc(d, 60 + k, 'guard')), giant];
+    const list = [...marshPosts().map((d, k) => makeCroc(d, k < 9 ? 60 + k : 71 + k, 'guard')), giant]; // (the later ones numbered past the giant's 69)
     for (const c of list) { c.world = WORLD_C; c.range = MARSH_RANGE; c.slot = -1; }
     giant.pool = MARSH_POOL;
     if (new URLSearchParams(location.search).has('debug')) window.marshCrocs = list; // (for tests)

@@ -14,7 +14,7 @@ import Craters, { addCrater, clearCraters } from './Craters.jsx';
 import { TOUCH, DRAG_TURN } from './touch.js';
 import { IS_MAC, DIVE_KEYS, isDiveKey, takesShortcut } from './diveKey.js';
 import {
-  VIEW, islandToWorld, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON2, MOON3, MOON_B, MOON_B2, MOON_B3, ISLES_B, nearestMoon, placeMoons, WORLD_TIME, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, EARTH_GRAVITY, JET_THRUST, gravityAt, groundRadius, startDirection,
+  VIEW, islandToWorld, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON2, MOON3, MOON_B, MOON_B2, MOON_B3, MOON_C, ISLES_B, nearestMoon, placeMoons, WORLD_TIME, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, EARTH_GRAVITY, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
   AIR_DRAG, inPortal, WORLDS, WORLD_A, WORLD_B, WORLD_C, nearestPortal, setBirdWorld, PORTAL_BIRD,
 } from './world.js';
@@ -522,10 +522,12 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       // (In the new world, 1 is its one moon; 8 takes you to it from anywhere: user.)
       const to8 = e.code === 'Digit8' || e.code === 'Numpad8';
       const inB = WORLDS.bird === WORLD_B || to8;
-      const moonKey = to8 ? MOON_B : inB ? { Digit1: MOON_B, Numpad1: MOON_B, Digit2: MOON_B2, Numpad2: MOON_B2, Digit3: MOON_B3, Numpad3: MOON_B3 }[e.code] : { Digit1: MOON, Numpad1: MOON, Digit2: MOON2, Numpad2: MOON2, Digit3: MOON3, Numpad3: MOON3 }[e.code];
+      const inC = !to8 && WORLDS.bird === WORLD_C; // (the marsh: 1 is its one moon)
+      const moonKey = to8 ? MOON_B : inC ? { Digit1: MOON_C, Numpad1: MOON_C }[e.code] : inB ? { Digit1: MOON_B, Numpad1: MOON_B, Digit2: MOON_B2, Numpad2: MOON_B2, Digit3: MOON_B3, Numpad3: MOON_B3 }[e.code] : { Digit1: MOON, Numpad1: MOON, Digit2: MOON2, Numpad2: MOON2, Digit3: MOON3, Numpad3: MOON3 }[e.code];
       if (moonKey && !paused.current && !e.repeat) {
         st.current = moonSpawnState(moonKey);
         if (inB) { setBirdWorld(WORLD_B); WORLDS.cam = WORLD_B; }
+        if (inC) { setBirdWorld(WORLD_C); WORLDS.cam = WORLD_C; }
         clearDebris();
         clearCraters();
         return;
@@ -1759,7 +1761,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         const th = P.angle(cp), W = P.waistAt(th), I = P.isleAt(th), S = P.stemAt(th), M = CAM_ROCK_GAP;
         let rho = P.across(cp), z = z0;
         if (rho > W - M && z < P.lipAt(Math.max(rho, W), th) + M) rho = W - M; // (the rim)
-        if (rho < I + M && z < P.isleZ(Math.min(rho, I * 0.9999), th) + M) { // (the island: under its shelf, beside its column)
+        if (!P.bare && rho < I + M && z < P.isleZ(Math.min(rho, I * 0.9999), th) + M) { // (the island: under its shelf, beside its column)
           rho = Math.max(rho, Math.min(S + M, W - M));
           if (rho < I) z = Math.min(z, Math.max(0.05, P.isleUnder(rho, th) - M));
         }

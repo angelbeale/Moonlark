@@ -561,6 +561,15 @@ export const ISLAND3 = makeIsland(TINY_SPEC);
 export const ISLAND_B = makeIsland(HALF_B1);
 export const ISLAND_B2 = makeIsland(HALF_B2);
 export const ISLAND_B3 = makeIsland(TINY_B);
+/** The marsh world's moon's (user): one like the second moon's, its own shape. */
+export const ISLAND_C = makeIsland({
+  ...ROUND_SPEC, seed: 97,
+  // (One pond, four times the size (twice across): user; the other taken out.)
+  ponds: [{ ...ROUND_SPEC.ponds[0], r: ROUND_SPEC.ponds[0].r * 2, depth: 1.1 }],
+  // (No lone airy tree, no twiggy bushes on the open grass, and its shrubs only round its trees: user.)
+  savannaX: Infinity,
+  plants: { share: 1, grove: 4, twigs: 0, shrubNear: 2.2 },
+});
 
 /* ---------- The first moon's island under its old names ---------- */
 export const T = ISLAND.T;

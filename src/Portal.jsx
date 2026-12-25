@@ -307,8 +307,8 @@ export default function Portal({ portal: P, material, colorFn, isleColorFn = col
   return (
     <>
       <mesh geometry={lip} material={material} raycast={() => null} />
-      <mesh geometry={isle} material={material} raycast={() => null} />
-      <IslandFuzz geometry={isle} fog />
+      {!P.bare && <mesh geometry={isle} material={material} raycast={() => null} />}
+      {!P.bare && <IslandFuzz geometry={isle} fog />}
       <mesh ref={disc} geometry={it.discGeo} material={it.windowMat} position={P.C} quaternion={it.discQ} raycast={() => null} />
       <mesh ref={sky} geometry={it.skyGeo} material={it.skyMat} renderOrder={5} visible={false} raycast={() => null} />
     </>

@@ -38,7 +38,7 @@ function placePads() {
     const d = new THREE.Vector3(r() * 2 - 1, r() * 2 - 1, r() * 2 - 1);
     if (d.lengthSq() > 1 || d.lengthSq() < 1e-4) continue;
     d.normalize();
-    if (d.angleTo(P.u) < 0.5 && P.inside(p.copy(d).multiplyScalar(R + SEA), 1)) continue; // (none over the opening itself)
+    if (WORLD_C.portals.some((Q) => d.angleTo(Q.u) < 0.5 && Q.inside(p.copy(d).multiplyScalar(R + SEA), 1))) continue; // (none over the openings themselves)
     const deep = SEA - WORLD_C.height(d);
     if (deep < C_CLEAR + 0.15) continue; // (on the open water only, clear of the grass (grassPlaces.js: none deeper than C_CLEAR): user)
     p.copy(d).multiplyScalar(R);

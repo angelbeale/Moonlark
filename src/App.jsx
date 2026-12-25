@@ -12,6 +12,7 @@ import Player from './Player.jsx';
 import Effects, { COMPOSER } from './Effects.jsx';
 import Rain from './Rain.jsx';
 import Lightning from './Lightning.jsx';
+import MarshHawks from './MarshHawks.jsx';
 import { TOUCH } from './touch.js';
 import { THREAT } from './threats.js';
 import { DIVE_KEYS, DIVE_LABEL, isDiveKey } from './diveKey.js';
@@ -363,6 +364,7 @@ export default function App() {
         <MarshOnly>
           <Layer layer={WORLD_C.layer}>
             <MarshCrocs />
+            <MarshHawks />
           </Layer>
         </MarshOnly>
         <Rain />
