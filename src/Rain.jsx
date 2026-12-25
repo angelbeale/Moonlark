@@ -6,6 +6,7 @@ import { useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { WEATHER, RAIN_BASE } from './weather.js';
+import { CLOUD_LOW } from './PuffClouds.jsx';
 import { PLANET_RADIUS, SEA, WORLDS, WORLD_C } from './world.js';
 
 const DROPS = 30000; // (60% of them anywhere but the marsh world, all of it there: user, heavier rain)
@@ -41,11 +42,11 @@ function makeMaterial() {
     depthWrite: false,
     fog: false,
     uniforms: {
-      uTime: { value: 0 }, uRain: { value: 0 }, uLight: { value: 1 }, uHeavy: { value: 0 },
+      uTime: { value: 0 }, uRain: { value: 0 }, uLight: { value: 1 }, uHeavy: { value: 0 }, uBase: { value: RAIN_BASE },
       uCam: { value: new THREE.Vector3() }, uUp: { value: new THREE.Vector3(0, 1, 0) }, uSide: { value: new THREE.Vector3(1, 0, 0) },
     },
     vertexShader: /* glsl */ `
-      uniform float uTime, uRain, uHeavy;
+      uniform float uTime, uRain, uHeavy, uBase;
       uniform vec3 uCam, uUp, uSide;
       attribute float aEnd;
       attribute vec2 aSeed; // fall phase, which drops show in light rain
@@ -63,7 +64,7 @@ function makeMaterial() {
         float edge = 1.0 - smoothstep(${(BOX * 0.3).toFixed(1)}, ${(BOX * 0.5).toFixed(1)}, length(rel));
         // Rain falls from the cloud base: no drops above it (so none above the clouds or in space).
         float alt = length(uCam + rel) - ${(PLANET_RADIUS + SEA).toFixed(1)};
-        float below = 1.0 - smoothstep(${(RAIN_BASE - 6).toFixed(1)}, ${RAIN_BASE.toFixed(1)}, alt);
+        float below = 1.0 - smoothstep(uBase - 6.0, uBase, alt); // (from the cloud base: lower in the marsh)
         vAlpha = step(aSeed.y, uRain * mix(${USUAL.toFixed(2)}, 1.0, uHeavy)) * edge * below * (1.0 - 0.7 * aEnd) * (1.0 + ${HEAVY_ALPHA.toFixed(2)} * uHeavy);
         gl_Position = projectionMatrix * viewMatrix * vec4(uCam + rel, 1.0);
       }`,
@@ -84,6 +85,7 @@ export default function Rain() {
     const u = material.uniforms;
     u.uRain.value = WEATHER.rain;
     u.uHeavy.value = WORLDS.cam === WORLD_C ? 1 : 0;
+    u.uBase.value = WORLDS.cam === WORLD_C ? RAIN_BASE * CLOUD_LOW : RAIN_BASE;
     if (WEATHER.rain <= 0.005) return;
     u.uTime.value += dt;
     u.uLight.value = WEATHER.light;

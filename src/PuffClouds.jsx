@@ -16,6 +16,13 @@ import { WEATHER, RAIN_CENTRE, RAIN_INNER, RAIN_OUTER } from './weather.js';
 if (typeof window !== 'undefined') window.sunDir = SUN_DIR; // (for tests)
 
 const R = PLANET.radius;
+/** The marsh world's clouds: half as high over its sea (user). */
+export const CLOUD_LOW = 0.5;
+const MARSH_MIN_PUFFS = 16; // the marsh shows only clouds of at least this many puffs (no lone or sparse ones: user)
+const CLOUD_TALLER = 18, CLOUD_FATTER = 1.35; // m higher at a cloud's top; puffs this much bigger (the marsh's: denser, taller: user)
+export const cloudHeightK = () => (WORLDS.cam === WORLD_C ? CLOUD_LOW : 1);
+/** A cloud point p (world), lowered as drawn there (in place). */
+export function lowered(p) { const k = cloudHeightK(); if (k !== 1) p.setLength(R + SEA + (p.length() - R - SEA) * k); return p; }
 const BASE_LOW = 47; // m above the planet's radius: the lowest cloud bases (the rain starts at 45)
 const BASE_SPREAD = 9; // m: bases vary over this much from area to area
 const WIND_AXIS = new THREE.Vector3(0.3, 1, 0.2).normalize(); // the cloud field turns about this
@@ -140,9 +147,66 @@ export function cloudColourNear(at, cam, out) {
   return wsum > 0 ? out.multiplyScalar(1 / wsum) : null;
 }
 
+/*
+ * The marsh world's cloud columns (user): fog on the ground that is the cloud above it reaching down —
+ * under some of the biggest clouds of the marsh's sky, a wide column of ordinary puffs stands from a broad
+ * skirt of fog on the ground straight up into the cloud's underside, as wide as much of the cloud.
+ * (Laid out in the clouds' own heights, which the marsh draws at CLOUD_LOW.)
+ */
+const COLUMNS = 16, COLUMN_APART = 0.55; // how many; rad apart at least
+function makeColumns(clouds) {
+  const r = rng(7373), puffs = [];
+  // The clouds the marsh shows, by their shared middles (domes; not the towering heaps).
+  const groups = new Map();
+  for (const p of clouds) if (!p.sparse) { const g = groups.get(p.centre); g ? g.push(p) : groups.set(p.centre, [p]); }
+  const big = [...groups.values()].filter((g) => g.length >= MARSH_MIN_PUFFS).sort((x, y) => y.length - x.length);
+  const chosen = [];
+  for (const g of big) {
+    if (chosen.length >= COLUMNS) break;
+    const d = g[0].centre.clone().normalize();
+    if (chosen.some((c) => c.d.angleTo(d) < COLUMN_APART)) continue;
+    chosen.push({ d, g });
+  }
+  const t1 = new THREE.Vector3(), t2 = new THREE.Vector3(), q = new THREE.Vector3();
+  for (const { d: dir, g } of chosen) {
+    t1.set(0, 1, 0).cross(dir);
+    if (t1.lengthSq() < 1e-6) t1.set(1, 0, 0).cross(dir);
+    t1.normalize();
+    t2.crossVectors(dir, t1);
+    // The cloud's underside and reach.
+    let under = Infinity, reach = 0;
+    for (const p of g) {
+      under = Math.min(under, p.pos.length() - p.size * 0.3);
+      q.copy(p.pos).addScaledVector(dir, -p.pos.dot(dir));
+      reach = Math.max(reach, q.length());
+    }
+    const C = Math.max(14, reach * 0.65); // the column's radius
+    const foot = R + SEA + 2, top = under + C * 0.25; // (into the cloud)
+    const H = top - foot;
+    const at = (alt, x, y) => dir.clone().multiplyScalar(alt).addScaledVector(t1, x).addScaledVector(t2, y);
+    const centre = at(foot + H * 0.5, 0, 0);
+    const add = (pos, size, hn) => puffs.push({ pos, centre, size, hn, variant: Math.floor(r() * 4), rot: r() * Math.PI * 2, gap: true, column: true });
+    // The column, billowing in and out as it rises, widening into the cloud.
+    const n = Math.round((H * C) / 7); // (dense, one solid body: user)
+    for (let k = 0; k < n; k++) {
+      const h = r(), taper = C * (0.8 + 0.25 * Math.sin(h * 8 + dir.x * 9) + 0.35 * h * h);
+      const a = r() * Math.PI * 2, rad = taper * 0.7 * Math.sqrt(r());
+      add(at(foot + h * H, Math.cos(a) * rad, Math.sin(a) * rad), taper * (0.75 + 0.25 * r()), 0.15 * h);
+    }
+    // Its skirt: fog lying wide over the ground round its foot.
+    const S = C * 2;
+    for (let k = 0; k < Math.round(C * 3); k++) {
+      const a = r() * Math.PI * 2, rad = S * Math.pow(r(), 0.6);
+      add(at(foot + 1 + r() * 6 * (1 - rad / S), Math.cos(a) * rad, Math.sin(a) * rad), C * (0.6 + 0.25 * r()) * (1 - 0.35 * rad / S), 0.02);
+    }
+  }
+  return puffs;
+}
+
 /** Lay out every puff: position, size, height in its cloud, its cloud's middle, look. */
-function makePuffs() {
-  const r = rng(4242);
+// (gaps: the marsh world's extra clouds (user: denser), only where the others leave the sky open.)
+function makePuffs(seed = 4242, gaps = false) {
+  const r = rng(seed);
   const puffs = [];
   const CANDIDATES = 650;
   const golden = Math.PI * (3 - Math.sqrt(5));
@@ -150,9 +214,11 @@ function makePuffs() {
   for (let i = 0; i < CANDIDATES; i++) {
     const y = 1 - ((i + 0.5) / CANDIDATES) * 2;
     const ring = Math.sqrt(1 - y * y);
-    dir.set(Math.cos(golden * i) * ring + (r() - 0.5) * 0.05, y + (r() - 0.5) * 0.05, Math.sin(golden * i) * ring + (r() - 0.5) * 0.05).normalize();
+    const spin = gaps ? 1.7 : 0;
+    dir.set(Math.cos(golden * i + spin) * ring + (r() - 0.5) * 0.05, y + (r() - 0.5) * 0.05, Math.sin(golden * i + spin) * ring + (r() - 0.5) * 0.05).normalize();
     // Weather: where cloud forms at all; banks thin out toward their edges.
-    const cov = smooth(0.44, 0.7, fbm(dir, 3.8));
+    const f = fbm(dir, 3.8);
+    const cov = gaps ? smooth(0.22, 0.4, f) * (1 - smooth(0.42, 0.5, f)) : smooth(0.44, 0.7, f);
     if (cov <= 0 || r() > cov * 1.4) continue;
     // Cloud type across the sky: 0 small flat puffs … 1 big heaps.
     const kind = smooth(0.3, 0.72, fbm(dir, 1.6, 31));
@@ -210,6 +276,7 @@ function makePuffs() {
       continue;
     }
     const centre = dir.clone().multiplyScalar(base + height * 0.4);
+    const sparse = n < MARSH_MIN_PUFFS || (!gaps && cov < 0.35); // (a small or thin cloud: not in the marsh's sky, user)
     for (let k = 0; k < n; k++) {
       // A dome: most puffs low and wide, fewer and narrower toward the top.
       const h = Math.pow(r(), 1.5);
@@ -219,7 +286,7 @@ function makePuffs() {
       // Bottoms near the base: a flat-ish underside.
       const alt = base + size * 0.45 + h * height;
       const pos = dir.clone().multiplyScalar(alt).addScaledVector(t1, Math.cos(a) * rad).addScaledVector(t2, Math.sin(a) * rad);
-      puffs.push({ pos, centre, size, hn: height > 1e-3 ? (alt - base) / (height + size) : 0.5, variant: Math.floor(r() * 4), rot: r() * Math.PI * 2 });
+      puffs.push({ pos, centre, size, hn: height > 1e-3 ? (alt - base) / (height + size) : 0.5, variant: Math.floor(r() * 4), rot: r() * Math.PI * 2, sparse });
     }
   }
   return puffs;
@@ -272,6 +339,8 @@ const vertexShader = /* glsl */ `
   uniform float uFadeOn;
   uniform vec3 uRainDir;
   uniform vec2 uRainCos;
+  uniform float uTall;
+  uniform float uLow; // (how high the clouds are, of their own height: the marsh's half: user)
   uniform float uStormy; // (the marsh world: stormier, user)
   varying float vStorm;
   varying vec2 vQuad;
@@ -285,7 +354,12 @@ const vertexShader = /* glsl */ `
   void main() {
     vec3 p = uWind * iPos;
     vec3 c = uWind * iCentre;
-    float size = iData.x;
+    p = normalize(p) * (${(R + SEA).toFixed(2)} + (length(p) - ${(R + SEA).toFixed(2)}) * uLow);
+    c = normalize(c) * (${(R + SEA).toFixed(2)} + (length(c) - ${(R + SEA).toFixed(2)}) * uLow);
+    float size = iData.x * (1.0 + ${(CLOUD_FATTER - 1).toFixed(2)} * uTall);
+    // (The marsh's: taller, each puff lifted by its height in its cloud; and fuller: user.)
+    p += normalize(p) * iData.y * ${CLOUD_TALLER.toFixed(1)} * uTall;
+    c += normalize(c) * 0.5 * ${CLOUD_TALLER.toFixed(1)} * uTall;
     vec4 mv = viewMatrix * vec4(p, 1.0);
     float dist = length(mv.xyz);
     // Between the camera and the bird there is never cloud; nor a puff the camera is inside
@@ -304,15 +378,17 @@ const vertexShader = /* glsl */ `
     float cr = cos(iData.w), sr = sin(iData.w);
     vUv = mat2(cr, -sr, sr, cr) * position.xy * 0.5 + 0.5;
     vQuad = position.xy;
-    vMask = vec4(equal(vec4(iData.z), vec4(0.0, 1.0, 2.0, 3.0)));
+    vMask = vec4(equal(vec4(mod(iData.z, 4.0)), vec4(0.0, 1.0, 2.0, 3.0)));
     vOut = normalize(p - c + up * size * 0.3);
     vWorld = p;
     vHn = iData.y;
     gl_Position = projectionMatrix * mv;
+    if (mod(floor(iData.z / 4.0), 2.0) > 0.5 && uTall < 0.5) a = 0.0; // (the marsh's extra clouds: not elsewhere)
+    if (iData.z > 7.5 && uTall > 0.5) a = 0.0; // (small, thin clouds: not in the marsh)
     if (a < 0.003) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // nothing to draw: off screen
   }`;
 
-const IRIS = 1.0, IRIS_NEAR = 0.16, IRIS_FAR = 0.8; // (more dramatic: user)
+const IRIS = 0.6, IRIS_NEAR = 0.16, IRIS_FAR = 0.8; // (subtler again: user)
 const fragmentShader = /* glsl */ `
   #define SEA_R2 ${((R + SEA) ** 2).toFixed(2)}
   uniform sampler2D uPuff;
@@ -376,8 +452,8 @@ const fragmentShader = /* glsl */ `
       float hue = clamp(ring, 0.0, 1.0) * 0.8 + (d - 0.5) * 0.06;
       vec3 spec = clamp(abs(fract(hue + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
       float day = uIris * smoothstep(0.05, 0.3, vSunH) * (1.0 - uRain) * (1.0 - vStorm);
-      col *= mix(vec3(1.0), 0.12 + 1.9 * spec, min(1.0, nearSun * thin * day * ${IRIS.toFixed(2)}));
-      col += spec * nearSun * day * thin * 0.25 * length(col); // (a glow of its own colour: vivid, not just tinted) // (tinting its own colour: added, it went white)
+      col *= mix(vec3(1.0), 0.4 + 1.3 * spec, min(1.0, nearSun * thin * day * ${IRIS.toFixed(2)}));
+      col += spec * nearSun * day * thin * 0.06 * length(col); // (a glow of its own colour: vivid, not just tinted) // (tinting its own colour: added, it went white)
     }
     // Night: no sunlight, only a dim cool moonlit grey (paler at the tops), so the clouds stay
     // as soft shapes against the stars. Dusk blends one into the other.
@@ -406,8 +482,12 @@ const fragmentShader = /* glsl */ `
 
 export default function PuffClouds() {
   const { geometry, material, puffs, src, order, keys } = useMemo(() => {
-    const puffs = makePuffs();
-    CLOUD_FIELD.puffs = puffs;
+    const base = makePuffs(), gaps = makePuffs(5151, true);
+    gaps.push(...makeColumns(base.concat(gaps)));
+    for (const p of gaps) p.gap = true;
+    CLOUD_FIELD.puffs = base; // (the hawk's: the clouds everywhere)
+    CLOUD_FIELD.gaps = gaps; // (the marsh's extra ones)
+    const puffs = base.concat(gaps);
     const n = puffs.length;
     const geometry = new THREE.InstancedBufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 3));
@@ -422,12 +502,12 @@ export default function PuffClouds() {
     puffs.forEach((p, i) => {
       p.pos.toArray(src.pos, i * 3);
       p.centre.toArray(src.centre, i * 3);
-      src.data.set([p.size, p.hn, p.variant, p.rot], i * 4);
+      src.data.set([p.size, p.hn, p.variant + (p.gap ? 4 : 0) + (p.sparse ? 8 : 0), p.rot], i * 4); // (+4: the marsh's only; +8: never in the marsh)
     });
     const material = new THREE.ShaderMaterial({
       uniforms: {
         uPuff: { value: makePuffTexture() }, uWind: { value: new THREE.Matrix3() }, uSun: { value: SUN_DIR },
-        uClear: { value: 0 }, uFade: { value: 220 }, uFadeOn: { value: 1 }, uRain: { value: 0 }, uStormy: { value: 0 }, uIris: { value: 0 }, uMist: { value: WEATHER.mist }, uFlash: { value: 0 },
+        uClear: { value: 0 }, uFade: { value: 220 }, uFadeOn: { value: 1 }, uRain: { value: 0 }, uStormy: { value: 0 }, uIris: { value: 0 }, uLow: { value: 1 }, uTall: { value: 0 }, uMist: { value: WEATHER.mist }, uFlash: { value: 0 },
         uRainDir: { value: RAIN_CENTRE }, uRainCos: { value: new THREE.Vector2(Math.cos(RAIN_OUTER + 0.1), Math.cos(RAIN_INNER * 0.7)) },
       },
       vertexShader,
@@ -452,11 +532,14 @@ export default function PuffClouds() {
     const r = camera.position.length();
     u.uRain.value = WEATHER.rain;
     u.uStormy.value = u.uIris.value = WORLDS.cam === WORLD_C ? 1 : 0;
+    u.uLow.value = cloudHeightK();
+    u.uTall.value = WORLDS.cam === WORLD_C ? 1 : 0;
     u.uFlash.value = WEATHER.flash;
     // Between the camera and the bird there is never cloud (see Clouds.jsx).
     u.uClear.value = camera.position.distanceTo(VIEW.target) + 3;
     u.uFade.value = 220 + Math.max(0, r - R) * 12;
-    u.uFadeOn.value = 1 - THREE.MathUtils.smoothstep(r, R + BASE_LOW - 5, R + BASE_LOW + 5);
+    const low = SEA + (BASE_LOW - SEA) * cloudHeightK(); // (the cloud bases, lowered in the marsh)
+    u.uFadeOn.value = 1 - THREE.MathUtils.smoothstep(r, R + low - 5, R + low + 5);
     // Far to near: the camera, turned back into the clouds' own (unturned) frame.
     wind.cam.copy(camera.position).applyQuaternion(wind.q.invert());
     // (Sorted again only once the camera has moved a metre among them, or a fifth of a second on: the

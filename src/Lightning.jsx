@@ -8,7 +8,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { PLANET, SEA, WORLDS, WORLD_C } from './world.js';
 import { RAIN_CENTRE, RAIN_INNER } from './weather.js';
-import { CLOUD_FIELD } from './PuffClouds.jsx';
+import { CLOUD_FIELD, lowered } from './PuffClouds.jsx';
 import { bolt, boltGlow } from './Sky.jsx';
 
 const SEGS = 28; // the main channel's steps
@@ -30,11 +30,12 @@ function makeBolt(camera) {
   const e2 = new THREE.Vector3().crossVectors(RAIN_CENTRE, e1);
   // (Out of the underside of a dark storm cloud, never clear sky (user): a low puff of one, where the
   // clouds go fully dark over the rain (PuffClouds.jsx RAIN_CUT).)
-  const puffs = CLOUD_FIELD.puffs ?? [], dark = Math.cos(RAIN_INNER * 0.7);
+  const puffs = (CLOUD_FIELD.puffs ?? []).concat(WORLDS.cam === WORLD_C ? CLOUD_FIELD.gaps ?? [] : []), dark = Math.cos(RAIN_INNER * 0.7);
   const cands = [];
-  for (const pf of puffs) if (pf.hn <= 0.35 && _c.copy(pf.pos).applyQuaternion(CLOUD_FIELD.turn).normalize().dot(RAIN_CENTRE) >= dark) cands.push(pf); // (its lower part, fully dark)
+  const marsh = WORLDS.cam === WORLD_C;
+  for (const pf of puffs) if (pf.hn <= 0.35 && !pf.column && !(marsh && pf.sparse) && _c.copy(pf.pos).applyQuaternion(CLOUD_FIELD.turn).normalize().dot(RAIN_CENTRE) >= dark) cands.push(pf); // (its lower part, fully dark)
   for (let k = 0; k < 24 && cands.length; k++) {
-    const top = cands[Math.floor(Math.random() * cands.length)].pos.clone().applyQuaternion(CLOUD_FIELD.turn);
+    const top = lowered(cands[Math.floor(Math.random() * cands.length)].pos.clone().applyQuaternion(CLOUD_FIELD.turn));
     const d = top.clone().normalize();
     const ground = d.clone().multiplyScalar(R + Math.max(SEA, w.height(d)));
     const mid = _b.copy(ground).add(top).multiplyScalar(0.5).sub(camera.position);
