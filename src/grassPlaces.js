@@ -6,6 +6,7 @@ import { PLANET, SEA, rng, randomUnit, WORLD_A } from './world.js';
 import { slopeAt, forestNoise, LONE_BUSHES, worldFlora } from './flora.js';
 import { zones } from './canopy.js';
 import { planetColor, planetColorB, isleColor } from './groundColor.js';
+import { shaded } from './treeShade.js';
 import { BAKED } from './baked.js';
 import { clusters } from './clusters.js';
 
@@ -135,10 +136,10 @@ export function grassPatchesSaved(w = WORLD_A) {
     // The new world's (world.js WORLD_B): on its ground, round its lone bushes, in its colours.
     const height = PLANET.height;
     PLANET.height = w.height;
-    try { return patchesOf(clusterTufts(w), planetColorB); } finally { PLANET.height = height; }
+    try { return patchesOf(clusterTufts(w), shaded(planetColorB, w)); } finally { PLANET.height = height; } // (the trees' shade on it: treeShade.js)
   }
   if (BAKED?.grass) return decodeGrass(BAKED.grass);
-  return patchesOf(placeTufts(), planetColor);
+  return patchesOf(placeTufts(), shaded(planetColor, WORLD_A));
 }
 /** The islands' grass (in the openings: world.js isleZ, flora.js islePlants): over their dry land, tall in the middle, short by the water. */
 const MARSH = 3; // m: how deep the old world's island grass grows out under the sea
@@ -173,7 +174,7 @@ function isleGrass(w) {
       }
     }
   } finally { PLANET.height = height; }
-  return patchesOf(out, w === WORLD_A ? isleColor : planetColorB);
+  return patchesOf(out, shaded(w === WORLD_A ? isleColor : planetColorB, w));
 }
 /**
  * The old world's island grass (user): laid out from the island's top outward, the water's edge not

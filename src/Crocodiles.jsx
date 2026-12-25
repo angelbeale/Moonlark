@@ -1074,11 +1074,13 @@ function Croc({ croc }) {
   useFrame(({ camera }, rawDt) => {
     const g0 = group.current;
     // (Resting in the other world from the bird: its bones placed only when it can be seen, user: speed.)
-    if (g0 && !THREAT.paused && WORLDS.bird !== croc.world) inst.root.userData.skip = !(croc.seen = g0.matrixWorldAutoUpdate = inView(camera, croc.world, g0.position, 8 * croc.size));
+    // (Not drawn either while its bones aren't placed: one never yet seen kept the bones worked out on
+    // loading, without its size, and stuck out of the planet, a hammerhead some 400 m long: user.)
+    if (g0 && !THREAT.paused && WORLDS.bird !== croc.world) inst.root.visible = !(inst.root.userData.skip = !(croc.seen = g0.matrixWorldAutoUpdate = inView(camera, croc.world, g0.position, 8 * croc.size)));
     if (THREAT.paused || WORLDS.bird !== croc.world) return; // (paused with the game: frozen mid-move; and while the bird is in the other world)
     // On the screen (or near the bird, or striking or carrying): animated, its bones placed. Off it: only moved.
     const seen = !g0 || croc.mode === 'carry' || croc.mode === 'lunge' || (THREAT.player && g0.position.distanceTo(THREAT.player.pos) < 30 * croc.size) || inView(camera, croc.world, g0.position, 8 * croc.size);
-    croc.seen = seen; inst.root.userData.skip = !seen;
+    croc.seen = seen; inst.root.userData.skip = !seen; inst.root.visible = seen;
     far(croc.farParts, camera.position.distanceTo(g0.position) > FAR_AT * croc.size);
     const dt = Math.min(rawDt, 0.1);
     bellyStrength.value = 0.35 + 1.1 * GLOW.night;

@@ -31,7 +31,10 @@ import { worldFlora } from './flora.js';
 import { loadBakedB } from './baked.js';
 
 import { C, sm, planetColor, planetColorB, isleColor } from './groundColor.js';
+import { shaded } from './treeShade.js';
 export { planetColor };
+// The ground's colour with the trees' shade on it (treeShade.js).
+const GROUND_A = shaded(planetColor, WORLD_A), GROUND_B = shaded(planetColorB, WORLD_B);
 
 /** Moon ground, in the planet's colours: grass and dry grass with sandy stretches, green meadow
  *  under its vegetation clusters, rock on the steep slopes. */
@@ -826,8 +829,8 @@ export default function World() {
   return (
     <group>
       <Layer layer={WORLD_A.layer}>
-        <Terrain body={PLANET} detail={110} colorFn={planetColor} portals={WORLD_A.portals} />
-        {WORLD_A.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL} colorFn={planetColor} isleColorFn={isleColor} />)}
+        <Terrain body={PLANET} detail={110} colorFn={GROUND_A} portals={WORLD_A.portals} />
+        {WORLD_A.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL} colorFn={GROUND_A} isleColorFn={isleColor} />)}
         <Water />
         <Flora body={PLANET} />
         <PlanetGarden />
@@ -842,8 +845,8 @@ export default function World() {
       <AfterStart>
       <Layer layer={WORLD_B.layer}>
       <Staged layer={WORLD_B.layer} prep={prepMoonsB} gate={6 + WORLD_B.portals.length}>
-        <Terrain body={PLANET_B} detail={110} colorFn={planetColorB} material={TERRAIN_MATERIAL_B} portals={WORLD_B.portals} />
-        {WORLD_B.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL_B} colorFn={planetColorB} />)}
+        <Terrain body={PLANET_B} detail={110} colorFn={GROUND_B} material={TERRAIN_MATERIAL_B} portals={WORLD_B.portals} />
+        {WORLD_B.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL_B} colorFn={GROUND_B} />)}
         <Water material={WATER_MATERIAL_B} />
         <FloraB />
         <PlanetGarden plants={isleGardens(WORLD_B)} />

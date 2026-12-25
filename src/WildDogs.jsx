@@ -226,7 +226,7 @@ function Dog({ dog }) {
   useFrame(({ camera }) => {
     const g = group.current;
     if (!g) return;
-    g.matrixWorldAutoUpdate = dog.seen !== false; inst.root.userData.skip = dog.seen === false; // (off the screen: its bones left as they were, WildDogs)
+    g.matrixWorldAutoUpdate = dog.seen !== false; inst.root.userData.skip = dog.seen === false; inst.root.visible = dog.seen !== false; // (off the screen: its bones left as they were, WildDogs)
     dog.camDist = camera.position.distanceTo(dog.pos);
     far(inst.parts, dog.camDist > DOG_FAR);
     g.position.copy(dog.pos);
