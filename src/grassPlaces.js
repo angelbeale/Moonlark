@@ -14,6 +14,20 @@ const TUFTS = 170000; // at most
 const TRIES = 900000; // random spots looked at (about 7 per square metre): how thick the grass is
 const CELLS = 8; // patches: the planet is cut into a CELLS³ grid of direction cells (~12 m across; each patch costs the processor, more than its grass does the graphics)
 
+/**
+ * Tufts are kept packed, STRIDE numbers each (direction x, y, z, h, scale, twist, pick, green), not
+ * as objects: a sixth of the memory (phones ran out of it with the marsh's 680 000).
+ */
+export const STRIDE = 8;
+class TuftList {
+  constructor(cap = 4096) { this.a = new Float32Array(cap * STRIDE); this.length = 0; }
+  push(t) {
+    if ((this.length + 1) * STRIDE > this.a.length) { const b = new Float32Array(this.a.length * 2); b.set(this.a); this.a = b; }
+    const a = this.a, o = this.length++ * STRIDE;
+    a[o] = t.d.x; a[o + 1] = t.d.y; a[o + 2] = t.d.z; a[o + 3] = t.h; a[o + 4] = t.scale; a[o + 5] = t.twist; a[o + 6] = t.pick; a[o + 7] = t.green;
+  }
+}
+
 const TALL = 1.35; // m: a typical tuft in the middle of a region (the moons': 1.8)
 const SHORT = 0.16; // its size at the region's border, as a share of that
 const hash3 = (x, y, z) => { let n = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(z, 1440662683); n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
@@ -58,7 +72,7 @@ export function grassChance(d, h, slope) {
 /** Where the grass grows (see grassChance and grassRegion), and how tall. */
 function placeTufts(lone = LONE_BUSHES) {
   const r = rng(8080);
-  const out = [];
+  const out = new TuftList(TUFTS);
   /** The tuft at d, or null: on bare ground, or by chance. */
   const tuftAt = (d, sure) => {
     const region = grassRegion(d);
@@ -124,7 +138,7 @@ function placeTufts(lone = LONE_BUSHES) {
  * random order (so drawing the first n of them thins it evenly), with the ground's colour under
  * each tuft (as the terrain has it, at its texture's average shade; flat ground as far as its
  * colour goes: grass grows only where the slope is too gentle to show rock).
- *   [{ tufts: [{ d, h, scale, twist, pick, green }], ground: Float32Array (rgb per tuft) }]
+ *   [{ n, tufts: Float32Array (STRIDE per tuft: d, h, scale, twist, pick, green), ground: Float32Array (rgb per tuft) }]
  */
 export function grassPatches(w = WORLD_A) {
   if (w.key === 'C') return grassPatchesSaved(w); // (the marsh's grass covers its opening's island too)
@@ -147,7 +161,7 @@ export function grassPatchesSaved(w = WORLD_A) {
 const MARSH = 3; // m: how deep the old world's island grass grows out under the sea
 const ISLE_TUFTS = 10; // (about 20 tufts a m² on its land: thick, hiding the ground (user))
 function isleGrass(w) {
-  const r = rng(5150), out = [], height = PLANET.height;
+  const r = rng(5150), out = new TuftList(), height = PLANET.height;
   // (Kept off the islands' rocks, which it would hide: just round each one.)
   const rocks = worldFlora(w).filter((t) => t.isle && /boulder|shard/i.test(t.species)).map((t) => [t.dir, (0.9 * Math.max(t.scale.x, t.scale.z)) / PLANET.radius]);
   const onRock = (d) => rocks.some(([rd, rr]) => rd.angleTo(d) < rr);
@@ -243,7 +257,7 @@ function isleMeadow(P, w, r, onRock, out) {
  */
 const CLUSTER_TUFTS = 230000;
 function clusterTufts(w) {
-  const C = clusters(w), r = rng(8081), out = [];
+  const C = clusters(w), r = rng(8081), out = new TuftList(CLUSTER_TUFTS);
   const t1 = new THREE.Vector3(), t2 = new THREE.Vector3();
   for (let i = 0; i < CLUSTER_TUFTS * 3 && out.length < CLUSTER_TUFTS && C.plants.length; i++) {
     const p = C.plants[Math.floor(r() * C.plants.length)];
@@ -273,7 +287,7 @@ const marshRoot = marshGrassRoot; // (groundColor.js)
 const MARSH_UP = [0.8, 1.9]; // m over the water (or the land): shortest stretches, tallest
 /** The tufts, a slice of tries at a time (a generator: each step yields the list so far). */
 function* marshSteps(w, slice = 4000) {
-  const r = rng(8082), out = [];
+  const r = rng(8082), out = new TuftList(MARSH_TUFTS);
   // (None right over the dark stones littered on the far side (flora.js stonePole): they show among it.)
   const stones = worldFlora(w).filter((t) => /boulder|shard/.test(t.species)), far = stones.length ? stones[0].dir : null;
   for (let i = 0; i < MARSH_TUFTS * 2 && out.length < MARSH_TUFTS; i++) {
@@ -310,23 +324,26 @@ function patchesOf(placed, colorFn) {
 }
 /** patchesOf a slice at a time (a generator), into out: a step every `slice` tufts. */
 function* patchSteps(placed, colorFn, out, slice = 15000) {
-  const map = new Map();
-  let n = 0;
-  for (const t of placed) {
-    if (++n % slice === 0) yield;
-    const key = `${Math.round(t.d.x * CELLS)},${Math.round(t.d.y * CELLS)},${Math.round(t.d.z * CELLS)}`;
+  const map = new Map(), a = placed.a;
+  for (let i = 0; i < placed.length; i++) {
+    if ((i + 1) % slice === 0) yield;
+    const o = i * STRIDE;
+    const key = `${Math.round(a[o] * CELLS)},${Math.round(a[o + 1] * CELLS)},${Math.round(a[o + 2] * CELLS)}`;
     if (!map.has(key)) map.set(key, []);
-    map.get(key).push(t);
+    map.get(key).push(i);
   }
   const shuffle = rng(17);
-  const c = new THREE.Color();
+  const c = new THREE.Color(), d = new THREE.Vector3();
   let done = 0;
-  for (const tufts of map.values()) {
-    for (let i = tufts.length - 1; i > 0; i--) { const j = Math.floor(shuffle() * (i + 1)); [tufts[i], tufts[j]] = [tufts[j], tufts[i]]; }
-    const ground = new Float32Array(tufts.length * 3);
-    tufts.forEach((t, i) => colorFn(c, t.h, 0, t.d).multiplyScalar(0.92).toArray(ground, i * 3));
-    out.push({ tufts, ground });
-    if ((done += tufts.length) >= slice / 3) { done = 0; yield; }
+  for (const ids of map.values()) {
+    for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(shuffle() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
+    const n = ids.length, tufts = new Float32Array(n * STRIDE), ground = new Float32Array(n * 3);
+    ids.forEach((id, k) => {
+      tufts.set(a.subarray(id * STRIDE, id * STRIDE + STRIDE), k * STRIDE);
+      colorFn(c, tufts[k * STRIDE + 3], 0, d.fromArray(tufts, k * STRIDE)).multiplyScalar(0.92).toArray(ground, k * 3);
+    });
+    out.push({ n, tufts, ground });
+    if ((done += n) >= slice / 3) { done = 0; yield; }
   }
 }
 
@@ -345,19 +362,20 @@ function frame(ref) {
   return [t1, new THREE.Vector3().crossVectors(ref, t1)];
 }
 export function encodeGrass(patches) {
-  const n = patches.reduce((a, p) => a + p.tufts.length, 0);
-  const sizes = Uint32Array.from(patches, (p) => p.tufts.length);
+  const n = patches.reduce((a, p) => a + p.n, 0);
+  const sizes = Uint32Array.from(patches, (p) => p.n);
   const refs = new Float32Array(patches.length * 3);
   const ab = new Int16Array(n * 2), h = new Int16Array(n), scale = new Uint8Array(n), twist = new Uint8Array(n), look = new Uint8Array(n), ground = new Uint8Array(n * 3);
-  const v = new THREE.Vector3(), ref = new THREE.Vector3();
+  const v = new THREE.Vector3(), ref = new THREE.Vector3(), d = new THREE.Vector3();
   let i = 0;
   patches.forEach((p, pi) => {
     v.set(0, 0, 0);
-    for (const t of p.tufts) v.add(t.d);
+    for (let k = 0; k < p.n; k++) v.add(d.fromArray(p.tufts, k * STRIDE));
     v.normalize().toArray(refs, pi * 3);
     ref.fromArray(refs, pi * 3); // (as the file has it: float32)
     const [t1, t2] = frame(ref);
-    p.tufts.forEach((t, k) => {
+    for (let k = 0; k < p.n; k++) {
+      const o = k * STRIDE, t = { d: d.fromArray(p.tufts, o), h: p.tufts[o + 3], scale: p.tufts[o + 4], twist: p.tufts[o + 5], pick: p.tufts[o + 6], green: p.tufts[o + 7] };
       const s = t.d.dot(ref);
       const oa = t.d.dot(t1) / s, ob = t.d.dot(t2) / s;
       if (Math.abs(oa) > SPAN || Math.abs(ob) > SPAN) throw new Error('a tuft too far from its patch');
@@ -369,7 +387,7 @@ export function encodeGrass(patches) {
       look[i] = t.green > 0.4 ? DRY_N + Math.floor(t.pick * GREEN_N) : Math.floor(t.pick * DRY_N);
       for (let j = 0; j < 3; j++) ground[i * 3 + j] = Math.round(THREE.MathUtils.clamp(p.ground[k * 3 + j], 0, 1) * 255);
       i++;
-    });
+    }
   });
   return [sizes, refs, ab, h, scale, twist, look, ground];
 }
@@ -379,19 +397,17 @@ function decodeGrass(parts) {
   return Array.from(sizes, (size, pi) => {
     const ref = new THREE.Vector3().fromArray(refs, pi * 3);
     const [t1, t2] = frame(ref);
-    const tufts = new Array(size), g = new Float32Array(size * 3);
+    const tufts = new Float32Array(size * STRIDE), g = new Float32Array(size * 3), d = new THREE.Vector3();
     for (let k = 0; k < size; k++, i++) {
-      const green = look[i] >= DRY_N;
-      tufts[k] = {
-        d: ref.clone().addScaledVector(t1, (ab[i * 2] / 32767) * SPAN).addScaledVector(t2, (ab[i * 2 + 1] / 32767) * SPAN).normalize(),
-        h: h[i] / 1000,
-        scale: scale[i] / 90,
-        twist: (twist[i] / 256) * Math.PI * 2,
-        pick: green ? (look[i] - DRY_N + 0.5) / GREEN_N : (look[i] + 0.5) / DRY_N,
-        green: green ? 1 : 0,
-      };
+      const green = look[i] >= DRY_N, o = k * STRIDE;
+      d.copy(ref).addScaledVector(t1, (ab[i * 2] / 32767) * SPAN).addScaledVector(t2, (ab[i * 2 + 1] / 32767) * SPAN).normalize().toArray(tufts, o);
+      tufts[o + 3] = h[i] / 1000;
+      tufts[o + 4] = scale[i] / 90;
+      tufts[o + 5] = (twist[i] / 256) * Math.PI * 2;
+      tufts[o + 6] = green ? (look[i] - DRY_N + 0.5) / GREEN_N : (look[i] + 0.5) / DRY_N;
+      tufts[o + 7] = green ? 1 : 0;
       for (let j = 0; j < 3; j++) g[k * 3 + j] = ground[i * 3 + j] / 255;
     }
-    return { tufts, ground: g };
+    return { n: size, tufts, ground: g };
   });
 }

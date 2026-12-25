@@ -1,4 +1,4 @@
-import { Children, useEffect, useMemo, useRef, useState } from 'react';
+import { Children, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { growIslandPlants } from './islandPlants.js';
@@ -398,7 +398,9 @@ float isleDepth( vec3 up ) {
  * DEPTH_C_SCALE m to 1: its water's shader reads it rather than working the ground out itself.
  */
 const DEPTH_C_SCALE = 10, DEPTH_C_W = 512, DEPTH_C_H = 256;
-function depthTextureC() {
+let depthC = null; // (worked out once: the marsh is put up again after it's taken down)
+const depthTextureC = () => (depthC ??= makeDepthTextureC());
+function makeDepthTextureC() {
   const data = new Uint8Array(DEPTH_C_W * DEPTH_C_H), d = new THREE.Vector3();
   for (let j = 0; j < DEPTH_C_H; j++) {
     const lat = ((j + 0.5) / DEPTH_C_H - 0.5) * Math.PI, cl = Math.cos(lat), sl = Math.sin(lat);
@@ -783,14 +785,62 @@ function WaterC() {
   return <Water material={material} />;
 }
 /**
- * The marsh world (world.js WORLD_C, a test: user): put up only once the bird or the camera is out
- * of the first world (its one opening is in the new world's ocean), a part at a time.
+ * The marsh world (world.js WORLD_C, a test: user): put up, a part at a time, only once one of its
+ * openings may be seen (the new world's ocean one over the horizon, the first world's small pond one
+ * within MARSH_DOOR_NEAR), and taken down again, its shapes let go of on the graphics card, once
+ * neither has been for MARSH_UNLOAD s (user: phones ran out of memory); put up again on the way back.
  */
-const MARSH_DOOR_NEAR = 110; // m
+const MARSH_DOOR_NEAR = 110, MARSH_DOOR_KEEP = 150; // m
+const MARSH_UNLOAD = 30; // s
+const doorAt = new THREE.Vector3(), doorUp = new THREE.Vector3(), toCam = new THREE.Vector3();
+function marshWanted(camera, near) {
+  if (WORLDS.bird === WORLD_C || WORLDS.cam === WORLD_C) return true;
+  return WORLD_C.portals.some(({ other: o }) => {
+    if (WORLDS.cam !== o.world) return false;
+    doorUp.copy(o.C).normalize();
+    doorAt.copy(doorUp).multiplyScalar(PLANET.radius + SEA);
+    if (!o.bare) return toCam.subVectors(camera.position, doorAt).dot(doorUp) > -5; // (the ocean's: whenever it's over the horizon)
+    return camera.position.distanceTo(doorAt) < near;
+  });
+}
+/** Its children's shapes and pictures let go of on the graphics card once it's taken down (those not used anywhere else). */
+const texturesOf = (o, out) => {
+  for (const m of [o.material ?? []].flat()) {
+    for (const k in m) if (m[k]?.isTexture) out.add(m[k]);
+    for (const u of [...Object.values(m.uniforms ?? {}), ...Object.values(m.userData?.uniforms ?? {})]) if (u?.value?.isTexture) out.add(u.value);
+  }
+};
+export function FreedWhenGone({ children }) {
+  const ref = useRef();
+  const scene = useThree((s) => s.scene);
+  useLayoutEffect(() => () => {
+    const geos = new Set(), textures = new Set(), skeletons = new Set();
+    ref.current?.traverse((o) => {
+      if (o.geometry) geos.add(o.geometry);
+      if (o.skeleton) skeletons.add(o.skeleton); // (the animals' bones: a picture each on the graphics card)
+      texturesOf(o, textures);
+      for (const g of o.userData.shapes ?? []) geos.add(g); // (grass: its near and far shapes, Grass.jsx)
+    });
+    requestAnimationFrame(() => { // (once it's out of the scene)
+      const still = new Set();
+      scene.traverse((o) => { if (o.geometry) geos.delete(o.geometry); if (o.skeleton) skeletons.delete(o.skeleton); texturesOf(o, still); });
+      for (const s of skeletons) s.dispose();
+      for (const g of geos) g.dispose();
+      for (const t of textures) if (!still.has(t) && t !== scene.background && t !== scene.environment) t.dispose();
+    });
+  }, [scene]);
+  return <group ref={ref}>{children}</group>;
+}
 function MarshWorld() {
-  const [go, setGo] = useState(false), [ready, setReady] = useState(false);
-  // (Or as the bird nears the first world's own small opening into it, so it's up by the time it's seen through it.)
-  useFrame(({ camera }) => { if (!go && (WORLDS.bird !== WORLD_A || WORLDS.cam !== WORLD_A || camera.position.distanceTo(MARSH_DOOR_A.C) < MARSH_DOOR_NEAR)) setGo(true); });
+  const [go, setGo] = useState(false), [ready, setReady] = useState(false), [up, setUp] = useState(true);
+  const away = useRef(0);
+  useFrame(({ camera }, dt) => {
+    const want = marshWanted(camera, MARSH_DOOR_NEAR);
+    if (want && !go) setGo(true);
+    if (want && !up) setUp(true);
+    away.current = want || marshWanted(camera, MARSH_DOOR_KEEP) ? 0 : away.current + Math.min(dt, 0.1);
+    if (up && ready && away.current > MARSH_UNLOAD) setUp(false);
+  });
   // (Its ground's grid and its grass worked out first, in the time each frame leaves spare, so nothing
   // holds the game up: world.js buildMarshGrid, grassPlaces.js marshGrassSteps.)
   useEffect(() => {
@@ -808,9 +858,10 @@ function MarshWorld() {
     if (window.requestIdleCallback) idle = requestIdleCallback(step, { timeout: 200 }); else raf = requestAnimationFrame(step);
     return () => { live = false; cancelAnimationFrame(raf); if (idle) cancelIdleCallback(idle); };
   }, [go]);
-  useEffect(() => { if (ready) WORLD_C.built = true; }, [ready]); // (its alligators come next: Crocodiles.jsx MarshCrocs)
-  if (!ready) return null;
+  useEffect(() => { WORLD_C.built = ready && up; }, [ready, up]); // (its alligators come next, and go with it: App.jsx MarshOnly)
+  if (!ready || !up) return null;
   return (
+    <FreedWhenGone>
     <Layer layer={WORLD_C.layer}>
       <Staged layer={WORLD_C.layer} prep={prepMoonC} gate={6 + WORLD_C.portals.length}>
         <Terrain body={PLANET_C} detail={110} colorFn={planetColorC} material={TERRAIN_MATERIAL_C} portals={WORLD_C.portals} />
@@ -824,6 +875,7 @@ function MarshWorld() {
         <Beam moon={MOON_C} />
       </Staged>
     </Layer>
+    </FreedWhenGone>
   );
 }
 

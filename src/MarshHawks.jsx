@@ -4,7 +4,7 @@
 // none of our painting (no sky-coloured underside, no feather tints, no glowing eyes). They don't hunt: each soars
 // in wide circles under the clouds, the circle drifting slowly about the planet, gliding mostly and
 // beating its wings now and then.
-import { Suspense, useMemo, useRef } from 'react';
+import { Suspense, useEffect, useMemo, useRef } from 'react';
 import { useFrame, useLoader } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
@@ -59,7 +59,11 @@ function OneHawk({ seed }) {
       x: new THREE.Vector3(), y: new THREE.Vector3(), f: new THREE.Vector3(), m: new THREE.Matrix4(), q: new THREE.Quaternion(), q2: new THREE.Quaternion(), z: new THREE.Vector3(0, 0, 1),
     };
   }, [scene, animations, seed, bodyTex, featherTex]);
-  useMemo(() => { if (new URLSearchParams(location.search).has('debug')) (window.marshHawks ??= []).push(h); }, [h]); // (for tests)
+  useEffect(() => {
+    if (!new URLSearchParams(location.search).has('debug')) return;
+    (window.marshHawks ??= []).push(h); // (for tests)
+    return () => window.marshHawks.splice(window.marshHawks.indexOf(h), 1);
+  }, [h]);
 
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.1), g = group.current;

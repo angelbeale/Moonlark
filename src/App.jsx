@@ -3,7 +3,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import Sky from './Sky.jsx';
 import { modelsLoaded } from './loaded.js';
-import Planet, { Layer, NEW_WORLD, warmUp, Held } from './Planet.jsx';
+import Planet, { Layer, NEW_WORLD, warmUp, Held, FreedWhenGone } from './Planet.jsx';
 import { WORLD_A, WORLD_B, WORLD_C, WORLDS } from './world.js';
 import WildDogs from './WildDogs.jsx';
 import Crocodiles, { SeaCroc, LakeShark, MarshCrocs } from './Crocodiles.jsx';
@@ -53,10 +53,10 @@ function NewWorldOnly({ children }) {
   return seen ? children : null;
 }
 
-/** Its children only once the marsh world is up (Planet.jsx MarshWorld). */
+/** Its children only while the marsh world is up (Planet.jsx MarshWorld). */
 function MarshOnly({ children }) {
   const [on, setOn] = useState(false);
-  useFrame(() => { if (!on && WORLD_C.built) setOn(true); });
+  useFrame(() => { if (on !== WORLD_C.built) setOn(WORLD_C.built); });
   return on ? children : null;
 }
 
@@ -362,10 +362,12 @@ export default function App() {
         </NewWorldOnly>
         {/* (The marsh world's alligators: once it's up.) */}
         <MarshOnly>
-          <Layer layer={WORLD_C.layer}>
-            <MarshCrocs />
-            <MarshHawks />
-          </Layer>
+          <FreedWhenGone>
+            <Layer layer={WORLD_C.layer}>
+              <MarshCrocs />
+              <MarshHawks />
+            </Layer>
+          </FreedWhenGone>
         </MarshOnly>
         <Rain />
         <Lightning />

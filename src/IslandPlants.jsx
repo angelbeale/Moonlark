@@ -10,6 +10,7 @@ import { rock, islandRockShape, PEBBLE_SHAPE } from './Props.jsx';
 import { rng, ISLAND_SCALE } from './island.js';
 import { islandPlants, buildTrees, buildCardCloud, PLANT_SIZE, SHRUB } from './islandPlants.js';
 import { leafTexture } from './islandTree.js';
+import { compactCards, freeOnUpload } from './compact.js';
 import { MOON } from './world.js';
 import { LIGHT } from './quality.js';
 import { wind, addLeafSway, addTunnel, GRASS_PART_GLSL } from './leafSway.js';
@@ -215,7 +216,11 @@ export function leafMaterial(kind) {
 }
 
 function Trees({ trees }) {
-  const { wood, leaves } = useMemo(() => buildTrees(trees), [trees]);
+  // (Kept small: compact.js. The moons' leaves were some 30 MB a moon, twice over: phones ran out of memory.)
+  const { wood, leaves } = useMemo(() => {
+    const t = buildTrees(trees);
+    return { wood: freeOnUpload(t.wood), leaves: Object.fromEntries(Object.entries(t.leaves).map(([k, g]) => [k, freeOnUpload(compactCards(g))])) };
+  }, [trees]);
   return (
     <>
       {wood && (
@@ -232,14 +237,14 @@ function Trees({ trees }) {
 
 // Shrubs: leafy volumes filled with small-leaf cards.
 function Foliage({ foliage }) {
-  const g = useMemo(() => buildCardCloud(foliage, { cardSize: 0.42 * PLANT_SIZE * SHRUB, perArea: 34 / PLANT_SIZE / (SHRUB * SHRUB), seed: 2 }), [foliage]);
+  const g = useMemo(() => freeOnUpload(compactCards(buildCardCloud(foliage, { cardSize: 0.42 * PLANT_SIZE * SHRUB, perArea: 34 / PLANT_SIZE / (SHRUB * SHRUB), seed: 2 }))), [foliage]);
   return <mesh geometry={g} material={leafMaterial('small')} />;
 }
 
 // Yellow blossom clusters on some shrubs.
 function Flowers({ flowers }) {
   const g = useMemo(
-    () => buildCardCloud(flowers.map((f) => ({ p: f.p, r: f.size * 0.5, color: f.color })), { cardSize: 0.22 * PLANT_SIZE, perArea: 30 / PLANT_SIZE, seed: 3, minCards: 2 }),
+    () => freeOnUpload(compactCards(buildCardCloud(flowers.map((f) => ({ p: f.p, r: f.size * 0.5, color: f.color })), { cardSize: 0.22 * PLANT_SIZE, perArea: 30 / PLANT_SIZE, seed: 3, minCards: 2 }))),
     [flowers],
   );
   return <mesh geometry={g} material={leafMaterial('flower')} />;

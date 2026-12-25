@@ -22,5 +22,5 @@ writeFileSync(file, packed);
 const packedB = gzipSync(writeParts({ floraB: encodeFlora(floraB), grassB: encodeGrass(patchesB) }), { level: 9 });
 writeFileSync(fileURLToPath(new URL('../public/placementsB.bin', import.meta.url)), packedB);
 console.log(`placementsB.bin (the new world): ${floraB.length} plants and stones; ${(packedB.length / 1e6).toFixed(2)} MB compressed`);
-const tufts = patches.reduce((a, p) => a + p.tufts.length, 0);
+const tufts = patches.reduce((a, p) => a + p.n, 0);
 console.log(`placements.bin: ${FLORA.length} plants and stones, ${tufts} tufts in ${patches.length} patches; ${(bytes.length / 1e6).toFixed(2)} MB, ${(packed.length / 1e6).toFixed(2)} MB compressed; ${((performance.now() - t0) / 1000).toFixed(1)} s`);
