@@ -286,11 +286,12 @@ const MARSH_TUFTS = 680000;
 const marshRoot = marshGrassRoot; // (groundColor.js)
 const MARSH_UP = [0.8, 1.9]; // m over the water (or the land): shortest stretches, tallest
 /** The tufts, a slice of tries at a time (a generator: each step yields the list so far). */
-function* marshSteps(w, slice = 4000) {
-  const r = rng(8082), out = new TuftList(MARSH_TUFTS);
+function* marshSteps(w, slice = 4000, share = 1) {
+  const most = Math.round(MARSH_TUFTS * share); // (phones: fewer, user 2026-12-25; the same spots, thinned evenly)
+  const r = rng(8082), out = new TuftList(most);
   // (None right over the dark stones littered on the far side (flora.js stonePole): they show among it.)
   const stones = worldFlora(w).filter((t) => /boulder|shard/.test(t.species)), far = stones.length ? stones[0].dir : null;
-  for (let i = 0; i < MARSH_TUFTS * 2 && out.length < MARSH_TUFTS; i++) {
+  for (let i = 0; i < most * 2 && out.length < most; i++) {
     if (i % slice === slice - 1) yield out;
     const d = randomUnit(r);
     if (far && d.dot(far) > 0.9 && stones.some((t) => t.dir.angleTo(d) * PLANET.radius < 0.6 * t.scale.x + 0.35)) continue;
@@ -309,10 +310,10 @@ function* marshSteps(w, slice = 4000) {
 }
 /** The marsh world's grass worked out ahead, a slice at a time (Planet.jsx MarshWorld): the patches, once done. */
 export const MARSH_PATCHES = { list: null };
-export function* marshGrassSteps(w) {
+export function* marshGrassSteps(w, share = 1) {
   if (MARSH_PATCHES.list) return;
   let tufts = [];
-  for (const t of marshSteps(w)) { tufts = t; yield; }
+  for (const t of marshSteps(w, 4000, share)) { tufts = t; yield; }
   const out = [];
   yield* patchSteps(tufts, marshRoot, out); // (the ground's own colour under each: user)
   MARSH_PATCHES.list = out;

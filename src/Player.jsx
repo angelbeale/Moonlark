@@ -340,6 +340,7 @@ function spawnState() {
     hudT: 0,
     spaceTime: 0, // seconds spent beyond the atmosphere on this trip
     limp: 0, // seconds limp (0 = conscious)
+    tumble: 0, // s still to fall upside down, flapping, after a marsh hawk's strike (MarshHawks.jsx)
     under: false, // below the surface of deep water (diving, or bobbing back up)
     beatsSeen: TOUCH.beats, // swipes already turned into wing beats
     divesSeen: TOUCH.dives, // swipes down already acted on
@@ -750,8 +751,10 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       caught(b, normal, ghost);
       return true;
     };
-    // Limp or crashed: the controls do nothing.
-    const k = s.limp > 0 || s.broken > 0 ? NO_KEYS : keys.current;
+    // Struck by a marsh hawk (MarshHawks.jsx): falling, upside down and flapping, for a while, or till it comes down.
+    if (s.tumble > 0) s.tumble = s.ground || s.under || s.caught || s.broken ? 0 : Math.max(0, s.tumble - dt);
+    // Limp, crashed or tumbling: the controls do nothing.
+    const k = s.limp > 0 || s.broken > 0 || s.tumble > 0 ? NO_KEYS : keys.current;
     if (!s.broken && !refs.root.current.visible) refs.root.current.visible = true; // respawned
     s.featherCool = Math.max(0, s.featherCool - dt);
     if (s.broken) {
@@ -1015,10 +1018,10 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       // Letting go doesn't dive at once: the bird glides on for DIVE_DELAY first (a swipe down, or the dive key held, dives now).
       s.handsOff = hasInput || space ? 0 : (s.handsOff || 0) + dt;
       s.knocked = Math.max(0, (s.knocked || 0) - dt); // (just bounced off the hawk: thrown out of its dive, Hawk.jsx)
-      s.diving = !wolf && !s.limp && !s.under && !s.knocked && (s.inSpace || (air > 1e-4 && (s.touchDive || diveKey || s.handsOff >= DIVE_DELAY)));
+      s.diving = !wolf && !s.limp && !s.tumble && !s.under && !s.knocked && (s.inSpace || (air > 1e-4 && (s.touchDive || diveKey || s.handsOff >= DIVE_DELAY)));
       // The change between gliding and diving is eased: the wings fold over DIVE_EASE seconds and
       // open again in DIVE_OPEN.
-      const free = !s.limp && !s.under && !wolf; // (the wolf: no wings; it just falls)
+      const free = !s.limp && !s.tumble && !s.under && !wolf; // (the wolf: no wings; it just falls)
       const mixGoal = s.diving ? 1 : 0;
       s.diveMix = s.diveMix ?? 0;
       s.diveMix = mixGoal > s.diveMix
@@ -1588,6 +1591,12 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       // Pivot around the middle of the body, not the feet.
       root.position.addScaledVector(up, 1).sub(tmp.target.set(0, 1, 0).applyQuaternion(root.quaternion));
     }
+    // Tumbling (a marsh hawk's strike): rolled upside down round the middle of its body, and back upright after.
+    s.flip = THREE.MathUtils.clamp((s.flip || 0) + (s.tumble > 0 ? dt / 0.25 : -dt / 0.4), 0, 1);
+    if (s.flip > 0) {
+      root.quaternion.multiply(tmp.q.setFromAxisAngle(tmp.target.set(0, 0, 1), Math.PI * THREE.MathUtils.smoothstep(s.flip, 0, 1)));
+      root.position.addScaledVector(up, BIRD_CORE.y).sub(tmp.target.set(0, BIRD_CORE.y, 0).applyQuaternion(root.quaternion));
+    }
 
     if (chargeRef.current) chargeRef.current.style.opacity = '0';
 
@@ -1646,7 +1655,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         approach, // coming in to land: 0 at the top of the window, 1 at the ground (null if not)
         inSpace: !grounded && !!s.inSpace,
         limp: s.caught ? 0 : s.limp,
-        struggling: !!s.caught, // in the crocodile's jaws: flapping wildly
+        struggling: !!s.caught || s.tumble > 0, // in the crocodile's jaws, or tumbling: flapping wildly
         inJaws: !!(s.caught && THREAT.mouth.active), // (one wing hidden in them)
         rising: s.vel.dot(up) > 1,
       },

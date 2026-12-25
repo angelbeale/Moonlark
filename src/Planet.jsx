@@ -1,6 +1,7 @@
 import { Children, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { LIGHT } from './quality.js';
 import { growIslandPlants } from './islandPlants.js';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import Flora from './Props.jsx';
@@ -792,6 +793,7 @@ function WaterC() {
  */
 const MARSH_DOOR_NEAR = 110, MARSH_DOOR_KEEP = 150; // m
 const MARSH_UNLOAD = 30; // s
+const MARSH_GRASS_PHONE = 0.55; // (phones: a little over half the marsh's grass, user 2026-12-25)
 const doorAt = new THREE.Vector3(), doorUp = new THREE.Vector3(), toCam = new THREE.Vector3();
 function marshWanted(camera, near) {
   if (WORLDS.bird === WORLD_C || WORLDS.cam === WORLD_C) return true;
@@ -846,7 +848,7 @@ function MarshWorld() {
   useEffect(() => {
     if (!go) return;
     let idle = 0, raf = 0, live = true;
-    const steps = (function* () { yield* buildMarshGrid(); yield* marshGrassSteps(WORLD_C); })();
+    const steps = (function* () { yield* buildMarshGrid(); yield* marshGrassSteps(WORLD_C, LIGHT ? MARSH_GRASS_PHONE : 1); })();
     const work = (ms) => {
       const t0 = performance.now();
       while (performance.now() - t0 < ms) if (steps.next().done) { if (live) setReady(true); return true; }
