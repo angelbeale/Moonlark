@@ -12,7 +12,7 @@ import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { PLANET, SEA, rng, WORLD_A } from './world.js';
-import { PLANET_TERRAIN, TERRAIN_OF, PLANET_B } from './Planet.jsx';
+import { PLANET_TERRAIN, TERRAIN_OF, PLANET_B, PLANET_C } from './Planet.jsx';
 import { grassChance } from './Grass.jsx';
 import Still from './Still.jsx';
 
@@ -46,19 +46,19 @@ function fuzzWeights(geo) {
 }
 
 /** The new world's fur: on all dry ground that isn't too steep. */
-function landWeights(geo) {
+function landWeights(geo, from = 0.7, to = 1.4) {
   const pos = geo.attributes.position, nor = geo.attributes.normal;
   const w = new Float32Array(pos.count);
   const d = new THREE.Vector3(), n = new THREE.Vector3();
   for (let i = 0; i < pos.count; i++) {
     d.fromBufferAttribute(pos, i);
     const h = d.length() - PLANET.radius;
-    if (h < SEA + 0.7) continue;
+    if (h < SEA + from) continue;
     d.normalize();
     n.fromBufferAttribute(nor, i);
     const c = THREE.MathUtils.clamp(n.dot(d), 0.05, 1);
     const slope = Math.sqrt(1 - c * c) / c;
-    w[i] = sm(h, SEA + 0.7, SEA + 1.4) * (1 - sm(slope, 0.5, 0.75));
+    w[i] = sm(h, SEA + from, SEA + to) * (1 - sm(slope, 0.5, 0.75));
   }
   return w;
 }
@@ -260,13 +260,14 @@ export default function GroundFuzz({ world = WORLD_A }) {
   const home = world === WORLD_A;
   const material = useMemo(() => makeMaterial(), []);
   const patches = useMemo(() => {
-    const geo = home ? PLANET_TERRAIN.geometry : TERRAIN_OF.get(PLANET_B);
+    const marsh = world.key === 'C'; // (the marsh world's: on its islands, from just over the water)
+    const geo = home ? PLANET_TERRAIN.geometry : TERRAIN_OF.get(marsh ? PLANET_C : PLANET_B);
     if (NO_FUZZ || !geo || !geo.index) return [];
-    const fuzz = new THREE.BufferAttribute(home ? fuzzWeights(geo) : landWeights(geo), 1);
+    const fuzz = new THREE.BufferAttribute(home ? fuzzWeights(geo) : marsh ? landWeights(geo, -0.02, 0.1) : landWeights(geo), 1);
     // Patches by direction from the planet's centre.
     const d = new THREE.Vector3();
     return makePatches(geo, fuzz, (p) => { d.copy(p).normalize(); return `${Math.round(d.x * CELLS)},${Math.round(d.y * CELLS)},${Math.round(d.z * CELLS)}`; });
-  }, [home]);
+  }, [home, world]);
   return <FuzzPatches patches={patches} material={material} />;
 }
 

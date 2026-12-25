@@ -100,3 +100,28 @@ export function planetColorB(out, h, slope, d) {
   landB.copy(SAND_B).multiplyScalar(0.94 + 0.1 * colorNoise(d, 37)).lerp(GREEN_B, clusters(WORLD_B).at(d));
   return out.lerp(landB, land);
 }
+
+/*
+ * The marsh world's ground (world.js WORLD_C, a test: user): under the shallow water, pale grey-tan
+ * marl (the Everglades' limy mud), and the same on the islands (no line at the shore: user); darker
+ * peat down in the clearings and the opening's pool.
+ */
+export const MARL = new THREE.Color('#948b6e'); // (the marsh's grass grows in its colour: grassPlaces.js, Planet.jsx)
+const PEAT = new THREE.Color('#3b3326'); // (the same on the islands as under the shallows: no line at the shore, user)
+/*
+ * What the marsh's grass grows from, as seen (user: blend as the first world's does, where each blade
+ * starts in the colour of what's under it): on land the ground; in the water the water as it looks,
+ * tea-brown over the marl, more of it the deeper (WATER_SEEN by IN_WATER m). The blades (Grass.jsx aGround),
+ * and the grass painted on the water far off (Planet.jsx marshFarGLSL), both use it.
+ */
+export const WATER_SEEN = new THREE.Color(0.11, 0.09, 0.045);
+export const IN_WATER = [0.05, 1.0], WATER_SHARE = 0.8; // m; how much of the water's colour at most
+export function marshGrassRoot(out, h, slope, d) {
+  planetColorC(out, Math.max(h, SEA), slope, d);
+  return out.lerp(WATER_SEEN, WATER_SHARE * sm(IN_WATER[0], IN_WATER[1], SEA - h));
+}
+export function planetColorC(out, h, slope, d) {
+  const n = 0.9 + 0.2 * colorNoise(d, 41);
+  out.copy(MARL).lerp(PEAT, sm(SEA - 1.0, SEA - 2.2, h)).multiplyScalar(n);
+  return out;
+}

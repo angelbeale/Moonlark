@@ -2,10 +2,10 @@
 // the patches they're drawn in. No React here, so scripts/bake.mjs can work it all out in advance
 // (see baked.js); the game reads it from there, and works it out itself only if that's missing.
 import * as THREE from 'three';
-import { PLANET, SEA, rng, randomUnit, WORLD_A } from './world.js';
+import { PLANET, SEA, rng, randomUnit, WORLD_A, inPortal, C_CLEAR } from './world.js';
 import { slopeAt, forestNoise, LONE_BUSHES, worldFlora } from './flora.js';
 import { zones } from './canopy.js';
-import { planetColor, planetColorB, isleColor } from './groundColor.js';
+import { planetColor, planetColorB, planetColorC, isleColor, MARL, marshGrassRoot } from './groundColor.js';
 import { shaded } from './treeShade.js';
 import { BAKED } from './baked.js';
 import { clusters } from './clusters.js';
@@ -127,10 +127,12 @@ function placeTufts(lone = LONE_BUSHES) {
  *   [{ tufts: [{ d, h, scale, twist, pick, green }], ground: Float32Array (rgb per tuft) }]
  */
 export function grassPatches(w = WORLD_A) {
+  if (w.key === 'C') return grassPatchesSaved(w); // (the marsh's grass covers its opening's island too)
   return [...grassPatchesSaved(w), ...isleGrass(w)];
 }
 /** Those saved in advance (scripts/bake.mjs) or worked out the same way: all but the islands'. */
 export function grassPatchesSaved(w = WORLD_A) {
+  if (w.key === 'C') return MARSH_PATCHES.list ?? patchesOf([...marshSteps(w, Infinity)].pop(), marshRoot);
   if (w !== WORLD_A && BAKED?.grassB) return decodeGrass(BAKED.grassB); // (worked out in advance: scripts/bake.mjs)
   if (w !== WORLD_A) {
     // The new world's (world.js WORLD_B): on its ground, round its lone bushes, in its colours.
@@ -258,21 +260,73 @@ function clusterTufts(w) {
   }
   return out;
 }
+/*
+ * The marsh world's grass (world.js WORLD_C, a test: user): sawgrass everywhere but the clearings, out
+ * of the shallow water and over the islands alike, in long stretches taller and shorter, thinning out
+ * at a clearing's edge. In the water each tuft stands on the bottom, tall enough to rise MARSH_UP out of it.
+ */
+const MARSH_TUFTS = 680000;
+// (The colour each tuft grows from (Grass.jsx aGround): on land the ground's own there, as on the other
+// planets; in the water its pale bottom's (the blade takes the water's colour where it comes out: Grass.jsx).)
+const marshRoot = marshGrassRoot; // (groundColor.js)
+const MARSH_UP = [0.8, 1.9]; // m over the water (or the land): shortest stretches, tallest
+/** The tufts, a slice of tries at a time (a generator: each step yields the list so far). */
+function* marshSteps(w, slice = 4000) {
+  const r = rng(8082), out = [];
+  // (None right over the dark stones littered on the far side (flora.js stonePole): they show among it.)
+  const stones = worldFlora(w).filter((t) => /boulder|shard/.test(t.species)), far = stones.length ? stones[0].dir : null;
+  for (let i = 0; i < MARSH_TUFTS * 2 && out.length < MARSH_TUFTS; i++) {
+    if (i % slice === slice - 1) yield out;
+    const d = randomUnit(r);
+    if (far && d.dot(far) > 0.9 && stones.some((t) => t.dir.angleTo(d) * PLANET.radius < 0.6 * t.scale.x + 0.35)) continue;
+    const h = w.height(d), deep = SEA - h;
+    if (deep > C_CLEAR) continue; // (nor in the opening: deep; its island grassed like the rest)
+    if (deep > C_CLEAR - 0.35 && r() < (deep - (C_CLEAR - 0.35)) / 0.35) continue; // (thinning at a clearing's edge)
+    const x = d.x * PLANET.radius, y = d.y * PLANET.radius, z = d.z * PLANET.radius;
+    const stretch = lumps(x / 11 + 7, y / 11, z / 11);
+    const inland = THREE.MathUtils.smoothstep(h, SEA, SEA + 0.18); // (0 at the water's edge, 1 a little way in)
+    if (r() > (0.8 + 0.2 * inland) * (0.85 + 0.15 * stretch)) continue; // (thicker where it's tall, and inland: user)
+    const up = THREE.MathUtils.lerp(MARSH_UP[0], MARSH_UP[1], stretch) * (0.7 + 0.6 * r());
+    const scale = Math.min(2.8, Math.max(0.5, deep + up * (1 + 0.6 * inland))); // (its top as high over the water on land as in it, growing taller inland: user)
+    out.push({ d, h, scale, twist: r() * Math.PI * 2, pick: r(), green: lumps(x / 6, y / 6 + 3, z / 6) > 0.5 ? 1 : 0 });
+  }
+  yield out;
+}
+/** The marsh world's grass worked out ahead, a slice at a time (Planet.jsx MarshWorld): the patches, once done. */
+export const MARSH_PATCHES = { list: null };
+export function* marshGrassSteps(w) {
+  if (MARSH_PATCHES.list) return;
+  let tufts = [];
+  for (const t of marshSteps(w)) { tufts = t; yield; }
+  const out = [];
+  yield* patchSteps(tufts, marshRoot, out); // (the ground's own colour under each: user)
+  MARSH_PATCHES.list = out;
+}
 function patchesOf(placed, colorFn) {
+  const out = [];
+  for (const _ of patchSteps(placed, colorFn, out, Infinity));
+  return out;
+}
+/** patchesOf a slice at a time (a generator), into out: a step every `slice` tufts. */
+function* patchSteps(placed, colorFn, out, slice = 15000) {
   const map = new Map();
+  let n = 0;
   for (const t of placed) {
+    if (++n % slice === 0) yield;
     const key = `${Math.round(t.d.x * CELLS)},${Math.round(t.d.y * CELLS)},${Math.round(t.d.z * CELLS)}`;
     if (!map.has(key)) map.set(key, []);
     map.get(key).push(t);
   }
   const shuffle = rng(17);
   const c = new THREE.Color();
-  return [...map.values()].map((tufts) => {
+  let done = 0;
+  for (const tufts of map.values()) {
     for (let i = tufts.length - 1; i > 0; i--) { const j = Math.floor(shuffle() * (i + 1)); [tufts[i], tufts[j]] = [tufts[j], tufts[i]]; }
     const ground = new Float32Array(tufts.length * 3);
     tufts.forEach((t, i) => colorFn(c, t.h, 0, t.d).multiplyScalar(0.92).toArray(ground, i * 3));
-    return { tufts, ground };
-  });
+    out.push({ tufts, ground });
+    if ((done += tufts.length) >= slice / 3) { done = 0; yield; }
+  }
 }
 
 /*

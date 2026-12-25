@@ -4,13 +4,14 @@ import * as THREE from 'three';
 import Sky from './Sky.jsx';
 import { modelsLoaded } from './loaded.js';
 import Planet, { Layer, NEW_WORLD, warmUp, Held } from './Planet.jsx';
-import { WORLD_A, WORLD_B, WORLDS } from './world.js';
+import { WORLD_A, WORLD_B, WORLD_C, WORLDS } from './world.js';
 import WildDogs from './WildDogs.jsx';
-import Crocodiles, { SeaCroc, LakeShark } from './Crocodiles.jsx';
+import Crocodiles, { SeaCroc, LakeShark, MarshCrocs } from './Crocodiles.jsx';
 import Hawk from './Hawk.jsx';
 import Player from './Player.jsx';
 import Effects, { COMPOSER } from './Effects.jsx';
 import Rain from './Rain.jsx';
+import Lightning from './Lightning.jsx';
 import { TOUCH } from './touch.js';
 import { THREAT } from './threats.js';
 import { DIVE_KEYS, DIVE_LABEL, isDiveKey } from './diveKey.js';
@@ -49,6 +50,13 @@ function NewWorldOnly({ children }) {
     return () => t.forEach(clearTimeout);
   }, [seen, gl, scene, camera]);
   return seen ? children : null;
+}
+
+/** Its children only once the marsh world is up (Planet.jsx MarshWorld). */
+function MarshOnly({ children }) {
+  const [on, setOn] = useState(false);
+  useFrame(() => { if (!on && WORLD_C.built) setOn(true); });
+  return on ? children : null;
 }
 
 function ThreatEdge() {
@@ -351,7 +359,14 @@ export default function App() {
             </Suspense>
           </Layer>
         </NewWorldOnly>
+        {/* (The marsh world's alligators: once it's up.) */}
+        <MarshOnly>
+          <Layer layer={WORLD_C.layer}>
+            <MarshCrocs />
+          </Layer>
+        </MarshOnly>
         <Rain />
+        <Lightning />
         <Effects />
         <Player hudRef={hudRef} chargeRef={chargeRef} warnRef={warnRef} onPauseChange={onPauseChange} />
         {BENCH && <Bench />}

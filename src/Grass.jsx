@@ -1,13 +1,14 @@
 // Fields of grass: tufts of thin blades over the planet's dry land, swaying in the wind.
 // The moons' tufts (IslandPlants.jsx), in grassy regions with bare ground between them (user): tall
 // in the middle of a region, smaller and smaller toward its border. The wind is done in the vertex shader.
-import { useLayoutEffect, useMemo, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { addTunnel, updateGrassEnemies, GRASS_PART_GLSL } from './leafSway.js';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { PLANET, CRATERS, rng, WORLD_A } from './world.js';
+import { PLANET, CRATERS, rng, WORLD_A, SEA } from './world.js';
 import { grassPatches, grassChance, grassRegion } from './grassPlaces.js';
 import { LIGHT } from './quality.js';
+import { WATER_SEEN } from './groundColor.js';
 import Still from './Still.jsx';
 
 export { grassChance, grassRegion }; // (GroundFuzz.jsx reads grassChance from here)
@@ -20,6 +21,8 @@ export { grassChance, grassRegion }; // (GroundFuzz.jsx reads grassChance from h
 // shrunk to nothing anyway), and from FAR_SHAPE metres on it draws them with a simpler shape.
 const NEAR_K = LIGHT ? 0.7 : 1; // (phones: all of it drawn less far, user)
 const GRASS_FULL = 12 * NEAR_K, GRASS_THIN = 46 * NEAR_K, GRASS_GONE = 60 * NEAR_K, GRASS_MIN = 0.12; // m from the camera
+/** Where the grass thins out with distance (m): full to [0], mostly gone by [1] (Planet.jsx paints it in from there on). */
+export const GRASS_FADE_RANGE = [GRASS_FULL, GRASS_THIN];
 const GRASS_FADE = 0.12;
 const FAR_SHAPE = 16; // m
 const grassDensity = (d) => (GRASS_MIN + (1 - GRASS_MIN) * (1 - THREE.MathUtils.smoothstep(d, GRASS_FULL, GRASS_THIN))) * (1 - THREE.MathUtils.smoothstep(d, GRASS_THIN, GRASS_GONE));
@@ -40,6 +43,9 @@ const GREEN_BASE = new THREE.Color('#7a8459'), GREEN_TIP = new THREE.Color('#7a8
 const GRASS_WHITE = ['#ffffff', '#f8f8f8', '#f2f2f2'].map((h) => new THREE.Color(h));
 const GRASS_DRY = ['#ffffff', '#f3e9d6', '#e9dcc0', '#fff4dc'].map((h) => new THREE.Color(h));
 const GRASS_GREEN = ['#b7c48a', '#a4b47a', '#c5c98e'].map((h) => new THREE.Color(h));
+// The marsh world's sawgrass (world.js WORLD_C): olive at the base, pale gold-tan at the tips, some stretches greener.
+const MARSH_BASE = new THREE.Color('#948b6e'), MARSH_TIP = new THREE.Color('#b3aa88'); // (the land's colour: user)
+const MARSH_LOOK = [new THREE.Color('#ffffff')]; // (all one colour: user)
 
 /** The moons' tuft: nine thin blades fanning out from one spot and curving outward, height 1. far: a simpler one, fewer and wider blades. */
 function tuftGeometry(far = false, base = BASE, tip = TIP) {
@@ -79,10 +85,14 @@ function tuftGeometry(far = false, base = BASE, tip = TIP) {
 
 /** The grass's material (the marsh's reeds use it too). fade: thin it with distance (see GRASS_FULL;
  * the instances then need an aRank attribute). */
-export function makeMaterial({ fade = false } = {}) {
+// (The marsh's: a blade standing in water takes the water's colour where it comes out of it, turning to
+// its own over WATER_BLEND above the surface: no hard line where it meets the water: user.)
+const WATER_BLEND = 0.35; // m
+const MARSH_WATER = WATER_SEEN; // (the tea-brown water as it looks: groundColor.js)
+export function makeMaterial({ fade = false, water = 0 } = {}) {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 1 });
   mat.userData.time = { value: 0 };
-  if (fade) mat.customProgramCacheKey = () => 'planet-grass-fade';
+  if (fade) mat.customProgramCacheKey = () => 'planet-grass-fade' + (water ? '-water' : '');
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = mat.userData.time;
     addTunnel(shader); // (tufts in the way of the camera lean aside: leafSway.js)
@@ -118,11 +128,15 @@ export function makeMaterial({ fade = false } = {}) {
         .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
 	objectNormal = normalize( mix( vec3( 0.0, 1.0, 0.0 ), objectNormal, ${BLADE_ANGLE.toFixed(2)} * smoothstep( 0.0, ${ROOT.toFixed(2)}, position.y ) ) );`)
         .replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvGround = aGround;\n\tvBladeY = position.y;');
+      if (water) shader.vertexShader = 'varying float vAbove;\n' + shader.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
+	vAbove = length( ( modelMatrix * instanceMatrix * vec4( transformed, 1.0 ) ).xyz ) - ${water.toFixed(3)};`);
       shader.fragmentShader = 'varying vec3 vGround;\nvarying float vBladeY;\n' + shader.fragmentShader.replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-	diffuseColor.rgb = mix( vGround, mix( vGround * ${TIP_LIGHT.toFixed(2)}, diffuseColor.rgb, ${OWN_COLOUR.toFixed(2)} ), smoothstep( 0.0, ${ROOT.toFixed(2)}, vBladeY ) );`,
+	diffuseColor.rgb = mix( vGround, mix( vGround * ${TIP_LIGHT.toFixed(2)}, diffuseColor.rgb, ${OWN_COLOUR.toFixed(2)} ), smoothstep( 0.0, ${ROOT.toFixed(2)}, vBladeY ) );` + (water ? `
+	diffuseColor.rgb = mix( vec3( ${MARSH_WATER.toArray().map((v) => v.toFixed(3)).join(', ')} ), diffuseColor.rgb, smoothstep( -0.05, ${WATER_BLEND.toFixed(2)}, vAbove ) );` : ''),
       );
+      if (water) shader.fragmentShader = 'varying float vAbove;\n' + shader.fragmentShader;
     }
   };
   return mat;
@@ -151,7 +165,7 @@ export function updateGrassForCraters() {
 }
 
 /** One patch of grass: its own instanced mesh, so it can be thinned and skipped by distance. */
-function GrassPatch({ near, far, material, tufts, ground, patchRef, home }) {
+function GrassPatch({ near, far, material, tufts, ground, patchRef, home, marsh }) {
   const ref = useRef();
   // Each tuft's rank: its place in the (random) list. Both shapes (the blades themselves are shared by every patch).
   const shapes = useMemo(() => {
@@ -182,7 +196,7 @@ function GrassPatch({ near, far, material, tufts, ground, patchRef, home }) {
       sc.set(t.scale * 0.8, t.scale, t.scale * 0.8);
       mesh.setMatrixAt(i, m.compose(pos, q, sc));
       // As on the island: pale straw on open ground, greener where the trees grow.
-      const list = !home ? GRASS_WHITE : t.green > 0.4 ? GRASS_GREEN : GRASS_DRY;
+      const list = marsh ? MARSH_LOOK : !home ? GRASS_WHITE : t.green > 0.4 ? GRASS_GREEN : GRASS_DRY;
       mesh.setColorAt(i, c.copy(list[Math.floor(t.pick * list.length)]));
     });
     mesh.instanceMatrix.needsUpdate = true;
@@ -196,20 +210,22 @@ function GrassPatch({ near, far, material, tufts, ground, patchRef, home }) {
     GRASS_PATCHES.push(entry);
     hideGrassIn(entry);
     return () => GRASS_PATCHES.splice(GRASS_PATCHES.indexOf(entry), 1);
-  }, [tufts, shapes, patchRef, home]);
+  }, [tufts, shapes, patchRef, home, marsh]);
   return <instancedMesh ref={ref} args={[shapes[0], material, tufts.length]} raycast={() => null} />;
 }
 
 const NO_GRASS = new URLSearchParams(location.search).has('nograss'); // for measuring its cost
+const STAGGER = 25;
 
 /** A world's grass (world.js WORLD_A, or the new world's). */
 export default function Grass({ world = WORLD_A }) {
   const home = world === WORLD_A;
   if (NO_GRASS) return null;
   // (The new world's blades: the first moon's clearing green, base to tip: user.)
-  const [base, tip] = home ? [BASE, TIP] : [GREEN_BASE, GREEN_TIP];
+  const marsh = world.key === 'C';
+  const [base, tip] = home ? [BASE, TIP] : marsh ? [MARSH_BASE, MARSH_TIP] : [GREEN_BASE, GREEN_TIP];
   const near = useMemo(() => tuftGeometry(false, base, tip), [base, tip]), far = useMemo(() => tuftGeometry(true, base, tip), [base, tip]);
-  const material = useMemo(() => makeMaterial({ fade: true }), []);
+  const material = useMemo(() => makeMaterial({ fade: true, water: marsh ? PLANET.radius + SEA : 0 }), [marsh]);
   // Group the tufts into patches by direction.
   const patches = useMemo(() => {
     return grassPatches(world).map(({ tufts, ground }) => {
@@ -223,6 +239,9 @@ export default function Grass({ world = WORLD_A }) {
   }, [world]);
   const meshes = useRef([]);
   const setters = useMemo(() => patches.map((_, i) => (m) => (meshes.current[i] = m)), [patches]);
+  // (The marsh's, everywhere: put up STAGGER patches a frame, not all at once (a 2 s freeze on a phone).)
+  const [shown, setShown] = useState(marsh ? 0 : Infinity);
+  useFrame(() => { if (shown < patches.length) setShown((n) => n + STAGGER); });
 
   useFrame(({ clock, camera }, dt) => {
     if (home) updateGrassEnemies(Math.min(dt, 0.1), camera.position);
@@ -238,5 +257,5 @@ export default function Grass({ world = WORLD_A }) {
     });
   });
 
-  return <Still>{patches.map((p, i) => <GrassPatch key={i} near={near} far={far} material={material} tufts={p.tufts} ground={p.ground} patchRef={setters[i]} home={home} />)}</Still>;
+  return <Still>{patches.slice(0, shown).map((p, i) => <GrassPatch key={i} near={near} far={far} material={material} tufts={p.tufts} ground={p.ground} patchRef={setters[i]} home={home} marsh={marsh} />)}</Still>;
 }

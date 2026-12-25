@@ -5,7 +5,7 @@ import { growIslandPlants } from './islandPlants.js';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import Flora from './Props.jsx';
 import Glow from './Glow.jsx';
-import Grass from './Grass.jsx';
+import Grass, { GRASS_FADE_RANGE } from './Grass.jsx';
 import Marsh from './Marsh.jsx';
 import GroundFuzz, { IslandFuzz } from './GroundFuzz.jsx';
 import IslandPlants, { ROCK_MATERIAL as ISLAND_ROCK } from './IslandPlants.jsx';
@@ -26,11 +26,13 @@ import {
 } from './world.js';
 import { shoreType } from './world.js';
 import { WAKE_GLSL, wakePlanet, CROC_WAKE_GLSL, crocBody, crocTrailPts } from './wake.js';
-import { MOONS, MOON_B, MOON_B2, MOON_B3, DEBRIS_B, WORLDS, OCEAN_B, OCEAN_DROP, OCEAN_EASE, ISLES_B, ISLE_DOME, ISLET_B, ISLE_SHORE_GLSL, DEEPEN_TEXTURE, DEEPEN_SCALE, WORLD_A, WORLD_B, PLANET_B_WAVES, PLANET_BASE_HEIGHT } from './world.js';
+import { MOONS, MOON_B, MOON_B2, MOON_B3, DEBRIS_B, WORLDS, OCEAN_B, OCEAN_DROP, OCEAN_EASE, ISLES_B, ISLE_DOME, ISLET_B, ISLE_SHORE_GLSL, DEEPEN_TEXTURE, DEEPEN_SCALE, WORLD_A, WORLD_B, WORLD_C, C_CLEAR, buildMarshGrid, PLANET_B_WAVES, PLANET_BASE_HEIGHT } from './world.js';
 import { worldFlora } from './flora.js';
+import MarshPads from './MarshPads.jsx';
 import { loadBakedB } from './baked.js';
+import { marshGrassSteps } from './grassPlaces.js';
 
-import { C, sm, planetColor, planetColorB, isleColor } from './groundColor.js';
+import { C, sm, planetColor, planetColorB, planetColorC, isleColor, MARL, WATER_SEEN, WATER_SHARE, IN_WATER } from './groundColor.js';
 import { shaded } from './treeShade.js';
 export { planetColor };
 // The ground's colour with the trees' shade on it (treeShade.js).
@@ -73,9 +75,21 @@ const earthGLSL = (dark, mid, seam) => `
 
 // (Bare earth on steep ground: this world's only; the new world's cliffs are sand like the rest: user.)
 const EARTH = ['#3b322a', '#5f5244', '#7d7262'];
-function makeTerrainMaterial(extra = {}, earth = false) {
+/*
+ * The marsh world's grass, seen from too far off for its tufts to be drawn (they thin out with distance:
+ * Grass.jsx): painted onto its ground and its grassy water instead (user: the planet looked bare and
+ * jagged from high up), fading in as they fade out, in the grass's colour, streaked a little.
+ */
+const marshFarGLSL = (pos, noise, h) => `
+        float gFar = smoothstep( ${(GRASS_FADE_RANGE[0] * 1.2).toFixed(1)}, ${GRASS_FADE_RANGE[1].toFixed(1)}, length( vViewPosition ) )
+                   * smoothstep( ${(-C_CLEAR - 0.1).toFixed(2)}, ${(-C_CLEAR + 0.3).toFixed(2)}, ${h} );
+        float gStreak = ${noise}( ${pos} * 1.9 ) * 0.55 + ${noise}( ${pos} * 6.3 + 17.0 ) * 0.45;
+        float gSwathe = ${noise}( ${pos} * 0.09 + 5.0 ) * 0.6 + ${noise}( ${pos} * 0.27 - 9.0 ) * 0.4; // (broad swathes, lighter and darker, as wind lays the grass)
+        vec3 gRoot = mix( ${glslColor(MARL)}, ${glslColor(WATER_SEEN)}, ${WATER_SHARE.toFixed(2)} * smoothstep( ${IN_WATER[0].toFixed(2)}, ${IN_WATER[1].toFixed(2)}, -( ${h} ) ) ); // (as the blades: groundColor.js marshGrassRoot)
+        diffuseColor.rgb = mix( diffuseColor.rgb, gRoot * 1.1 * ( 0.8 + 0.4 * gStreak ) * ( 0.78 + 0.44 * gSwathe ), gFar );`;
+function makeTerrainMaterial(extra = {}, earth = false, marsh = false) {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, ...extra });
-  mat.customProgramCacheKey = () => (earth ? 'terrain-earth-' + earth : 'terrain');
+  mat.customProgramCacheKey = () => (marsh ? 'terrain-marsh' : earth ? 'terrain-earth-' + earth : 'terrain');
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = 'varying vec3 vTerrainPos;\nvarying vec3 vTerrainNormal;\n' + shader.vertexShader.replace(
       '#include <begin_vertex>',
@@ -102,6 +116,7 @@ float tFbm( vec3 p ) { return 0.5 * tNoise( p ) + 0.25 * tNoise( p * 2.03 ) + 0.
         diffuseColor.rgb *= 0.72 + 0.42 * broad + 0.18 * ( fine - 0.5 ) + 0.08 * ( grain - 0.5 );
         diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 1.06, 1.0, 0.88 ), smoothstep( 0.55, 0.8, broad ) ); // sun-bleached patches
         ${earth ? earthGLSL(...EARTH) : ''}
+        ${marsh ? marshFarGLSL('vTerrainPos', 'tNoise', `( length( vTerrainPos ) - ${PLANET.radius.toFixed(1)} )`) : ''}
       }`,
     );
   };
@@ -109,6 +124,7 @@ float tFbm( vec3 p ) { return 0.5 * tNoise( p ) + 0.25 * tNoise( p * 2.03 ) + 0.
 }
 const TERRAIN_MATERIAL = makeTerrainMaterial({}, 'A');
 const TERRAIN_MATERIAL_B = makeTerrainMaterial({});
+const TERRAIN_MATERIAL_C = makeTerrainMaterial({}, false, true);
 
 /** Smooth-shaded terrain for a body: a displaced, vertex-coloured icosphere. */
 /** The planet's terrain geometry, for craters to dent. */
@@ -159,8 +175,13 @@ function stitchPortals(geo, portals, heights, radius) {
     for (const i of [a, b, c]) if (!inside[i]) edgeOwner[i] = k;
   }
   // The edge left round each hole, in order: the kept triangles' sides with nothing on their other side.
+  // (Only the sides with both ends by a hole can be on its edge: just those looked at, not the whole
+  // planet's, which took a third of a second for each world.)
   const sides = new Set();
-  for (let t = 0; t < keep.length; t += 3) for (let e = 0; e < 3; e++) sides.add(keep[t + e] * 4194304 + keep[t + ((e + 1) % 3)]);
+  for (let t = 0; t < keep.length; t += 3) for (let e = 0; e < 3; e++) {
+    const p = keep[t + e], r = keep[t + ((e + 1) % 3)];
+    if (edgeOwner[p] >= 0 && edgeOwner[r] >= 0) sides.add(p * 4194304 + r);
+  }
   const after = portals.map(() => new Map());
   for (const q of sides) {
     const p = Math.floor(q / 4194304), r = q % 4194304;
@@ -230,12 +251,21 @@ function stitchPortals(geo, portals, heights, radius) {
   return [g, h];
 }
 
-function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = false, portals = null }) {
-  const geometry = useMemo(() => {
-    let geo = new THREE.IcosahedronGeometry(1, detail);
+/** The unit sphere each world's ground is shaped from, made once for each detail and copied (it took
+ * half a second each time: a stall going into another world). */
+const SPHERES = new Map();
+function unitSphere(detail) {
+  if (!SPHERES.has(detail)) {
+    const geo = new THREE.IcosahedronGeometry(1, detail);
     geo.deleteAttribute('normal');
     geo.deleteAttribute('uv');
-    geo = mergeVertices(geo); // shared vertices → smooth normals
+    SPHERES.set(detail, mergeVertices(geo)); // shared vertices → smooth normals
+  }
+  return SPHERES.get(detail).clone();
+}
+function Terrain({ body, detail, colorFn, material = TERRAIN_MATERIAL, flat = false, portals = null }) {
+  const geometry = useMemo(() => {
+    let geo = unitSphere(detail);
     let pos = geo.attributes.position;
     let heights = new Float32Array(pos.count);
     const v = new THREE.Vector3();
@@ -362,18 +392,40 @@ float isleDepth( vec3 up ) {
 }`;
 }
 
-/** b: the new world's sea (its own depths, no giant's pond, turquoise over pale sand: user). */
-function makeWaterMaterial(b = false) {
+/*
+ * The marsh world's water depth (world.js WORLD_C), by latitude and longitude (as uDeepen is read),
+ * DEPTH_C_SCALE m to 1: its water's shader reads it rather than working the ground out itself.
+ */
+const DEPTH_C_SCALE = 10, DEPTH_C_W = 512, DEPTH_C_H = 256;
+function depthTextureC() {
+  const data = new Uint8Array(DEPTH_C_W * DEPTH_C_H), d = new THREE.Vector3();
+  for (let j = 0; j < DEPTH_C_H; j++) {
+    const lat = ((j + 0.5) / DEPTH_C_H - 0.5) * Math.PI, cl = Math.cos(lat), sl = Math.sin(lat);
+    for (let i = 0; i < DEPTH_C_W; i++) {
+      const lon = ((i + 0.5) / DEPTH_C_W) * Math.PI * 2;
+      d.set(cl * Math.cos(lon), sl, cl * Math.sin(lon));
+      data[j * DEPTH_C_W + i] = Math.round(THREE.MathUtils.clamp((SEA - WORLD_C.height(d)) / DEPTH_C_SCALE, 0, 1) * 255);
+    }
+  }
+  const t = new THREE.DataTexture(data, DEPTH_C_W, DEPTH_C_H, THREE.RedFormat, THREE.UnsignedByteType);
+  t.wrapS = THREE.RepeatWrapping; t.magFilter = t.minFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  return t;
+}
+/** b: the new world's sea (its own depths, no giant's pond, turquoise over pale sand: user). c: the
+ * marsh world's (tea-brown, clear over its pale bottom; no surf along its shores, which are grass). */
+function makeWaterMaterial(b = false, c = false) {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.06, metalness: 0, transparent: true, side: THREE.DoubleSide, depthWrite: false });
-  mat.customProgramCacheKey = () => (b ? 'water-b' : 'water');
-  mat.userData.uniforms = { uTime: { value: 0 }, uSky: { value: new THREE.Color('#9cc3e0') }, uWake: { value: wakePlanet }, uCrocBody: { value: crocBody }, uCrocTrail: { value: crocTrailPts }, uDeepen: { value: DEEPEN_TEXTURE() }, uIsle: { value: isleShoreTexture(b ? WORLD_B : WORLD_A) } };
+  mat.customProgramCacheKey = () => (c ? 'water-c' : b ? 'water-b' : 'water');
+  const W = c ? WORLD_C : b ? WORLD_B : WORLD_A;
+  mat.userData.uniforms = { uTime: { value: 0 }, uSky: { value: new THREE.Color('#9cc3e0') }, uWake: { value: wakePlanet }, uCrocBody: { value: crocBody }, uCrocTrail: { value: crocTrailPts }, uDeepen: { value: c ? depthTextureC() : DEEPEN_TEXTURE() }, uIsle: { value: isleShoreTexture(W) } };
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, mat.userData.uniforms);
     shader.fragmentShader = /* glsl */ `uniform float uTime;
 uniform vec3 uSky;
 uniform sampler2D uDeepen; // the giant's pond, deepened (world.js): by latitude and longitude
 uniform sampler2D uIsle; // the islands' shores (isleShoreTexture)
-${isleGlsl(b ? WORLD_B : WORLD_A)}
+${isleGlsl(W)}
 ${WAKE_GLSL}
 ${CROC_WAKE_GLSL}
 ` + shader.fragmentShader.replace('#include <lights_pars_begin>', `#include <lights_pars_begin>
@@ -400,15 +452,15 @@ float wRipple( vec3 p ) {
         vec3 wUp = normalize( vPlanetWorld );
         // (Sea level is 0. The giant's pond is deeper than the waves make it: world.js pondDeepening.)
         vec2 wLL = vec2( fract( atan( wUp.z, wUp.x ) / 6.28318 + 1.0 ), asin( clamp( wUp.y, -1.0, 1.0 ) ) / 3.14159 + 0.5 );
-        float wDepth = ${b ? 'max( 0.0, -cnpHeightB( wUp ) )' : `max( 0.0, -cnpHeight( wUp ) + texture2D( uDeepen, wLL ).r * ${DEEPEN_SCALE.toFixed(3)} )`};
+        float wDepth = ${c ? `texture2D( uDeepen, wLL ).r * ${DEPTH_C_SCALE.toFixed(1)}` : b ? 'max( 0.0, -cnpHeightB( wUp ) )' : `max( 0.0, -cnpHeight( wUp ) + texture2D( uDeepen, wLL ).r * ${DEEPEN_SCALE.toFixed(3)} )`};
         wDepth = min( wDepth, isleDepth( wUp ) ); // (shallow by the islands, as by any shore)
         float wCosV = dot( wUp, normalize( cameraPosition - vPlanetWorld ) ); // 1 looking straight down, 0 grazing
         {
           // Open ocean, not a lagoon: dark slate-green over the black sand, falling away fast to
           // near-black blue (deep water swallows the light; only a little blue comes back).
-          vec3 shallow = ${b ? 'vec3( 0.08, 0.42, 0.42 )' : 'vec3( 0.05, 0.13, 0.13 )'};
-          vec3 mid = ${b ? 'vec3( 0.02, 0.17, 0.26 )' : 'vec3( 0.015, 0.055, 0.075 )'};
-          vec3 deep = ${b ? 'vec3( 0.004, 0.04, 0.1 )' : 'vec3( 0.003, 0.014, 0.03 )'};
+          vec3 shallow = ${c ? 'vec3( 0.16, 0.13, 0.06 )' : b ? 'vec3( 0.08, 0.42, 0.42 )' : 'vec3( 0.05, 0.13, 0.13 )'};
+          vec3 mid = ${c ? 'vec3( 0.06, 0.05, 0.02 )' : b ? 'vec3( 0.02, 0.17, 0.26 )' : 'vec3( 0.015, 0.055, 0.075 )'};
+          vec3 deep = ${c ? 'vec3( 0.012, 0.014, 0.008 )' : b ? 'vec3( 0.004, 0.04, 0.1 )' : 'vec3( 0.003, 0.014, 0.03 )'};
           diffuseColor.rgb = mix( mix( shallow, mid, smoothstep( 0.0, 1.8, wDepth ) ), deep, smoothstep( 1.8, 7.0, wDepth ) );
           // Refraction: a slanting view bends down into the water and travels farther through it
           // (Snell, water 1.33), so it reaches murk sooner; at grazing angles the water is opaque
@@ -420,14 +472,18 @@ float wRipple( vec3 p ) {
           if ( wCosV > 0.0 ) diffuseColor.a = max( diffuseColor.a, 1.0 - smoothstep( 0.06, 0.32, wCosV ) );
           // Foam: lines of surf lapping at the shore, broken up and drifting.
           // (And round the swimming bird and its wake, as if it were a bit of shore: wake.js.)
-          float fDepth = min( min( wDepth, wakeDepth( vPlanetWorld, false, 0.5 ) ), crocWakeDepth( vPlanetWorld, 0.5 ) );
+          float fDepth = min( min( ${c ? '1e3' : 'wDepth'}, wakeDepth( vPlanetWorld, false, 0.5 ) ), crocWakeDepth( vPlanetWorld, 0.5 ) );
           float surf = sin( fDepth * 22.0 - uTime * 1.6 + cnpNoise( vPlanetWorld * 0.8 ) * 6.0 ) * 0.5 + 0.5;
           float foam = ( 1.0 - smoothstep( 0.02, 0.8, fDepth ) ) * smoothstep( 0.45, 0.8, surf * cnpNoise( vPlanetWorld * 2.5 + uTime * 0.2 ) * 1.8 );
           foam = max( foam, 1.0 - smoothstep( 0.0, 0.14, fDepth ) ); // a solid white line where it meets the sand
           diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.93, 0.96, 0.96 ), foam * 0.85 );
           diffuseColor.a = max( diffuseColor.a, foam * 0.95 );
-        }`,
+        }
+        float gFarW = 0.0;
+        ${c ? `{ ${marshFarGLSL('vPlanetWorld', 'cnpNoise', '-wDepth')}
+          diffuseColor.a = mix( diffuseColor.a, 1.0, gFar ); gFarW = gFar; }` : ''}`,
       )
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n        roughnessFactor = mix( roughnessFactor, 1.0, gFarW ); // (matte where it\'s painted grass)')
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
@@ -447,7 +503,7 @@ float wRipple( vec3 p ) {
           // Calmer with distance: far off, the ripples are smaller than a pixel and their pattern
           // would show as a regular weave.
           float wFar = 1.0 - 0.85 * smoothstep( 30.0, 140.0, length( vViewPosition ) );
-          vec3 nW = normalize( wUp - ( t1 * gx + t2 * gy ) * 0.17 * wFar );
+          vec3 nW = normalize( wUp - ( t1 * gx + t2 * gy ) * 0.17 * wFar * ( 1.0 - gFarW ) ); // (no ripples where it's painted grass)
           normal = normalize( ( viewMatrix * vec4( nW, 0.0 ) ).xyz ) * faceDirection;
         }`,
       )
@@ -466,8 +522,9 @@ float wRipple( vec3 p ) {
           float rim = 1.0 - smoothstep( 0.0, 0.07, wRim );
           vec3 mirrored = uSky * mix( vec3( 1.0 ), vec3( 0.34, 0.5, 0.66 ), rim );
           mirrored *= mix( 0.45, 1.0, smoothstep( 1.0, 3.0, wEdge ) );
-          outgoingLight = mix( outgoingLight, mirrored, clamp( 0.04 + 0.96 * fres, 0.0, 1.0 ) * 0.75 * above );
+          outgoingLight = mix( outgoingLight, mirrored, clamp( 0.04 + 0.96 * fres, 0.0, 1.0 ) * 0.75 * above * ( 1.0 - gFarW ) );
           diffuseColor.a = mix( diffuseColor.a, 1.0, fres * above );
+          ${c ? "diffuseColor.a *= smoothstep( 0.02, 0.35, wDepth ); // (the marsh's: thinning to nothing at the shore, no bright edge there: user)" : ""}
         }
         #include <opaque_fragment>`,
       );
@@ -717,6 +774,53 @@ export function Layer({ layer, children }) {
 
 // The new world's planet (world.js WORLD_B), as the terrain is built from it: the same size, its own ground.
 export const PLANET_B = { ...PLANET, name: 'new world', height: WORLD_B.height, shapeHeight: WORLD_B.shapeHeight };
+export const PLANET_C = { ...PLANET, name: 'marsh world', height: WORLD_C.height, shapeHeight: WORLD_C.shapeHeight };
+
+/** The marsh world's water (its depths worked out only when it's first put up). */
+function WaterC() {
+  const material = useMemo(() => makeWaterMaterial(false, true), []);
+  return <Water material={material} />;
+}
+/**
+ * The marsh world (world.js WORLD_C, a test: user): put up only once the bird or the camera is out
+ * of the first world (its one opening is in the new world's ocean), a part at a time.
+ */
+function MarshWorld() {
+  const [go, setGo] = useState(false), [ready, setReady] = useState(false);
+  useFrame(() => { if (!go && (WORLDS.bird !== WORLD_A || WORLDS.cam !== WORLD_A)) setGo(true); });
+  // (Its ground's grid and its grass worked out first, in the time each frame leaves spare, so nothing
+  // holds the game up: world.js buildMarshGrid, grassPlaces.js marshGrassSteps.)
+  useEffect(() => {
+    if (!go) return;
+    let idle = 0, raf = 0, live = true;
+    const steps = (function* () { yield* buildMarshGrid(); yield* marshGrassSteps(WORLD_C); })();
+    const work = (ms) => {
+      const t0 = performance.now();
+      while (performance.now() - t0 < ms) if (steps.next().done) { if (live) setReady(true); return true; }
+      return false;
+    };
+    const step = window.requestIdleCallback
+      ? (deadline) => { if (!work(deadline.didTimeout ? 2 : Math.min(8, deadline.timeRemaining() - 1))) idle = requestIdleCallback(step, { timeout: 200 }); }
+      : () => { if (!work(4)) raf = requestAnimationFrame(step); };
+    if (window.requestIdleCallback) idle = requestIdleCallback(step, { timeout: 200 }); else raf = requestAnimationFrame(step);
+    return () => { live = false; cancelAnimationFrame(raf); if (idle) cancelIdleCallback(idle); };
+  }, [go]);
+  useEffect(() => { if (ready) WORLD_C.built = true; }, [ready]); // (its alligators come next: Crocodiles.jsx MarshCrocs)
+  if (!ready) return null;
+  return (
+    <Layer layer={WORLD_C.layer}>
+      <Staged layer={WORLD_C.layer}>
+        <Terrain body={PLANET_C} detail={110} colorFn={planetColorC} material={TERRAIN_MATERIAL_C} portals={WORLD_C.portals} />
+        {WORLD_C.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL_B} colorFn={planetColorC} />)}
+        <WaterC />
+        <FloraC />
+        <MarshPads />
+        <Grass world={WORLD_C} />
+        <GroundFuzz world={WORLD_C} />
+      </Staged>
+    </Layer>
+  );
+}
 
 /**
  * The new world is built only once the start is up ("tap to play" showing), not before it: the wait
@@ -819,6 +923,12 @@ export function warmUp(gl, scene, camera) {
 // (The new world's moons' planting, worked out a little each frame before they go up: islandPlants.js.)
 const prepMoonsB = () => [MOON_B, MOON_B2, MOON_B3].every((m) => growIslandPlants(m.island, 4) && m.island.growGeometry(4));
 
+/** The marsh world's trees and shrubs, round its opening's pond (flora.js marshPlants). */
+function FloraC() {
+  const items = useMemo(() => worldFlora(WORLD_C), []);
+  return <Flora body={PLANET} items={items} />;
+}
+
 /** The new world's plants (worked out, or read from its file, only when this mounts). */
 function FloraB() {
   const items = useMemo(() => worldFlora(WORLD_B), []);
@@ -857,6 +967,7 @@ export default function World() {
         <Debris moon={MOON_B} items={DEBRIS_B} />
       </Staged>
       </Layer>
+      <MarshWorld />
       </AfterStart>
       {!TEST_FLAGS.has('noatmo') && <Atmosphere />}
       {!TEST_FLAGS.has('noedge') && <HorizonGlow />}

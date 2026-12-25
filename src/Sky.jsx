@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOONS, nearestMoon, rng, randomUnit, WORLDS, WORLD_B, nearestPortal } from './world.js';
+import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOONS, nearestMoon, rng, randomUnit, WORLDS, WORLD_B, WORLD_C, nearestPortal } from './world.js';
 import { GLOW } from './glow.js';
 import { WEATHER, rainAt } from './weather.js';
 
@@ -89,10 +89,13 @@ const FLASH_LIGHT = new THREE.Color('#dfe6ff');
 const STRIKE_GAP = 1.5; // s at least between strikes…
 const STRIKE_MEAN = 5; // …plus a random wait, this long on average (mostly short, now and then long)…
 const STRIKE_LONG = 16; // …and this long at most
-const nextStrike = () => STRIKE_GAP + Math.min(STRIKE_LONG, -STRIKE_MEAN * Math.log(1 - Math.random()));
-const bolt = { wait: nextStrike(), age: Infinity, beats: [] }; // beats: the strike's flickers { at (s), peak, fade (s) }
+// (The marsh world's storm: far more of them (user), STRIKE_GAP apart still.)
+const STRIKE_MEAN_C = 1.2, STRIKE_LONG_C = 4;
+const nextStrike = () => { const c = WORLDS.cam === WORLD_C; return STRIKE_GAP + Math.min(c ? STRIKE_LONG_C : STRIKE_LONG, -(c ? STRIKE_MEAN_C : STRIKE_MEAN) * Math.log(1 - Math.random())); };
+export const bolt = { wait: nextStrike(), age: Infinity, beats: [], n: 0 }; // beats: the strike's flickers { at (s), peak, fade (s) }
 function strike() {
   bolt.age = 0;
+  bolt.n++; // (a new bolt to draw: Lightning.jsx)
   bolt.wait = nextStrike();
   const far = Math.random() < 0.35; // a distant one: fainter and softer
   const strength = far ? 0.2 + 0.25 * Math.random() : 0.6 + 0.4 * Math.random();
@@ -104,7 +107,7 @@ function strike() {
   }
 }
 /** The flash's brightness, age seconds after it struck. */
-function boltGlow(age) {
+export function boltGlow(age) {
   if (age > 2) return 0;
   let glow = 0;
   for (const b of bolt.beats) if (age >= b.at) glow = Math.max(glow, b.peak * Math.exp(-(age - b.at) / b.fade));
@@ -136,6 +139,9 @@ export function seaFog(p, out) {
 // galactic core, split by dark dust lanes.
 const GALAXY_POLE = new THREE.Vector3(0.35, 0.62, -0.7).normalize(); // normal of the galactic plane
 const GALAXY_CORE = new THREE.Vector3().crossVectors(GALAXY_POLE, new THREE.Vector3(1, 0, 0)).normalize();
+// A nebula (user): far from the Milky Way's band, 20° off its pole (70° from the band); night only, as the stars.
+const NEBULA = GALAXY_POLE.clone().multiplyScalar(Math.cos(0.35)).addScaledVector(new THREE.Vector3().crossVectors(GALAXY_POLE, GALAXY_CORE), Math.sin(0.35)).normalize();
+const NEBULA_R = 0.32; // rad: its spread
 
 function gaussian(r) {
   return Math.sqrt(-2 * Math.log(1 - r())) * Math.cos(2 * Math.PI * r());
@@ -216,7 +222,7 @@ function makeGalaxyMaterial(opacity) {
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     fog: false,
-    uniforms: { uOpacity: opacity, uPole: { value: GALAXY_POLE }, uCore: { value: GALAXY_CORE } },
+    uniforms: { uOpacity: opacity, uPole: { value: GALAXY_POLE }, uCore: { value: GALAXY_CORE }, uNeb: { value: NEBULA }, uNebOn: { value: 0 } },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
       void main() {
@@ -225,7 +231,8 @@ function makeGalaxyMaterial(opacity) {
       }`,
     fragmentShader: /* glsl */ `
       uniform float uOpacity;
-      uniform vec3 uPole, uCore;
+      uniform vec3 uPole, uCore, uNeb;
+      uniform float uNebOn; // (the marsh world's sky only: user)
       varying vec3 vDir;
       float sq(float x) { return x * x; } // (pow of a negative isn't defined)
       float hash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
@@ -262,6 +269,37 @@ function makeGalaxyMaterial(opacity) {
         float rose = smoothstep(0.6, 0.78, fbm(d * 13.0 + 5.3)) * band * (1.0 - 0.8 * dust);
         float blue = smoothstep(0.55, 0.75, fbm(d * 5.0 - 9.1)) * band * (1.0 - coreGlow);
         col += vec3(1.0, 0.32, 0.42) * rose * 0.55 + vec3(0.35, 0.55, 1.0) * blue * 0.35;
+        // The nebula (user: like the Trifid): a round cloud of glowing pink-red gas, white-pink at its heart,
+        // split by three dark lanes of dust running out from the middle; a wispy blue cloud above it.
+        // (Worked out only near it.)
+        float nd = dot(d, uNeb);
+        if (uNebOn > 0.5 && nd > ${Math.cos(NEBULA_R * 2.2).toFixed(4)}) {
+          vec3 e1 = normalize(cross(uNeb, vec3(0.0, 1.0, 0.0))), e2 = cross(e1, uNeb);
+          vec2 q = vec2(dot(d, e1), dot(d, e2)) / ${NEBULA_R.toFixed(2)}; // (on the sky, in its spreads)
+          float f1 = fbm(d * 9.0 + 11.0), f2 = fbm(d * 22.0 - 4.0);
+          // The pink-red cloud: round, softly lumpy.
+          vec2 qr = q - vec2(0.0, -0.18);
+          float em = exp(-dot(qr, qr) / 0.22) * (0.45 + 1.0 * f1);
+          vec3 red = mix(vec3(1.0, 0.4, 0.5), vec3(1.0, 0.9, 0.95), smoothstep(0.35, 1.0, em));
+          // The blue cloud above: wispy, fainter.
+          vec2 qb = q - vec2(0.05, 0.55);
+          float bl = exp(-dot(qb * vec2(0.75, 1.1), qb * vec2(0.75, 1.1)) / 0.45) * smoothstep(0.25, 0.75, fbm(d * 6.0 + 3.0) * 0.8 + f2 * 0.35);
+          // Three dark lanes out from the middle, wandering, widening as they go; and a scatter of dust.
+          float lanes = 0.0;
+          for (int i = 0; i < 3; i++) {
+            float ang = 1.75 + float(i) * 2.15 + (fbm(d * 5.0 + float(i) * 7.0) - 0.5) * 0.6;
+            vec2 dir = vec2(cos(ang), sin(ang));
+            float along = dot(qr, dir);
+            vec2 side = qr - dir * along;
+            float wob = (fbm(d * 16.0 + float(i) * 3.0) - 0.5) * 0.12 * along;
+            float wide = (0.012 + 0.035 * max(along, 0.0)) * (0.6 + 0.8 * f2);
+            lanes = max(lanes, exp(-sq((length(side) + wob) / wide)) * smoothstep(0.02, 0.1, along) * (1.0 - smoothstep(0.3, 0.65, along)) * (0.55 + 0.6 * f1));
+          }
+          float dust = 0.55 * lanes + 0.35 * smoothstep(0.55, 0.72, f2) * smoothstep(0.2, 0.6, length(qr));
+          vec3 gas = red * em * 1.5 + vec3(0.15, 0.55, 1.0) * bl * 1.7 * (1.0 - 0.6 * smoothstep(0.3, 0.8, em));
+          col = col * (1.0 - dust * smoothstep(0.05, 0.4, em + bl)) + gas * (1.0 - dust);
+          col += vec3(1.0, 0.95, 0.9) * exp(-dot(qr, qr) / 0.0015) * 1.2; // (the bright star at its heart)
+        }
         col *= 0.34 * uOpacity;
         gl_FragColor = vec4(pow(max(col, 0.0), vec3(2.2)) * 3.0, 1.0);
       }`,
@@ -274,6 +312,7 @@ function Starfield({ opacity }) {
   const galaxy = useMemo(() => makeGalaxyMaterial(opacity), [opacity]);
   useFrame(({ clock, gl }) => {
     material.uniforms.uTime.value = clock.elapsedTime;
+    galaxy.uniforms.uNebOn.value = WORLDS.cam === WORLD_C ? 1 : 0;
     material.uniforms.uPixel.value = gl.getPixelRatio();
   });
   return (

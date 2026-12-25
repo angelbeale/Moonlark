@@ -693,6 +693,7 @@ function oceanIsles(out, w) {
 
 export function worldFlora(w) {
   if (FLORA_OF.has(w)) return FLORA_OF.get(w);
+  if (w.key === 'C') { const out = marshPlants(w); FLORA_OF.set(w, out); return out; } // (the marsh world: grass, and trees round its opening's pond: user)
   // (The new world's, worked out in advance like this one's (scripts/bake.mjs), when the file has it.)
   if (w === WORLD_B && BAKED?.floraB) { const out = decodeFlora(BAKED.floraB); out.push(...islePlants(w)); FLORA_OF.set(w, out); return out; }
   const height = PLANET.height;
@@ -713,6 +714,68 @@ export function worldFlora(w) {
   } finally { PLANET.height = height; }
   out.push(...islePlants(w));
   FLORA_OF.set(w, out);
+  return out;
+}
+/*
+ * The marsh world's trees and shrubs (user): on the island in its opening and on the dry land round the
+ * pond, MARSH_RING wide, planted as the first world's start is: about one tree to 70 m² (half leafy, half
+ * tall, the odd stone pine) and a shrub to 12 m² (mostly the big leafy bushes, a quarter flowering), at
+ * the sizes found there. Nowhere else: the rest is grass.
+ */
+const MARSH_RING = 18; // m of land round the pond's edge
+const MARSH_DRY = 0.08; // m over the water at least
+const SHORTER = 0.6; // (its trees: shorter than the start's, as the openings' islands' are: user)
+function marshPlants(w) {
+  const out = [], height = PLANET.height, P = w.portals[0], R = PLANET.radius, r = rng(7171);
+  const at = new THREE.Vector3(), t1 = new THREE.Vector3(), t2 = new THREE.Vector3();
+  t1.crossVectors(P.u, Math.abs(P.u.y) < 0.9 ? Y : X).normalize(); t2.crossVectors(P.u, t1);
+  const edge = (th) => Math.atan((P.lip * P.scale(th)) / P.rp) * R + 2; // (the pond's: world.js POOL_RIM)
+  const trees = [], shrubs = [];
+  PLANET.height = w.height;
+  try {
+    const reach = Math.atan((P.lip * 1.6) / P.rp) * R + 2 + MARSH_RING;
+    for (let x = -reach; x <= reach; x += 1.5) for (let y = -reach; y <= reach; y += 1.5) {
+      const d = at.copy(P.u).addScaledVector(t1, (x + (r() - 0.5) * 1.5) / R).addScaledVector(t2, (y + (r() - 0.5) * 1.5) / R).normalize().clone();
+      const m = d.angleTo(P.u) * R, th = Math.atan2(d.dot(P.b), d.dot(P.a));
+      const isle = P.across(d.clone().multiplyScalar(P.rp)) < P.isleAt(P.angle(d.clone().multiplyScalar(P.rp)));
+      if (!isle && (m < edge(th) || m > edge(th) + MARSH_RING)) continue;
+      if (w.height(d) < SEA + MARSH_DRY || slopeAt(PLANET, d) > 0.45) continue;
+      const u = r() * 30; // (a 2.25 m² cell: one in 31 has a tree, one in 5.3 a shrub)
+      if (u < 1) {
+        if (trees.some((t) => t.angleTo(d) * R < 4)) continue;
+        const v = r(), kind = v < 0.45 ? 'broadleaf' : v < 0.9 ? 'tall' : 'stonePine';
+        const scale = SHORTER * (kind === 'broadleaf' ? 0.66 + r() * 0.8 : kind === 'tall' ? 0.71 + r() * 0.6 : 0.86 + r() * 0.41);
+        out.push(makeItem(kind, PLANET, d, r, scale)); trees.push(d);
+      } else if (u < 1 + 5.6) {
+        if (trees.some((t) => t.angleTo(d) * R < 1.6) || shrubs.some((t) => t.angleTo(d) * R < 1.2)) continue;
+        r(); out.push(makeItem('bush', PLANET, d, r, 1 + r() * 1.6)); shrubs.push(d); // (no flowering ones: user)
+      }
+    }
+    out.push(...stonePole(w, P.u.clone().negate(), r));
+  } finally { PLANET.height = height; }
+  return out;
+}
+/*
+ * Stones, very dark grey, littered over the ground on the far side of the marsh planet from its opening
+ * (user; once a pole of them): STONES_N within STONES_R of that point, thickest in the middle, mostly small,
+ * now and then a big one; on land or in the shallows, never out in a clearing.
+ */
+const STONES_N = 60, STONES_R = 28; // stones; m
+function stonePole(w, at, r) {
+  const out = [], R = PLANET.radius;
+  const t1 = new THREE.Vector3().crossVectors(at, Math.abs(at.y) < 0.9 ? Y : X).normalize(), t2 = new THREE.Vector3().crossVectors(at, t1);
+  for (let k = 0, tries = 0; k < STONES_N && tries < STONES_N * 20; tries++) {
+    const ang = r() * Math.PI * 2, dist = STONES_R * Math.pow(r(), 0.75);
+    const d = at.clone().addScaledVector(t1, (Math.cos(ang) * dist) / R).addScaledVector(t2, (Math.sin(ang) * dist) / R).normalize();
+    if (SEA - w.height(d) > 0.8) continue; // (not out in deep water)
+    if (out.some((o) => o.dir.angleTo(d) * R < 1.2)) continue;
+    const size = r() < 0.12 ? 1.1 + r() * 1.2 : 0.25 + r() ** 1.5 * 0.7;
+    const it = makeItem(r() < 0.3 ? 'shard' : 'boulder', PLANET, d, r, size);
+    it.tint = 0.22 + 0.08 * r(); // (very dark grey: user)
+    it.hue = 0;
+    out.push(it);
+    k++;
+  }
   return out;
 }
 const COLLIDERS_A = [...COLLIDERS];

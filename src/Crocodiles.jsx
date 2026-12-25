@@ -27,14 +27,14 @@ import { LoadedMark } from './loaded.js';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { rocksNear } from './rocks.js';
-import { sunDirectionAt, PLANET, SEA, rng, WORLD_TIME, startDirection, WORLDS, WORLD_A, WORLD_B, OCEAN_B, ISLES_B, PORTALS_B, onBirdWorld } from './world.js';
+import { sunDirectionAt, PLANET, SEA, rng, WORLD_TIME, startDirection, WORLDS, WORLD_A, WORLD_B, WORLD_C, OCEAN_B, ISLES_B, PORTALS_B, onBirdWorld } from './world.js';
 import { FLORA, COLLIDERS } from './flora.js';
 import { rainAt } from './weather.js';
 import { THREAT } from './threats.js';
 import { POOL, POOL2, giantWater, inMarsh } from './pool.js';
 import { HUNTER_START, GUARD_POSTS, GUARD_RANGE } from './places.js'; // (chosen by the user)
 import { emitSplash } from './Feathers.jsx';
-import { crocBody, CROC_BODY_N, updateCrocTrail } from './wake.js';
+import { crocBody, CROC_BODY_N, CROC_MAX, updateCrocTrail } from './wake.js';
 import { GLOW } from './glow.js';
 import { pressGrass } from './leafSway.js';
 import { inView } from './quality.js';
@@ -224,6 +224,7 @@ const CARRY_SWIM = 5, CARRY_RUN = 5.5; // m/s: making off with its catch
 const FLEE_FOR = 6; // s: struck by the wolf, it makes off this long (user)
 const WOLF_BACK = -0.35; // the wolf's back is to it: its head well behind the wolf's shoulders (cos of its angle off the wolf's facing, ~110°)
 const SWIM_DEPTH = 1.35; // m of water: deeper than this it swims, shallower it walks on the bottom
+const MARSH_UNSEEN = 35; // m (see Croc)
 const LURK_Y = -1.12; // m: the model's origin below the surface while stalking (eyes just out)
 const SWIM_Y = -0.98; // ...while swimming hard
 const STALK_SINK = 0.85; // m: stalking, it sinks this much more...
@@ -368,6 +369,7 @@ if (typeof window !== 'undefined') window.crocHomes = () => CROC_HOMES.map((d) =
  * crocodile is in. (Land is open to them.)
  */
 function mayGo(c, dir, heading = c.heading) {
+  if (c.world === WORLD_C) return c.kind === 'giant' ? c.pool.near(dir) : !MARSH_POOL.near(dir) && dir.angleTo(c.home) * R < MARSH_LEASH; // (the marsh's: the giant in its pond, the rest near their clearings, never in its pond)
   if (c.kind === 'sea') return PLANET.height(dir) < SEA - (c.calm ? LITTLE_DEEP : SEA_DEEP) && seaWorst(c, dir, heading) < SEA - (c.calm ? LITTLE_EDGE : SEA_EDGE) && (!c.lake || dir.angleTo(c.lake) * R < LAKE_REACH) && (!inZone(c, c.dir) || inZone(c, dir)); // (out of its own part (as it starts): any way back) // (the lake's one: its lake only) // (now a hammerhead: only water deep enough for it (user), never the shallows or land)
   if (c.kind === 'giant') return c.pool.near(dir);
   const b = POOL.body(dir);
@@ -820,7 +822,7 @@ function emptyWater(c) {
 }
 /** Whether another crocodile is in body of water b (or has it as its home). */
 function taken(b, c) {
-  return ALL_CROCS.some((o) => o !== c && o.kind !== 'sea' && (POOL.body(o.dir) === b || POOL.body(o.home) === b));
+  return ALL_CROCS.some((o) => o !== c && o.kind !== 'sea' && o.world === c.world && (POOL.body(o.dir) === b || POOL.body(o.home) === b));
 }
 /** Whether the way ahead (along `way`, a few body lengths) is all somewhere c may go. */
 function clearAhead(c, way) {
@@ -846,7 +848,7 @@ function relocate(c, birdDir) {
   for (let k = 0; k < 60; k++) {
     const spot = SHORE_SPOTS[Math.floor(c.r() * SHORE_SPOTS.length)];
     if (spot.angleTo(c.dir) < NEW_WATER || (birdDir && spot.angleTo(birdDir) < CLEAR_OF_BIRD)) continue;
-    if (ALL_CROCS.some((o) => o !== c && spot.angleTo(o.dir) < NEW_WATER)) continue;
+    if (ALL_CROCS.some((o) => o !== c && o.world === c.world && spot.angleTo(o.dir) < NEW_WATER)) continue;
     const home = toMiddle(spot);
     if (c.kind !== 'giant' && (giantWater(POOL.body(home)) || taken(POOL.body(home), c))) continue; // (water of its own)
     c.home = home;
@@ -1079,7 +1081,10 @@ function Croc({ croc }) {
     if (g0 && !THREAT.paused && WORLDS.bird !== croc.world) inst.root.visible = !(inst.root.userData.skip = !(croc.seen = g0.matrixWorldAutoUpdate = inView(camera, croc.world, g0.position, 8 * croc.size)));
     if (THREAT.paused || WORLDS.bird !== croc.world) return; // (paused with the game: frozen mid-move; and while the bird is in the other world)
     // On the screen (or near the bird, or striking or carrying): animated, its bones placed. Off it: only moved.
-    const seen = !g0 || croc.mode === 'carry' || croc.mode === 'lunge' || (THREAT.player && g0.position.distanceTo(THREAT.player.pos) < 30 * croc.size) || inView(camera, croc.world, g0.position, 8 * croc.size);
+    // (The marsh's alligators: lying under its brown water farther than MARSH_UNSEEN from the bird, they
+    // can't be seen: not drawn or animated, only moved (user: speed).)
+    const unseenSunk = croc.world === WORLD_C && croc.y < LURK_Y + 0.1 && (!THREAT.player || g0.position.distanceTo(THREAT.player.pos) > MARSH_UNSEEN);
+    const seen = !g0 || croc.mode === 'carry' || croc.mode === 'lunge' || (!unseenSunk && ((THREAT.player && g0.position.distanceTo(THREAT.player.pos) < 30 * croc.size) || inView(camera, croc.world, g0.position, 8 * croc.size)));
     croc.seen = seen; inst.root.userData.skip = !seen; inst.root.visible = seen;
     far(croc.farParts, camera.position.distanceTo(g0.position) > FAR_AT * croc.size);
     const dt = Math.min(rawDt, 0.1);
@@ -1189,7 +1194,7 @@ function Croc({ croc }) {
     } else if (c.kind === 'guard') {
       // The guard: it hunts the bird while the bird is within its range of the guard itself (a circle that
       // moves with it); once the bird gets farther off than that, back to its post to wait.
-      knows = alive && bird.angleTo(c.dir) * R < GUARD_RANGE;
+      knows = alive && bird.angleTo(c.dir) * R < (c.range ?? GUARD_RANGE);
       if (!knows && (c.mode === 'stalk' || c.mode === 'watch')) c.mode = 'lair';
       if (knows && c.mode === 'lair') { c.mode = 'stalk'; c.timer = 0; }
     }
@@ -1685,13 +1690,14 @@ function Croc({ croc }) {
       const s = back.secs, onGround = (p, out) => { out.copy(p).sub(PLANET.center).normalize(); return out.multiplyScalar(PLANET.radius + PLANET.height(out)).add(PLANET.center); };
       pressGrass(c, onGround(s[0].p, fa), onGround(s[s.length - 1].p, fb), 1.5 * k, swimming ? 0 : 1);
     }
-    for (let i = 0; i < CROC_BODY_N; i++) {
+    const slot = c.slot ?? c.index; // (none, −1: a marsh alligator too far off for the water to draw: MarshCrocs)
+    if (slot >= 0) for (let i = 0; i < CROC_BODY_N; i++) {
       const sec = inst.sections[i];
       const mid = fa.copy(sec.mid).applyMatrix4(sec.bone.matrixWorld).sub(PLANET.center);
       const h = mid.length() - R; // its middle, above (+) or below (−) the water
       const k = 1 - (h / sec.hh) ** 2;
       mid.setLength(R).add(PLANET.center);
-      crocBody[(c.slot ?? c.index) * CROC_BODY_N + i].set(mid.x, mid.y, mid.z, inWater && k > 0 ? sec.hw * Math.sqrt(k) : -1);
+      crocBody[slot * CROC_BODY_N + i].set(mid.x, mid.y, mid.z, inWater && k > 0 ? sec.hw * Math.sqrt(k) : -1);
     }
   });
 
@@ -1710,7 +1716,7 @@ export default function Crocodiles() {
     const kinds = ['hunter', 'wanderer', 'giant', ...GUARD_POSTS.map(() => 'guard'), 'hunter', 'giant'];
     const list = homes.map((h, i) => (h ? makeCroc(h, i, kinds[i]) : null)).filter(Boolean);
     HUNT.active = null;
-    ALL_CROCS.splice(0, ALL_CROCS.length, ...list, ...ALL_CROCS.filter((c) => c.kind === 'sea')); // (the new world's sharks, if in already, kept: they come and go by their own)
+    ALL_CROCS.splice(0, ALL_CROCS.length, ...list, ...ALL_CROCS.filter((c) => c.kind === 'sea' || c.world === WORLD_C)); // (the other worlds' sharks and alligators, if in already, kept: they come and go by their own)
     return list;
   }, []);
   useEffect(() => {
@@ -1720,6 +1726,69 @@ export default function Crocodiles() {
     <Suspense fallback={null}>
       {crocs.map((c, i) => <Croc key={i} croc={c} />)}
       <LoadedMark name="crocs" />
+    </Suspense>
+  );
+}
+
+/*
+ * The marsh world's alligators (world.js WORLD_C, user): ten, the crocodile's own model and ways. A giant
+ * in the pond round its opening (MARSH_POOL: its nest over the opening's deep water, between the rim and
+ * the island), and nine guards, each lying hidden at the bottom of one of the deepest clearings (deep
+ * enough now to go right under), hunting the bird only while it comes within MARSH_RANGE of it, and
+ * never farther than MARSH_LEASH from its clearing; then back to it.
+ */
+const MARSH_RANGE = 22, MARSH_LEASH = 40, MARSH_APART = 30, MARSH_GUARDS = 9; // m, m, m (between their clearings)
+const MARSH_POOL = (() => {
+  const P = WORLD_C.portals[0], R0 = PLANET.radius;
+  // (The deep ring between the opening's own hole (never into it: it would cross) and the pond's edge,
+  // which follows the opening's rim a few metres out (world.js POOL_RIM). In metres from the middle.)
+  const off = (d) => Math.acos(Math.min(1, d.dot(P.u))) * R0, th = (d) => Math.atan2(d.dot(P.b), d.dot(P.a));
+  const hole = (t) => Math.atan((P.waist * P.scale(t)) / P.rp) * R0 + 2, edge = (t) => Math.atan((P.lip * P.scale(t)) / P.rp) * R0 + 5;
+  const ring = (d, out) => { const m = off(d), t = th(d); return m > hole(t) && m < edge(t) + out; };
+  const lair = P.u.clone().addScaledVector(P.a, (0.5 * (hole(0) + edge(0))) / R0).normalize();
+  return { id: 'marsh', body: () => -1, inside: (d) => ring(d, 0), near: (d) => ring(d, 5), lair };
+})();
+/** The nine clearings\' deepest spots, well apart and clear of the giant\'s pond (worked out when they come). */
+function marshPosts() {
+  const n = 7000, golden = Math.PI * (3 - Math.sqrt(5)), spots = [];
+  for (let i = 0; i < n; i++) {
+    const y = 1 - (2 * (i + 0.5)) / n, rr = Math.sqrt(1 - y * y), d = new THREE.Vector3(Math.cos(golden * i) * rr, y, Math.sin(golden * i) * rr);
+    const deep = SEA - WORLD_C.height(d);
+    if (deep > DIVE_DEPTH + 0.3 && !MARSH_POOL.near(d) && d.angleTo(WORLD_C.portals[0].u) * R > 30) spots.push({ d, deep });
+  }
+  spots.sort((a, b) => b.deep - a.deep);
+  const out = [];
+  for (const gap of [MARSH_APART, 20, 12]) for (const s of spots) if (out.length < MARSH_GUARDS && out.every((o) => o.angleTo(s.d) * R > gap)) out.push(s.d);
+  return out;
+}
+export function MarshCrocs() {
+  const crocs = useMemo(() => {
+    const giant = makeCroc(MARSH_POOL.lair.clone(), 69, 'giant');
+    const list = [...marshPosts().map((d, k) => makeCroc(d, 60 + k, 'guard')), giant];
+    for (const c of list) { c.world = WORLD_C; c.range = MARSH_RANGE; c.slot = -1; }
+    giant.pool = MARSH_POOL;
+    if (new URLSearchParams(location.search).has('debug')) window.marshCrocs = list; // (for tests)
+    return list;
+  }, []);
+  // (The water draws the bodies of CROC_MAX at most: the ones nearest the bird get them.)
+  const near = useMemo(() => new THREE.Vector3(), []);
+  useFrame(() => {
+    if (WORLDS.bird !== WORLD_C || !THREAT.player) return;
+    near.copy(THREAT.player.pos).sub(PLANET.center).normalize();
+    const order = [...crocs].sort((x, y) => x.dir.angleTo(near) - y.dir.angleTo(near));
+    order.forEach((c, k) => {
+      const slot = k < CROC_MAX ? k : -1;
+      if (slot !== c.slot && slot >= 0) for (let i = 0; i < CROC_BODY_N; i++) crocBody[slot * CROC_BODY_N + i].w = -1;
+      c.slot = slot;
+    });
+  });
+  useLayoutEffect(() => {
+    for (const c of crocs) if (!ALL_CROCS.includes(c)) ALL_CROCS.push(c);
+    return () => { for (const c of crocs) { const i = ALL_CROCS.indexOf(c); if (i >= 0) ALL_CROCS.splice(i, 1); } };
+  }, [crocs]);
+  return (
+    <Suspense fallback={null}>
+      {crocs.map((c) => <Croc key={c.index} croc={c} />)}
     </Suspense>
   );
 }

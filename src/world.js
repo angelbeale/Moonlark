@@ -848,6 +848,105 @@ export const PORTALS_A = [], PORTALS_B = [];
     PORTALS_A.push(A); PORTALS_B.push(B);
   }
 }
+/*
+ * The marsh world (WORLD_C, a test: user): the Everglades. Mostly a shallow sheet of water (MARSH_C
+ * deep) that grass grows out of, with low islands strung out in chains winding through it (the
+ * ridges of one noise, broken into separate islands by another), and here and there a clearing where
+ * the water is deeper and no grass grows. Reached through an opening out in the new world's ocean,
+ * whose other side is in a deep pool (C_POOL) of its own.
+ */
+const hashC = (x, y, z, s) => { let n = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(z, 1440662683) ^ Math.imul(s, 2246822519); n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
+function lumpsC(x, y, z, s) {
+  const i = Math.floor(x), j = Math.floor(y), k = Math.floor(z), f = (t) => t * t * (3 - 2 * t);
+  const u = f(x - i), v = f(y - j), w = f(z - k), mix = (a, b, t) => a + (b - a) * t;
+  const row = (b, c) => mix(hashC(i, j + b, k + c, s), hashC(i + 1, j + b, k + c, s), u);
+  return mix(mix(row(0, 0), row(1, 0), v), mix(row(0, 1), row(1, 1), v), w);
+}
+export const MARSH_C = 0.7; // m: the water's depth over the marsh (user: deeper; was 0.35)
+export const C_CLEAR = 1.5; // m: deeper than this, no grass (the clearings)
+const C_LAND = [0.47, 0.97], C_TOP = 0.2; // (low: barely out of the water, user: not extruded; was 0.9)
+// (a wide band: the islands' banks slope gently into the water, user: less stepped)
+// (the islands: where the chains' ridge (times the breaks) passes these; m over the sea at their tops)
+const C_POOL = new THREE.Vector3(0.31, 0.79, -0.53).normalize(), C_POOL_R = [42, 58], C_POOL_DEEP = 9; // (deep enough for the giant to go right under: user) // the opening's pool: m round it, m deep
+const C_OPENING = 0.6; // its opening's size, as a share of the most there's room for
+const C_POOL_GAP = [2, 6]; // m: its deep water this far past the opening's rim, shelving up to the marsh over this much more
+let POOL_RIM = null; // (the opening, once made)
+/** How much of an island there is at d (0 marsh, 1 its land), and the clearings' (0–1). */
+function marshC(d) {
+  const x = d.x * PLANET_RADIUS, y = d.y * PLANET_RADIUS, z = d.z * PLANET_RADIUS;
+  // (Bent, so the chains wind.)
+  const wx = x + 9 * (lumpsC(x / 15, y / 15, z / 15, 1) - 0.5), wy = y + 9 * (lumpsC(x / 15, y / 15, z / 15, 2) - 0.5), wz = z + 9 * (lumpsC(x / 15, y / 15, z / 15, 3) - 0.5);
+  const ridge = 1 - Math.abs(2 * lumpsC(wx / 26, wy / 26, wz / 26, 4) - 1); // (1 along winding lines: the chains)
+  const breaks = 0.55 + 0.9 * lumpsC(x / 6, y / 6, z / 6, 5); // (gaps between the islands along them)
+  const land = THREE.MathUtils.smoothstep(ridge * breaks, C_LAND[0], C_LAND[1]);
+  const clear = THREE.MathUtils.smoothstep(lumpsC(x / 14 + 50, y / 14, z / 14, 6) * 0.75 + lumpsC(x / 5, y / 5, z / 5, 7) * 0.25, 0.64, 0.7);
+  return { land, clear, x, y, z, v: ridge * breaks };
+}
+function exactHeightC(d) {
+  const { land, clear, x, y, z } = marshC(d);
+  const fine = lumpsC(x / 2.5, y / 2.5, z / 2.5, 8) - 0.5;
+  let h = -MARSH_C + 0.12 * fine; // (the marsh's floor)
+  h -= 3.8 * clear * (1 - land); // (a clearing: deeper, deep enough for an alligator to lie hidden in: user)
+  h += (C_TOP + 0.15 * (lumpsC(x / 7, y / 7, z / 7, 9) - 0.5) + MARSH_C) * land; // (an island)
+  // The opening's pool: deep, no islands.
+  const m = Math.acos(Math.min(1, d.dot(C_POOL))) * PLANET_RADIUS;
+  let k;
+  if (POOL_RIM) {
+    // (Once its opening is made: its shore close round the opening's rim, following its outline (user: the pond too big).)
+    const P = POOL_RIM, th = Math.atan2(d.dot(P.b), d.dot(P.a)), edge = Math.atan((P.lip * P.scale(th)) / P.rp) * PLANET_RADIUS + C_POOL_GAP[0];
+    k = 1 - THREE.MathUtils.smoothstep(m, edge, edge + C_POOL_GAP[1]);
+  } else k = 1 - THREE.MathUtils.smoothstep(m, C_POOL_R[0], C_POOL_R[1]); // (the room the opening is fitted to)
+  return k > 0 ? THREE.MathUtils.lerp(h, -C_POOL_DEEP + 0.4 * fine, k) : h;
+}
+/*
+ * Worked out exactly it's slow (a dozen noises a point; the ground, the water and the grass want it
+ * a million times over: a 5 s freeze on a phone). So once, a little at a time in the time each frame
+ * leaves spare (buildMarshGrid, as the bird goes into the new world, on the way), it's laid down on a
+ * latitude-longitude grid (C_GRID_W across, ~0.6 m apart), and from then on read from it.
+ */
+const C_GRID_W = 1024, C_GRID_H = 512;
+let C_GRID = null;
+/** The grid's rows, one at a time (a generator: drive it a few rows a frame; done, the grid is in use). */
+export function* buildMarshGrid() {
+  if (C_GRID) return;
+  const g = new Float32Array(C_GRID_W * (C_GRID_H + 1)), d = new THREE.Vector3();
+  for (let j = 0; j <= C_GRID_H; j++) {
+    const lat = -Math.PI / 2 + (j / C_GRID_H) * Math.PI, cl = Math.cos(lat), sl = Math.sin(lat);
+    for (let i = 0; i < C_GRID_W; i++) {
+      const lon = (i / C_GRID_W) * Math.PI * 2;
+      g[j * C_GRID_W + i] = exactHeightC(d.set(cl * Math.cos(lon), sl, cl * Math.sin(lon)));
+    }
+    yield;
+  }
+  C_GRID = g;
+}
+export const marshGridReady = () => !!C_GRID;
+function gridHeightC(d) {
+  const lat = Math.asin(Math.max(-1, Math.min(1, d.y))), lon = Math.atan2(d.z, d.x);
+  const fx = ((lon < 0 ? lon + Math.PI * 2 : lon) / (Math.PI * 2)) * C_GRID_W, fy = ((lat + Math.PI / 2) / Math.PI) * C_GRID_H;
+  const i = Math.floor(fx), j = Math.min(C_GRID_H - 1, Math.floor(fy)), u = fx - i, v = fy - j;
+  const i0 = i % C_GRID_W, i1 = (i + 1) % C_GRID_W, r0 = j * C_GRID_W, r1 = r0 + C_GRID_W;
+  const a = C_GRID[r0 + i0] + (C_GRID[r0 + i1] - C_GRID[r0 + i0]) * u, b = C_GRID[r1 + i0] + (C_GRID[r1 + i1] - C_GRID[r1 + i0]) * u;
+  return a + (b - a) * v;
+}
+const rawHeightC = (d) => (C_GRID ? gridHeightC(d) : exactHeightC(d));
+export const PORTALS_C = [];
+{
+  // Its opening in the new world: out in the ocean, at the spot with the most deep water all round it
+  // (40 m to the shallows every way), well clear of the other openings (found by a search over the
+  // whole planet, too slow to do as the game loads).
+  const r = rng(2424), best = { u: new THREE.Vector3(-0.619, 0.709, 0.339).normalize() };
+  const shape = PORTAL_SHAPE.map(() => r() * Math.PI * 2);
+  const { profile, turn } = fitPair(shoreRoom(best.u, rawHeightB, PORTALS_B.map((P) => P.u)), shoreRoom(C_POOL, rawHeightC), shape);
+  // (Smaller than the room allows: its pool, whose shore follows its rim, not too big round its island: user.)
+  for (let i = 0; i < profile.length; i++) profile[i] *= C_OPENING;
+  const B = makePortal(best.u, shape, profile), C = makePortal(C_POOL, shape, profile, turn, shape.map((p, j) => p + 1.3 + 0.9 * j));
+  linkPortals(B, C);
+  PORTALS_B.push(B); PORTALS_C.push(C);
+  POOL_RIM = C;
+}
+const planetCHeight = (d) => portalCut(PORTALS_C, d, rawHeightC(d));
+const planetCShapeHeight = (d) => portalCut(PORTALS_C, d, rawHeightC(d), 0.4);
 const planetHeight = (d) => portalCut(PORTALS_A, d, plainHeight(d));
 // (The ground's mesh runs just under the openings' lips, drawn on their own (Portal.jsx), so its
 // coarser triangles don't poke through; what you touch is the lip itself.)
@@ -860,6 +959,9 @@ export const WORLD_A = { key: 'A', layer: 1, height: planetHeight, shapeHeight: 
 export const WORLD_B = { key: 'B', layer: 2, height: planetBHeight, shapeHeight: planetBShapeHeight, plainHeight: rawHeightB, portals: PORTALS_B };
 for (const P of PORTALS_A) P.world = WORLD_A;
 for (const P of PORTALS_B) P.world = WORLD_B;
+/** The marsh world (a test: user): its grass only (no plants, creatures or moons). */
+export const WORLD_C = { key: 'C', layer: 3, height: planetCHeight, shapeHeight: planetCShapeHeight, plainHeight: rawHeightC, portals: PORTALS_C, marsh: marshC };
+for (const P of PORTALS_C) P.world = WORLD_C;
 /** Which world the bird is in (its ground, plants and moons: setBirdWorld), and the camera. */
 export const WORLDS = { bird: WORLD_A, cam: WORLD_A, ready: false, drawing: null }; // (ready: the start is up, "tap to play" showing: App.jsx; drawing: the world the view through an opening shows, while it's drawn, Portal.jsx)
 export const otherWorld = (w) => (w === WORLD_A ? WORLD_B : WORLD_A);
@@ -977,7 +1079,7 @@ export const DEBRIS_B = (() => {
 })();
 const ALL_MOONS = [...MOONS_A, MOON_B, MOON_B2, MOON_B3];
 /** World w's moons. */
-export const moonsOf = (w) => (w === WORLD_A ? MOONS_A : [MOON_B, MOON_B2, MOON_B3]);
+export const moonsOf = (w) => (w === WORLD_A ? MOONS_A : w === WORLD_B ? [MOON_B, MOON_B2, MOON_B3] : []);
 /** The bird goes into world w: the planet's ground is w's from now on, and its moons (the new
  * world's: none yet). Everything listening (onBirdWorld) follows: plants, rocks, creatures. */
 export function setBirdWorld(w) {

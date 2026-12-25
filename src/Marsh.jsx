@@ -18,8 +18,8 @@ const DRAW_DISTANCE = 140; // m
 const PADS = 260; // lily pads...
 const PAD_REACH = 14; // ...out to this far from the nest (m), thickest over it
 const PAD_SIZE = [0.25, 0.7]; // m: their radii
-const PAD_GREEN = ['#3f6a2a', '#4c7a30', '#5b8a3a', '#6b8f3c'].map((h) => new THREE.Color(h));
-const FLOWER = ['#f6d6e4', '#f2b8cf', '#fff3f6'].map((h) => new THREE.Color(h));
+export const PAD_GREEN = ['#3f6a2a', '#4c7a30', '#5b8a3a', '#6b8f3c'].map((h) => new THREE.Color(h));
+export const FLOWER = ['#f6d6e4', '#f2b8cf', '#fff3f6'].map((h) => new THREE.Color(h));
 const BASE = new THREE.Color('#2c3a17');
 const TIP = new THREE.Color('#a9b86a');
 const TINTS = ['#ffffff', '#d5e3b0', '#c4d89c', '#ece2b4'].map((h) => new THREE.Color(h));
@@ -61,7 +61,7 @@ function reedGeometry() {
 }
 
 /** A lily pad: a flat disc, radius 1, with its notch; darker to the middle. */
-function padGeometry() {
+export function padGeometry() {
   const g = new THREE.CircleGeometry(1, 22, 0.3, Math.PI * 2 - 0.3).rotateX(-Math.PI / 2);
   const pos = g.attributes.position, col = [], c = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
@@ -73,7 +73,7 @@ function padGeometry() {
   return g;
 }
 /** A water lily: a cup of petals, 0.2 m across. */
-function flowerGeometry() {
+export function flowerGeometry() {
   const g = new THREE.ConeGeometry(0.1, 0.12, 8, 1, true).rotateX(Math.PI).translate(0, 0.07, 0);
   return g;
 }

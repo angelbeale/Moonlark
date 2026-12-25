@@ -16,7 +16,7 @@ import { IS_MAC, DIVE_KEYS, isDiveKey, takesShortcut } from './diveKey.js';
 import {
   VIEW, islandToWorld, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON2, MOON3, MOON_B, MOON_B2, MOON_B3, ISLES_B, nearestMoon, placeMoons, WORLD_TIME, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, EARTH_GRAVITY, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
-  AIR_DRAG, inPortal, WORLDS, WORLD_A, WORLD_B, nearestPortal, setBirdWorld, PORTAL_BIRD,
+  AIR_DRAG, inPortal, WORLDS, WORLD_A, WORLD_B, WORLD_C, nearestPortal, setBirdWorld, PORTAL_BIRD,
 } from './world.js';
 import { ISLAND_SCALE } from './island.js';
 
@@ -203,16 +203,17 @@ const cb = { u: new THREE.Vector3(), seg: new THREE.Vector3(), q: new THREE.Vect
 // within WOLF_STRIKE of the body's side. The side it came from: a blow at its head from ahead of its
 // snout (or as it lunges at the wolf), the front; else its left or right, by which side of its body the
 // wolf is on (from behind too: the pack has front hits only).
+const PORTAL_PAST = 20; // m: how far past an opening's plane the bird can be and still be going through it
 const WOLF_STRIKE_AT = 0.3, WOLF_REACH = 2.6, WOLF_STRIKE = 1.4; // s into the attack; m; m
 const WOLF_STEER = 5; // per s: how fast the wolf's heading closes on the way it's steered (eased)
 const ws = { at: new THREE.Vector3(), u: new THREE.Vector3(), seg: new THREE.Vector3(), m: new THREE.Vector3(), q: new THREE.Vector3(), left: new THREE.Vector3(), to: new THREE.Vector3() };
 function wolfStrike(s) {
-  if (WORLDS.bird !== WORLD_A) return; // (the crocodiles are this world's)
+  if (WORLDS.bird === WORLD_B) return; // (the crocodiles are the first world's and the marsh's)
   const u = ws.u.copy(s.pos).sub(PLANET.center).normalize();
   const at = ws.at.copy(s.pos).addScaledVector(s.face, WOLF_REACH).addScaledVector(u, 1);
   let best = null;
   for (const back of THREAT.backs) {
-    if (!back || back.croc.hidden || back.croc.mode === 'carry') continue;
+    if (!back || back.croc.hidden || back.croc.mode === 'carry' || back.croc.world !== WORLDS.bird) continue;
     const S = back.secs;
     if (at.distanceTo(S[Math.floor(S.length / 2)].p) > 15 * back.croc.size) continue;
     for (let i = 0; i < S.length - 1; i++) {
@@ -240,9 +241,9 @@ function standOnCrocs(s, prevGround) {
   THREAT.riding = null;
   if (s.caught || s.broken) return;
   const u = cb.u.copy(s.pos).sub(PLANET.center).normalize();
-  if (WORLDS.bird !== WORLD_A) return; // (the crocodiles are this world's)
+  if (WORLDS.bird === WORLD_B) return; // (the crocodiles are the first world's and the marsh's)
   for (const back of THREAT.backs) {
-    if (!back || back.croc.mode === 'lunge') continue; // (its snout lets the bird into its jaws)
+    if (!back || back.croc.mode === 'lunge' || back.croc.world !== WORLDS.bird) continue; // (its snout lets the bird into its jaws)
     const S = back.secs;
     if (s.pos.distanceTo(S[Math.floor(S.length / 2)].p) > 12 * back.croc.size) continue;
     let hit = null;
@@ -298,6 +299,25 @@ function newWorldState() {
   const { d, look } = newWorldLanding();
   s.pos.copy(d).multiplyScalar(groundRadius(PLANET, d));
   s.up.copy(d); s.fwd.copy(look); s.face.copy(look);
+  s.ground = PLANET;
+  return s;
+}
+/** A start in the marsh world (K, a test: user): on an island not far from its opening's pool, looking out over the marsh. */
+function marshWorldState() {
+  const s = spawnState();
+  setBirdWorld(WORLD_C);
+  WORLDS.cam = WORLD_C;
+  const P = WORLD_C.portals[0], d = new THREE.Vector3();
+  let found = null;
+  for (let m = P.reach + 6; m < 160 && !found; m += 2) for (let k = 0; k < 24 && !found; k++) { // (past the opening's rim and its slopes)
+    const th = (k / 24) * Math.PI * 2;
+    d.copy(P.u).addScaledVector(P.a, (Math.cos(th) * m) / PLANET.radius).addScaledVector(P.b, (Math.sin(th) * m) / PLANET.radius).normalize();
+    if (WORLD_C.height(d) > SEA + 0.12) found = d.clone();
+  }
+  found ??= P.u.clone();
+  const out = tangentize(found.clone().sub(P.u), found);
+  s.pos.copy(found).multiplyScalar(groundRadius(PLANET, found));
+  s.up.copy(found); s.fwd.copy(out); s.face.copy(out);
   s.ground = PLANET;
   return s;
 }
@@ -462,6 +482,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     window.wolfAnim = () => { const w = refs.wolf.current; return w && { clip: w.current, t: +w.actions[w.current].time.toFixed(3), rate: +w.actions[w.current].getEffectiveTimeScale().toFixed(2), lift: +w.root.position.y.toFixed(3), turn: +w.turn.toFixed(2), paws: (w.debug = true, w.paws), pawsBefore: w.pawsBefore, ik: +(w.ikW ?? 0).toFixed(2), sides: [...w.sides].map((n) => n + ':' + w.actions[n].getEffectiveWeight().toFixed(2)).join(' '), crouch: +w.actions.crouch.getEffectiveWeight().toFixed(2), shown: refs.wolfBody.current.visible }; };
     window.wolfRig = () => refs.wolf.current; // (tests)
     window.planetGround = (dir) => ({ centre: PLANET.center.clone(), r: groundRadius(PLANET, dir.clone().normalize()) }); // (tests: the ground's radius that way, in the player's frame)
+    window.worlds = { A: WORLD_A, B: WORLD_B, C: WORLD_C, now: WORLDS }; // (tests)
     window.birdAnim = () => { const b = refs.bird.current; return b && { clip: b.current, t: +b.actions[b.current].time.toFixed(3) }; };
     window.groundNow = () => { const gf = groundFrame(st.current.ground ?? MOON, st.current.pos, newGroundFrame()); return { water: gf.water, gap: +(gf.r - gf.ground).toFixed(2) }; };
   }
@@ -511,6 +532,13 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       }
       // 4: start again floating on the sea right over an opening (world.js makePortal), for trying it;
       // 5 (or J: user): the new world, on land near its opening there (newWorldLanding).
+      // K or 0: the marsh world (a test: user).
+      if ((e.code === 'KeyK' || e.code === 'Digit0' || e.code === 'Numpad0') && !paused.current && !e.repeat) {
+        st.current = marshWorldState();
+        clearDebris();
+        clearCraters();
+        return;
+      }
       const k45 = e.code === 'Digit4' || e.code === 'Numpad4' ? WORLD_A : e.code === 'Digit5' || e.code === 'Numpad5' || e.code === 'KeyJ' ? WORLD_B : null;
       if (k45 && !paused.current && !e.repeat) {
         if (k45 === WORLD_B) {
@@ -735,7 +763,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       const ghostEnd = s.ghost && (s.ghostAir ? down || s.broken > GHOST_MAX : s.broken > RESPAWN_DELAY);
       if (s.ghost ? ghostEnd : s.broken > RESPAWN_DELAY) {
         // (Back in the world it died in (user): the new world's, on land by its opening, as 5 brings you.)
-        st.current = WORLDS.bird === WORLD_B ? newWorldState() : spawnState();
+        st.current = WORLDS.bird === WORLD_B ? newWorldState() : WORLDS.bird === WORLD_C ? marshWorldState() : spawnState(); // (the marsh: by its opening, as 0 brings you)
         clearDebris(); // no trace of where it died: no feathers, no crater
         clearCraters();
         return;
@@ -1493,7 +1521,9 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // carried across to the paired opening, heading on as it was. Its "up" is carried across too, so
     // it's upside down there, and rolls round to the new up over the next second or two (as above).
     // The camera stays where it is until it passes the plane too (s.portalFlip meanwhile: see below).
-    if (birdPortal.above(s.pos) < 0 && birdPortal.inside(s.pos, 1)) {
+    // (Just past its plane: not anywhere below it, which takes in the far side of the planet, right
+    // opposite the opening, where a bird flying over was sent through.)
+    if (birdPortal.above(s.pos) < 0 && birdPortal.above(s.pos) > -PORTAL_PAST && birdPortal.inside(s.pos, 1)) {
       birdPortal.point(s.pos);
       for (const v of [s.vel, s.fwd, s.face, s.up, up, wish]) birdPortal.vector(v);
       if (s.wolfHead) birdPortal.vector(s.wolfHead);
@@ -1653,8 +1683,8 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // By the edge's opening: a camera past its plane is on the far side, and is kept out of the ground
     // there (carried over, checked, and carried back); between the bird and a camera on opposite sides
     // of the plane there's only the open water of the opening, so no hill check then.
-    const camPast = nearPortal.above(desired) < 0 && nearPortal.inside(desired, 3);
-    const splitView = camPast !== (nearPortal.above(target) < 0);
+    const camPast = nearPortal.above(desired) < 0 && nearPortal.above(desired) > -PORTAL_PAST && nearPortal.inside(desired, 3);
+    const splitView = camPast !== (nearPortal.above(target) < 0 && nearPortal.above(target) > -PORTAL_PAST); // (the bird far below the plane: on the planet's far side, not through it)
     // If a hill is between the character and the camera, pull the camera in in front of it.
     if (near.alt < 60 && !splitView) {
       const steps = 14;
@@ -1711,7 +1741,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     // The camera passes the edge's plane, through the opening: it's carried over too.
     {
       const P = nearestPortal(WORLDS.cam, camera.position);
-      if (P.above(camera.position) < 0 && P.inside(camera.position, s.portalFlip ? 10 : 2)) { // (on the bird's path: where it went through)
+      if (P.above(camera.position) < 0 && P.above(camera.position) > -PORTAL_PAST && P.inside(camera.position, s.portalFlip ? 10 : 2)) { // (on the bird's path: where it went through)
         P.point(camera.position);
         WORLDS.cam = P.other.world;
         s.portalFlip = WORLDS.bird !== WORLDS.cam;

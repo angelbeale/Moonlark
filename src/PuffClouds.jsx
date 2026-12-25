@@ -10,7 +10,7 @@
 import { useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { PLANET, SEA, SUN_DIR, VIEW, rng } from './world.js';
+import { PLANET, SEA, SUN_DIR, VIEW, rng, WORLDS, WORLD_C } from './world.js';
 import { WEATHER, RAIN_CENTRE, RAIN_INNER, RAIN_OUTER } from './weather.js';
 
 if (typeof window !== 'undefined') window.sunDir = SUN_DIR; // (for tests)
@@ -272,6 +272,7 @@ const vertexShader = /* glsl */ `
   uniform float uFadeOn;
   uniform vec3 uRainDir;
   uniform vec2 uRainCos;
+  uniform float uStormy; // (the marsh world: stormier, user)
   varying float vStorm;
   varying vec2 vQuad;
   varying vec2 vUv;
@@ -297,7 +298,7 @@ const vertexShader = /* glsl */ `
     vec3 up = normalize(p);
     vSunH = dot(up, uSun);
     // Over the wandering rain: storm cloud (dark and heavy, seen from anywhere).
-    vStorm = smoothstep(uRainCos.x, uRainCos.y, dot(up, uRainDir));
+    vStorm = smoothstep(uRainCos.x - 0.35 * uStormy, uRainCos.y - 0.1 * uStormy, dot(up, uRainDir)); // (the marsh's storm clouds reach farther)
     vAlpha = a;
     mv.xy += position.xy * size;
     float cr = cos(iData.w), sr = sin(iData.w);
@@ -311,11 +312,14 @@ const vertexShader = /* glsl */ `
     if (a < 0.003) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // nothing to draw: off screen
   }`;
 
+const IRIS = 1.0, IRIS_NEAR = 0.16, IRIS_FAR = 0.8; // (more dramatic: user)
 const fragmentShader = /* glsl */ `
   #define SEA_R2 ${((R + SEA) ** 2).toFixed(2)}
   uniform sampler2D uPuff;
   uniform vec3 uSun;
   uniform float uRain;
+  uniform float uStormy;
+  uniform float uIris; // (the marsh world's only: user)
   uniform vec3 uMist;
   uniform float uFlash;
   varying vec2 vQuad;
@@ -360,6 +364,21 @@ const fragmentShader = /* glsl */ `
     // made the clouds look like bubbles.)
     vec3 glowCol = sunCol * mix(vec3(1.0), vec3(1.0, 0.72, 0.38), gold);
     col += glowCol * (pow(cosSun, 6.0) * 0.35 * (1.0 - 0.5 * vHn) + gold * diff * 0.2);
+    // Iridescence (user: like a photo of a rainbow-edged storm cloud): the thin edges of clouds near
+    // the sun, between IRIS_NEAR and IRIS_FAR from it, take soft spectral bands by their angle
+    // from it: a broad ring. Daylight only; steady, no flicker.
+    {
+      float ang = acos(clamp(dot(normalize(vWorld - cameraPosition), uSun), -1.0, 1.0));
+      // (A broad ring round the sun, red inside to violet outside, seen only where there is cloud.)
+      float ring = (ang - ${IRIS_NEAR.toFixed(2)}) / ${(IRIS_FAR - IRIS_NEAR).toFixed(2)};
+      float nearSun = smoothstep(0.0, 0.2, ring) * (1.0 - smoothstep(0.8, 1.0, ring));
+      float thin = 0.75 + 0.25 * (1.0 - smoothstep(0.2, 0.8, d));
+      float hue = clamp(ring, 0.0, 1.0) * 0.8 + (d - 0.5) * 0.06;
+      vec3 spec = clamp(abs(fract(hue + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
+      float day = uIris * smoothstep(0.05, 0.3, vSunH) * (1.0 - uRain) * (1.0 - vStorm);
+      col *= mix(vec3(1.0), 0.12 + 1.9 * spec, min(1.0, nearSun * thin * day * ${IRIS.toFixed(2)}));
+      col += spec * nearSun * day * thin * 0.25 * length(col); // (a glow of its own colour: vivid, not just tinted) // (tinting its own colour: added, it went white)
+    }
     // Night: no sunlight, only a dim cool moonlit grey (paler at the tops), so the clouds stay
     // as soft shapes against the stars. Dusk blends one into the other.
     vec3 nightCol = vec3(0.12, 0.14, 0.2) * (0.65 + 0.35 * vHn) * (0.85 + 0.3 * diff);
@@ -368,7 +387,8 @@ const fragmentShader = /* glsl */ `
     col = mix(col, uMist, uRain * 0.9);
     // Storm cloud over the rain: dark slate, a little lighter at the tops and on the sun's side.
     vec3 storm = vec3(0.07, 0.08, 0.1) * (0.6 + 0.8 * vHn) * (0.75 + 0.6 * diff) * (0.45 + 0.55 * smoothstep(-0.1, 0.3, vSunH));
-    col = mix(col, storm, vStorm * 0.85);
+    col = mix(col, storm, vStorm * (0.85 + 0.1 * uStormy));
+    col = mix(col, vec3(dot(col, vec3(0.3, 0.4, 0.3))) * vec3(0.62, 0.66, 0.74), 0.45 * uStormy); // (the marsh's: all of them heavier, greyer)
     col += vec3(0.75, 0.8, 1.0) * uFlash * 1.5;
     // Seen through the sea's edge, at the horizon: the more water in between, the fainter and the more
     // the water's own colour (what is seen through it is bent in Shimmer.jsx).
@@ -407,7 +427,7 @@ export default function PuffClouds() {
     const material = new THREE.ShaderMaterial({
       uniforms: {
         uPuff: { value: makePuffTexture() }, uWind: { value: new THREE.Matrix3() }, uSun: { value: SUN_DIR },
-        uClear: { value: 0 }, uFade: { value: 220 }, uFadeOn: { value: 1 }, uRain: { value: 0 }, uMist: { value: WEATHER.mist }, uFlash: { value: 0 },
+        uClear: { value: 0 }, uFade: { value: 220 }, uFadeOn: { value: 1 }, uRain: { value: 0 }, uStormy: { value: 0 }, uIris: { value: 0 }, uMist: { value: WEATHER.mist }, uFlash: { value: 0 },
         uRainDir: { value: RAIN_CENTRE }, uRainCos: { value: new THREE.Vector2(Math.cos(RAIN_OUTER + 0.1), Math.cos(RAIN_INNER * 0.7)) },
       },
       vertexShader,
@@ -431,6 +451,7 @@ export default function PuffClouds() {
     u.uWind.value.setFromMatrix4(wind.m4.makeRotationFromQuaternion(wind.q));
     const r = camera.position.length();
     u.uRain.value = WEATHER.rain;
+    u.uStormy.value = u.uIris.value = WORLDS.cam === WORLD_C ? 1 : 0;
     u.uFlash.value = WEATHER.flash;
     // Between the camera and the bird there is never cloud (see Clouds.jsx).
     u.uClear.value = camera.position.distanceTo(VIEW.target) + 3;

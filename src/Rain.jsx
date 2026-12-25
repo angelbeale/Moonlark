@@ -6,9 +6,11 @@ import { useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { WEATHER, RAIN_BASE } from './weather.js';
-import { PLANET_RADIUS, SEA } from './world.js';
+import { PLANET_RADIUS, SEA, WORLDS, WORLD_C } from './world.js';
 
-const DROPS = 18000;
+const DROPS = 30000; // (60% of them anywhere but the marsh world, all of it there: user, heavier rain)
+const USUAL = 0.6;
+const HEAVY_ALPHA = 0.7, HEAVY_LENGTH = 0.6; // the marsh's: this much brighter and longer
 const BOX = 32; // m: the cube of rain round the camera
 const FALL = 24; // m: each drop's fall repeats over this height
 const LENGTH = 0.45; // m: a streak's length (motion blur)
@@ -39,11 +41,11 @@ function makeMaterial() {
     depthWrite: false,
     fog: false,
     uniforms: {
-      uTime: { value: 0 }, uRain: { value: 0 }, uLight: { value: 1 },
+      uTime: { value: 0 }, uRain: { value: 0 }, uLight: { value: 1 }, uHeavy: { value: 0 },
       uCam: { value: new THREE.Vector3() }, uUp: { value: new THREE.Vector3(0, 1, 0) }, uSide: { value: new THREE.Vector3(1, 0, 0) },
     },
     vertexShader: /* glsl */ `
-      uniform float uTime, uRain;
+      uniform float uTime, uRain, uHeavy;
       uniform vec3 uCam, uUp, uSide;
       attribute float aEnd;
       attribute vec2 aSeed; // fall phase, which drops show in light rain
@@ -56,13 +58,13 @@ function makeMaterial() {
         // Falling, along the local down.
         float fall = mod(aSeed.x * ${FALL.toFixed(1)} - uTime * ${SPEED.toFixed(1)}, ${FALL.toFixed(1)}) - ${(FALL / 2).toFixed(1)};
         vec3 rel = a + uUp * fall;
-        rel += (uUp + uSide * 0.12) * aEnd * ${LENGTH.toFixed(2)}; // the streak's top end, a little slanted by the wind
+        rel += (uUp + uSide * 0.12) * aEnd * ${LENGTH.toFixed(2)} * (1.0 + ${HEAVY_LENGTH.toFixed(2)} * uHeavy); // the streak's top end, a little slanted by the wind
         // Fewer drops in light rain; thinning out toward the cube's sides so it has no edge.
         float edge = 1.0 - smoothstep(${(BOX * 0.3).toFixed(1)}, ${(BOX * 0.5).toFixed(1)}, length(rel));
         // Rain falls from the cloud base: no drops above it (so none above the clouds or in space).
         float alt = length(uCam + rel) - ${(PLANET_RADIUS + SEA).toFixed(1)};
         float below = 1.0 - smoothstep(${(RAIN_BASE - 6).toFixed(1)}, ${RAIN_BASE.toFixed(1)}, alt);
-        vAlpha = step(aSeed.y, uRain) * edge * below * (1.0 - 0.7 * aEnd);
+        vAlpha = step(aSeed.y, uRain * mix(${USUAL.toFixed(2)}, 1.0, uHeavy)) * edge * below * (1.0 - 0.7 * aEnd) * (1.0 + ${HEAVY_ALPHA.toFixed(2)} * uHeavy);
         gl_Position = projectionMatrix * viewMatrix * vec4(uCam + rel, 1.0);
       }`,
     fragmentShader: /* glsl */ `
@@ -81,6 +83,7 @@ export default function Rain() {
   useFrame(({ camera }, dt) => {
     const u = material.uniforms;
     u.uRain.value = WEATHER.rain;
+    u.uHeavy.value = WORLDS.cam === WORLD_C ? 1 : 0;
     if (WEATHER.rain <= 0.005) return;
     u.uTime.value += dt;
     u.uLight.value = WEATHER.light;
