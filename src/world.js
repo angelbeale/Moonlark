@@ -1064,7 +1064,8 @@ let POOL_D2_RIM = null;
 // (Its opening to the new world (user 2026-12-26): away from both poles, so in the tide's reach (user: let
 // its island flood at high water); where its deepest water is, at this far from the poles.)
 const D_POOL3_TILT = 0.95; // rad from the tide's axis: clear of the other two pools
-const D_TIDE_LIFT = 2; // m: its island's half on this side stands this much higher
+const D_TIDE_LIFT = -0.45; // (user: lower again, was 2 then 0.5; lower than this and nothing grows on it) // m: its island's half on this side stands this much higher
+const D3_ROOM = 44; // m: the most room it's sized to (the big openings' size)
 let D_POOL3 = null, POOL_D3_RIM = null;
 function exactHeightD(d) {
   const x = d.x * PLANET_RADIUS, y = d.y * PLANET_RADIUS, z = d.z * PLANET_RADIUS;
@@ -1146,7 +1147,10 @@ export const PORTALS_D = [];
   D_POOL3 = best;
   const pond = PONDS_B[TO_ROCK], r = rng(3737);
   const shape = PORTAL_SHAPE.map(() => r() * Math.PI * 2);
-  const { profile, turn } = fitPair(shoreRoom(pond.middle, rawHeightB, PORTALS_B.map((P) => P.u)), shoreRoom(D_POOL3, rawHeightD, [D_POOL, D_POOL2]), shape);
+  // (Its room capped (user 2026-12-26: it came out 85 m across, both sides in wide water, and its rim rose
+  // into an arch over it): as big as the others at most.)
+  const cap = (room) => room.map((m) => Math.min(m, D3_ROOM));
+  const { profile, turn } = fitPair(cap(shoreRoom(pond.middle, rawHeightB, PORTALS_B.map((P) => P.u))), cap(shoreRoom(D_POOL3, rawHeightD, [D_POOL, D_POOL2])), shape);
   const B = makePortal(pond.middle, shape, profile, 0, shape.map((p, j) => p + 2.1 + 1.3 * j)), D = makePortal(D_POOL3, shape, profile, turn, shape.map((p, j) => p + 2.6 + 0.9 * j));
   D.lift = D_TIDE_LIFT;
   linkPortals(B, D);

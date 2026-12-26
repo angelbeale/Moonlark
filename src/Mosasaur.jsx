@@ -33,6 +33,7 @@ const HUNT_LOW = 10; // m: a bird flying this low over deep water is hunted
 const HUNT_DEEP = 6; // m: the water under the bird at least this deep
 const STRIKE_AT = 5 * SIZE; // m from its jaws: the strike begins (about 9 m)
 const LUNGE_TIME = 1.1; // s
+const LEAP_TOP = 1.0; // m over the water: the most a leap carries its middle up (user 2026-12-26: was 7)
 const LEAP_G = 9.8; // a leap rises and falls as a thrown thing (m/s²)
 const _q = new THREE.Quaternion(), _Z = new THREE.Vector3(0, 0, 1);
 const TAIL_AT = 6 * SIZE; // m: a bird this close behind it gets its tail
@@ -281,7 +282,7 @@ function think(M, dt) {
     speed = LUNGE; turn = M.free ? 0 : TURN_LUNGE; // (no steering once it's flying free)
     _b.subVectors(M.aim, M.pos);
     wish = _c.copy(_b).addScaledVector(_up, -_b.dot(_up));
-    want = Math.min(M.aim.length(), sea + 4 * SIZE);
+    want = Math.min(M.aim.length(), sea + LEAP_TOP); // (no higher than this: user, it jumped too high)
   } else if (M.mode === 'chase') {
     speed = CHASE; turn = TURN_CHASE;
     _b.subVectors(prey.pos, M.pos);
@@ -362,7 +363,7 @@ function think(M, dt) {
   }
   // Its body along its path: steep through a leap (up to 65°), gentler while swimming.
   const steep = M.free || M.mode === 'lunge';
-  const lim = steep ? 2.1 : 0.6;
+  const lim = steep ? 1.4 : 0.6; // (up to about 55° through a leap)
   M.climb += (THREE.MathUtils.clamp((r - r0) / Math.max(1e-3, M.speed * dt), -lim, lim) - M.climb) * (1 - Math.exp(-(steep ? 7 : 3) * dt));
   // A twist as it falls back in, out again once it's under.
   const falling = M.free && M.vr < 0 && r0 > sea1 - 1.5 * SIZE;

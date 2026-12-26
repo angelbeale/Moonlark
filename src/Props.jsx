@@ -717,15 +717,22 @@ export default function Flora({ body, items: all = FLORA, recolor = false }) {
     const out = [];
     for (const [species, info] of Object.entries(SPECIES)) {
       for (let v = 0; v < info.variants; v++) {
-        const items = all.filter((it) => it.body === body && it.species === species && it.variant === v && !it.lone && !it.thinned);
+        const every = all.filter((it) => it.body === body && it.species === species && it.variant === v && !it.lone && !it.thinned);
+        if (!every.length) continue;
+        // (Those keeping their own colour (ownColor: the black stones on islands dressed as the rock planet)
+        // drawn apart, never recoloured: user.)
+        for (const own of recolor ? [false, true] : [false]) {
+        const items = recolor ? every.filter((it) => !!it.ownColor === own) : every;
         if (!items.length) continue;
+        const rc = recolor && !own;
         const parts = speciesParts(species, v);
         const mk = `${species}-${v}`;
         if (!MERGED.has(mk)) { const g = mergeGeometries(parts); g.computeBoundingSphere(); MERGED.set(mk, g); }
         const geometry = MERGED.get(mk);
-        const M = recolor ? MATERIALS_B : MATERIALS;
-        (parts.leaves ?? []).forEach((l, i) => out.push({ key: `${species}-${v}-leaves${i}`, geometry: l.geometry, items, material: leafMaterial(l.texture, recolor ? (SHRUBS.has(species) ? 'shrub' : 'plant') : null) }));
-        out.push({ key: `${species}-${v}`, geometry, items, material: species === 'moonRock' ? STONE : recolor && ROCK_SPECIES.has(species) ? MATERIALS_B.rock : recolor && SHRUBS.has(species) ? MATERIALS_B.shrub : species === 'palm' || species === 'kelp' ? M.doubleSided : M.default });
+        const M = rc ? MATERIALS_B : MATERIALS, tag = own ? '-own' : '';
+        (parts.leaves ?? []).forEach((l, i) => out.push({ key: `${species}-${v}${tag}-leaves${i}`, geometry: l.geometry, items, material: leafMaterial(l.texture, rc ? (SHRUBS.has(species) ? 'shrub' : 'plant') : null) }));
+        out.push({ key: `${species}-${v}${tag}`, geometry, items, material: species === 'moonRock' ? STONE : rc && ROCK_SPECIES.has(species) ? MATERIALS_B.rock : rc && SHRUBS.has(species) ? MATERIALS_B.shrub : species === 'palm' || species === 'kelp' ? M.doubleSided : M.default });
+        }
       }
     }
     return out;

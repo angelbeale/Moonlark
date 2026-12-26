@@ -806,6 +806,7 @@ function rockIsle(P, w, r, out) {
     it.tint = 0.2 + 0.06 * r(); // (as the rock planet's: black)
     it.hue = 0;
     it.isle = true;
+    it.ownColor = true; // (kept black in the new world too, not given its colours: Props.jsx Flora recolor)
     out.push(it);
     k++;
   }

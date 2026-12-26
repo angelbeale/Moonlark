@@ -127,7 +127,7 @@ ${rock ? ROCK_GLSL : ''}
         ${rock ? 'rockGround( diffuseColor.rgb, vTerrainPos, length( vViewPosition ) );' : ''}
       }`,
     );
-    if (rock) shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n        roughnessFactor = mix( roughnessFactor, 0.25, rockWet( vTerrainPos ) );');
+    if (rock) shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n        roughnessFactor = mix( roughnessFactor, 0.25, rockSheen( vTerrainPos ) );');
   };
   return mat;
 }
@@ -144,6 +144,9 @@ uniform vec3 uTideC;
 uniform float uTideR;
 // (How wet the rock at p is: under the water's ball, or just above it, where the waves wash.)
 float rockWet( vec3 p ) { return 1.0 - smoothstep( -0.1, 0.6, length( p - uTideC ) - uTideR ); }
+// (Glossy only where it's just wet: at the water's edge and on what the tide has just left; under the
+// water the ground is matte (user 2026-12-26: it looked shiny down there).)
+float rockSheen( vec3 p ) { float h = length( p - uTideC ) - uTideR; return ( 1.0 - smoothstep( -0.1, 0.6, h ) ) * smoothstep( -1.2, -0.3, h ); }
 `;
 const ROCK_GLSL = TIDE_GLSL + /* glsl */ `
 // Black sand (user 2026-12-26: subtle): grains of two sizes, a few centimetres and a hand across, and
@@ -531,7 +534,7 @@ float wRipple( vec3 p ) {
         vec3 wDir = ${d ? 'normalize( vPlanetWorld )' : 'wUp'}; // (the ground's maps go by the planet's middle)
         vec2 wLL = vec2( fract( atan( wDir.z, wDir.x ) / 6.28318 + 1.0 ), asin( clamp( wDir.y, -1.0, 1.0 ) ) / 3.14159 + 0.5 );
         float wDepth = ${d ? `max( 0.0, length( vPlanetWorld ) - ${PLANET.radius.toFixed(1)} - ( texture2D( uDeepen, wLL ).r * ${(2 * GROUND_D_SCALE).toFixed(1)} - ${GROUND_D_SCALE.toFixed(1)} ) )` : c ? `texture2D( uDeepen, wLL ).r * ${DEPTH_C_SCALE.toFixed(1)}` : b ? 'max( 0.0, -cnpHeightB( wUp ) )' : `max( 0.0, -cnpHeight( wUp ) + texture2D( uDeepen, wLL ).r * ${DEEPEN_SCALE.toFixed(3)} )`};
-        wDepth = min( wDepth, isleDepth( wUp ) ); // (shallow by the islands, as by any shore)
+        ${d ? '// (the rock planet: its ground map has the islands, and the tide moves: the islands\' shore map, made for a still sea, would foam their tops over: user)' : 'wDepth = min( wDepth, isleDepth( wUp ) ); // (shallow by the islands, as by any shore)'}
         float wCosV = dot( wUp, normalize( cameraPosition - vPlanetWorld ) ); // 1 looking straight down, 0 grazing
         {
           // Open ocean, not a lagoon: dark slate-green over the black sand, falling away fast to
@@ -1052,7 +1055,7 @@ const ROCK_MAT_D = (() => {
     Object.assign(sh.uniforms, TIDE_UNIFORMS);
     sh.fragmentShader = TIDE_GLSL + sh.fragmentShader
       .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb *= mix( 1.0, 0.55, rockWet( vPlanetWorld ) );')
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix( roughnessFactor, 0.6, rockWet( vPlanetWorld ) );');
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix( roughnessFactor, 0.6, rockSheen( vPlanetWorld ) );');
   };
   return m;
 })();
