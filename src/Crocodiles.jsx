@@ -1383,7 +1383,8 @@ function Croc({ croc }) {
     } else if (c.mode === 'lair') {
       // Back to its nest at the deepest point of its pool, and down to the bottom, to wait.
       goal = c.home;
-      speed = c.home.angleTo(c.dir) * R > 2 ? WANDER_SWIM * 1.5 : 0;
+      // (On land at its walk, never the trot: going home it looked to be running: user.)
+      speed = c.home.angleTo(c.dir) * R > 2 ? (c.land ? Math.min(1.7, STALK_WALK * k) : WANDER_SWIM * 1.5) : 0;
     } else if (c.mode === 'rest') {
       c.timer += dt;
       if (c.timer > (c.kind === 'sea' ? SEA_REST : REST)) { c.mode = 'stalk'; c.timer = 0; }
