@@ -22,7 +22,7 @@ const at = new THREE.Vector3();
 
 // Where p is in the frame the water's foam is worked in (pond: the moon whose pond it is, or null).
 function frame(p, pond, out) {
-  if (!pond) return out.copy(p).sub(PLANET.center).setLength(PLANET.radius + SEA).add(PLANET.center);
+  if (!pond) { out.copy(p).sub(PLANET.center).normalize(); return out.multiplyScalar(PLANET.radius + PLANET.sea(out)).add(PLANET.center); } // (on the water where it is: the rock planet's tide stands up to 5 m off the others' sea level, and its froth was lost: user)
   return worldToIsland(p, out, pond);
 }
 

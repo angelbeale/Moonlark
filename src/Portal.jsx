@@ -135,7 +135,7 @@ function isleGeometry(P, colorFn) {
   return g;
 }
 
-export default function Portal({ portal: P, material, colorFn, isleColorFn = colorFn }) {
+export default function Portal({ portal: P, material, colorFn, isleColorFn = colorFn, isleMaterial = material, isleFuzz = !P.world.rock }) {
   const lip = useMemo(() => lipGeometry(P, colorFn), [P, colorFn]);
   const isle = useMemo(() => isleGeometry(P, isleColorFn), [P, isleColorFn]);
   const disc = useRef(), sky = useRef();
@@ -307,8 +307,8 @@ export default function Portal({ portal: P, material, colorFn, isleColorFn = col
   return (
     <>
       <mesh geometry={lip} material={material} raycast={() => null} />
-      {!P.bare && <mesh geometry={isle} material={material} raycast={() => null} />}
-      {!P.bare && <IslandFuzz geometry={isle} fog />}
+      {!P.bare && <mesh geometry={isle} material={isleMaterial} raycast={() => null} />}
+      {!P.bare && isleFuzz && <IslandFuzz geometry={isle} fog />}{/* (no fur on islands dressed as the rock planet: none grows there) */}
       <mesh ref={disc} geometry={it.discGeo} material={it.windowMat} position={P.C} quaternion={it.discQ} raycast={() => null} />
       <mesh ref={sky} geometry={it.skyGeo} material={it.skyMat} renderOrder={5} visible={false} raycast={() => null} />
     </>

@@ -6,6 +6,8 @@ import { ISLAND, ISLAND2, ISLAND3, ISLAND_B, ISLAND_B2, ISLAND_B3, ISLAND_C, ISL
 
 /* ---------- Bodies ---------- */
 export const SEA = 0; // planet sea level, relative to its radius
+/** The sea's height over the radius along direction d, in the bird's world (PLANET.sea; the rock planet's moves: its tide). */
+export const SEA_LEVEL = () => SEA;
 export const PLANET_RADIUS = 100;
 export const PLANET_GRAVITY = 9.8; // m/s² at the planet's surface (like Earth)
 // Earth gravity at all heights (user's trial, 2026-12-16): the planet pulls PLANET_GRAVITY however
@@ -412,6 +414,7 @@ const PORTAL_ISLE_GAP = 4; // m of water at least between it and the opening's e
 const PORTAL_ISLE_UP = 3; // m over the sea at its top
 const PORTAL_SHELF = 3.5; // m under the sea: the shelf it stands on (user: not just a cliff), deepening by PORTAL_SHELF_DROP at its edge
 const PORTAL_SHELF_DROP = 2.5;
+const MARSH_ISLE_TOP = -0.22; // m: the top of an island dressed as the marsh, mostly just under the water
 const PORTAL_TOP = 1; // m over the sea: its land, one low, nearly flat top (user: like the moons, not a hill)
 /** Smooth noise over a plane (0–1, a lump per unit), and three layers of it (about 0–1). */
 const hash2 = (x, y, s) => { let n = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(s, 1440662683); n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
@@ -624,11 +627,14 @@ function makePortal(u, shape, profile, turn = 0, own = shape, bare = false) {
       const dist = Math.hypot(u1 / HUMP_L, u2 * HUMP_L) / wob;
       const rough = fbm2(x / 9 + own[0], y / 9 + own[1], SEED) - 0.5; // (lumps some 9 m across, and smaller on them)
       let rel = PORTAL_TOP + 0.35 * rough;
+      // (Dressed as the marsh (user 2026-12-26: swampy, more water over it): its top just under the water,
+      // low hummocks breaking the surface here and there, one small rise in the middle for its tree.)
+      if (P.other?.world?.key === 'C') rel = MARSH_ISLE_TOP + 0.9 * rough + 0.55 * (1 - sm(dist, 0.03 * meanR, 0.12 * meanR));
       rel += (-0.8 - rel) * sm(dist, LAND_R0, LAND_R1); // (the beach)
       rel += (-PORTAL_SHELF + 2 * rough - rel) * sm(dist, LAND_R1, LAND_R2); // (the shelf)
       rel -= PORTAL_SHELF_DROP * sm(s, 0.55, 1); // (sloping away to its edge)
       const sea = Math.sqrt((PLANET_RADIUS + SEA) ** 2 - rho * rho) - rp; // (the sea's height over the plane, rho out)
-      return Math.max(1, sea + rel);
+      return Math.max(1, sea + rel + (P.lift ?? 0)); // (lift: an island in a tide's reach stands higher, flooding only near high water)
     },
     /** Is direction d over the opening or its rim (out to the lip ring, and margin m more)? Nothing
      * is planted there. (Not the whole reach, where the ground eases back to the pond floor: since
@@ -837,6 +843,14 @@ if (PONDS_B.length < PONDS_A.length) {
   PONDS_B.sort((a, b) => b.room - a.room);
 }
 export const PORTALS_A = [], PORTALS_B = [];
+// (The second of the big ones goes to the marsh instead (user 2026-12-26): this side made as it was, the
+// same shape and island, its other side put in the marsh's fourth pool, below.)
+const TO_MARSH = 1;
+let MARSH_BIG = null;
+// (And the smaller of the two left to the new world goes to the rock planet instead (user 2026-12-26: so the
+// first world reaches every other world through an opening with an island): this side as it was.)
+const TO_ROCK = 2;
+let ROCK_DOOR = null;
 {
   const r = rng(777);
   for (let i = 0; i < Math.min(PONDS_A.length, PONDS_B.length); i++) {
@@ -844,7 +858,10 @@ export const PORTALS_A = [], PORTALS_B = [];
     // (A pair is one shape, fitting both ponds, so their rims meet.)
     // (Each in its pond's middle, the spot farthest from the shore, for the most room.)
     const { profile, turn } = fitPair(shoreRoom(PONDS_A[i].middle, plainHeight, PONDS_A.filter((_, k) => k !== i).map((p) => p.middle)), shoreRoom(PONDS_B[i].middle, rawHeightB, PONDS_B.filter((_, k) => k !== i).map((p) => p.middle)), shape);
-    const A = makePortal(PONDS_A[i].middle, shape, profile), B = makePortal(PONDS_B[i].middle, shape, profile, turn, shape.map((p, j) => p + 2.1 + 1.3 * j)); // (its island its own shape: user)
+    const A = makePortal(PONDS_A[i].middle, shape, profile);
+    if (i === TO_MARSH) { MARSH_BIG = { A, shape, profile }; PORTALS_A.push(A); continue; }
+    if (i === TO_ROCK) { ROCK_DOOR = { A, shape, profile }; PORTALS_A.push(A); continue; }
+    const B = makePortal(PONDS_B[i].middle, shape, profile, turn, shape.map((p, j) => p + 2.1 + 1.3 * j)); // (its island its own shape: user)
     linkPortals(A, B);
     PORTALS_A.push(A); PORTALS_B.push(B);
   }
@@ -876,6 +893,12 @@ let POOL_RIM = null; // (the opening, once made)
 // and from the stones opposite it; its shore, once made, close round its rim too.
 const C_POOL2 = new THREE.Vector3().crossVectors(C_POOL, new THREE.Vector3(1, 0, 0)).normalize(), C_POOL2_R = [16, 24];
 let POOL2_RIM = null;
+// (A third, for the opening to the rock planet (user 2026-12-26): across the marsh from the ocean's.)
+const C_POOL3 = C_POOL.clone().negate(), C_POOL3_R = [30, 42];
+let POOL3_RIM = null;
+// (A fourth, for the big opening from the first world (user 2026-12-26): opposite the small one's.)
+const C_POOL4 = C_POOL2.clone().negate(), C_POOL4_R = [70, 90];
+let POOL4_RIM = null;
 /** How much of an island there is at d (0 marsh, 1 its land), and the clearings' (0–1). */
 function marshC(d) {
   const x = d.x * PLANET_RADIUS, y = d.y * PLANET_RADIUS, z = d.z * PLANET_RADIUS;
@@ -905,7 +928,7 @@ function exactHeightC(d) {
   h -= 3.8 * clear * (1 - land); // (a clearing: deeper, deep enough for an alligator to lie hidden in: user)
   h += (C_TOP + 0.15 * (lumpsC(x / 7, y / 7, z / 7, 9) - 0.5) + MARSH_C) * land; // (an island)
   // The opening's pool: deep, no islands.
-  const k = Math.max(poolK(d, C_POOL, POOL_RIM, C_POOL_R), poolK(d, C_POOL2, POOL2_RIM, C_POOL2_R));
+  const k = Math.max(poolK(d, C_POOL, POOL_RIM, C_POOL_R), poolK(d, C_POOL2, POOL2_RIM, C_POOL2_R), poolK(d, C_POOL3, POOL3_RIM, C_POOL3_R), poolK(d, C_POOL4, POOL4_RIM, C_POOL4_R));
   return k > 0 ? THREE.MathUtils.lerp(h, -C_POOL_DEEP + 0.4 * fine, k) : h;
 }
 /*
@@ -967,6 +990,14 @@ export const PORTALS_C = [];
   PORTALS_A.push(A); PORTALS_C.push(C);
   POOL2_RIM = C;
 }
+{
+  // The big opening from the first world: its shape as it was made there (MARSH_BIG); its island here its own.
+  const { A, shape, profile } = MARSH_BIG;
+  const C = makePortal(C_POOL4, shape, profile, 0, shape.map((p, j) => p + 0.7 + 1.9 * j));
+  linkPortals(A, C);
+  PORTALS_C.push(C);
+  POOL4_RIM = C;
+}
 /** The first world's opening into the marsh (the marsh is put up as the bird nears it: Planet.jsx). */
 export const MARSH_DOOR_A = PORTALS_A[PORTALS_A.length - 1];
 const planetCHeight = (d) => portalCut(PORTALS_C, d, rawHeightC(d));
@@ -986,11 +1017,159 @@ for (const P of PORTALS_B) P.world = WORLD_B;
 /** The marsh world (a test: user): its grass only (no plants, creatures or moons). */
 export const WORLD_C = { key: 'C', layer: 3, height: planetCHeight, shapeHeight: planetCShapeHeight, plainHeight: rawHeightC, portals: PORTALS_C, marsh: marshC };
 for (const P of PORTALS_C) P.world = WORLD_C;
+/*
+ * The black rock planet (WORLD_D, a test: user 2026-12-25): bare black rock, boulders and pebbles, almost
+ * no earth; and its sea a tide. The water is a ball like the other worlds' seas, but off the planet's
+ * centre by TIDE_SHIFT and going round it once every TIDE_TURN s, so it stands TIDE_SHIFT higher on one
+ * side and lower on the other: half the planet sinking under it as it turns, the other half coming out.
+ * Its ground: broad swells, ribs of crag, deep basins (tide pools at the ebb) and a rough grain of
+ * boulders, read from a grid as the marsh's is (buildRockGrid).
+ */
+export const TIDE_SEA = 0, TIDE_SHIFT = 5, TIDE_TURN = 75; // m (the water's middle level), m, s (user: about 5 minutes; then twice as fast, and twice again, 2026-12-26)
+const TIDE_AXIS = new THREE.Vector3(0.18, 1, 0.1).normalize(); // (it goes round the planet about this)
+const TIDE_A = new THREE.Vector3().crossVectors(TIDE_AXIS, new THREE.Vector3(1, 0, 0)).normalize(), TIDE_B = new THREE.Vector3().crossVectors(TIDE_AXIS, TIDE_A);
+/** The water's centre at time t (seconds of WORLD_TIME), into out. */
+export function tideCentre(t, out = new THREE.Vector3()) {
+  const a = (t / TIDE_TURN) * Math.PI * 2;
+  return out.copy(TIDE_A).multiplyScalar(Math.cos(a) * TIDE_SHIFT).addScaledVector(TIDE_B, Math.sin(a) * TIDE_SHIFT);
+}
+const _tc = new THREE.Vector3();
+/** The water's height over the planet's radius along direction d (unit), now: where the ray out along d meets its ball. */
+export function tideAt(d, t = WORLD_TIME.t) {
+  const c = tideCentre(t, _tc), Rw = PLANET_RADIUS + TIDE_SEA, dc = d.dot(c);
+  return dc + Math.sqrt(Rw * Rw - c.lengthSq() + dc * dc) - PLANET_RADIUS;
+}
+// (A smooth sphere for the most part (user), with peaks and valleys here and there (the peaks low: 1.5-6 m, user): each a rounded bump
+// or dip, made craggy by noise; the rocks on it are what's rough (Planet.jsx RockCarpet).)
+const D_FEATURES = (() => {
+  const r = rng(5151), out = [];
+  // (The valleys deeper, wider and more of them (user 2026-12-26: the water deeper, for its mosasaur): 8-18 m.)
+  for (let i = 0; i < 75; i++) {
+    const u = randomUnit(r), peak = i < 40;
+    out.push({ u, rad: (peak ? 5 + 11 * r() : 12 + 20 * r()) / PLANET_RADIUS, h: peak ? 1.5 + 3.5 * r() * r() + r() : -(8 + 10 * r()) });
+  }
+  return out;
+})();
+/*
+ * Its opening to the marsh (user 2026-12-26), in a deep pool of its own where the tide never changes
+ * the sea's height: at the pole the water's ball goes round (TIDE_AXIS), its middle always level with
+ * it, so the sea there stays at one height (0.1 m under the others': near enough for the openings, which
+ * are made for a sea that stays put) while the rest of the planet floods and drains.
+ */
+const D_POOL = TIDE_AXIS.clone(), D_POOL_R = [30, 42];
+let POOL_D_RIM = null;
+// (Its opening to the first world (user 2026-12-26): at the tide's other pole, the sea as still there.)
+const D_POOL2 = TIDE_AXIS.clone().negate();
+let POOL_D2_RIM = null;
+// (Its opening to the new world (user 2026-12-26): away from both poles, so in the tide's reach (user: let
+// its island flood at high water); where its deepest water is, at this far from the poles.)
+const D_POOL3_TILT = 0.95; // rad from the tide's axis: clear of the other two pools
+const D_TIDE_LIFT = 2; // m: its island's half on this side stands this much higher
+let D_POOL3 = null, POOL_D3_RIM = null;
+function exactHeightD(d) {
+  const x = d.x * PLANET_RADIUS, y = d.y * PLANET_RADIUS, z = d.z * PLANET_RADIUS;
+  const L = (sc, sd) => lumpsC(x / sc, y / sc, z / sc, sd);
+  const k = Math.max(poolK(d, D_POOL, POOL_D_RIM, D_POOL_R), poolK(d, D_POOL2, POOL_D2_RIM, D_POOL_R), D_POOL3 ? poolK(d, D_POOL3, POOL_D3_RIM, D_POOL_R) : 0);
+  if (k >= 1) return -C_POOL_DEEP + 0.4 * (L(2.5, 33) - 0.5);
+  const h = exactRockD(d, x, y, z, L);
+  return k > 0 ? THREE.MathUtils.lerp(h, -C_POOL_DEEP + 0.4 * (L(2.5, 33) - 0.5), k) : h;
+}
+function exactRockD(d, x, y, z, L) {
+  let h = 0.7 * (L(30, 31) - 0.5); // (barely rolling)
+  for (const F of D_FEATURES) {
+    const c = d.dot(F.u);
+    if (c < 0.9) continue;
+    const m = Math.acos(Math.min(1, c)) / F.rad;
+    if (m > 2.2) continue;
+    const k = Math.exp(-m * m * (F.h > 0 ? 1.6 : 1.1));
+    h += F.h * k * (F.h > 0 ? 0.75 + 0.5 * L(4, 32) : 1); // (peaks craggy)
+  }
+  return h;
+}
+const D_GRID_W = 1024, D_GRID_H = 512;
+let D_GRID = null;
+/** The rock planet's ground on a latitude-longitude grid, a row at a time (as buildMarshGrid). */
+export function* buildRockGrid() {
+  if (D_GRID) return;
+  const g = new Float32Array(D_GRID_W * (D_GRID_H + 1)), d = new THREE.Vector3();
+  for (let j = 0; j <= D_GRID_H; j++) {
+    const lat = -Math.PI / 2 + (j / D_GRID_H) * Math.PI, cl = Math.cos(lat), sl = Math.sin(lat);
+    for (let i = 0; i < D_GRID_W; i++) {
+      const lon = (i / D_GRID_W) * Math.PI * 2;
+      g[j * D_GRID_W + i] = exactHeightD(d.set(cl * Math.cos(lon), sl, cl * Math.sin(lon)));
+    }
+    yield;
+  }
+  D_GRID = g;
+}
+export const rockGridReady = () => !!D_GRID;
+function gridHeightD(d) {
+  const lat = Math.asin(Math.max(-1, Math.min(1, d.y))), lon = Math.atan2(d.z, d.x);
+  const fx = ((lon < 0 ? lon + Math.PI * 2 : lon) / (Math.PI * 2)) * D_GRID_W, fy = ((lat + Math.PI / 2) / Math.PI) * D_GRID_H;
+  const i = Math.floor(fx), j = Math.min(D_GRID_H - 1, Math.floor(fy)), u = fx - i, v = fy - j;
+  const i0 = i % D_GRID_W, i1 = (i + 1) % D_GRID_W, r0 = j * D_GRID_W, r1 = r0 + D_GRID_W;
+  const a = D_GRID[r0 + i0] + (D_GRID[r0 + i1] - D_GRID[r0 + i0]) * u, b = D_GRID[r1 + i0] + (D_GRID[r1 + i1] - D_GRID[r1 + i0]) * u;
+  return a + (b - a) * v;
+}
+const rawHeightD = (d) => (D_GRID ? gridHeightD(d) : exactHeightD(d));
+export const PORTALS_D = [];
+{
+  // Its opening to the marsh, the marsh's end in its third pool; an island in it (user 2026-12-26), each side's its own shape.
+  const r = rng(2626);
+  const shape = PORTAL_SHAPE.map(() => r() * Math.PI * 2);
+  const { profile, turn } = fitPair(shoreRoom(C_POOL3, rawHeightC, [C_POOL, C_POOL2]), shoreRoom(D_POOL, rawHeightD), shape);
+  const C = makePortal(C_POOL3, shape, profile, 0, shape), D = makePortal(D_POOL, shape, profile, turn, shape.map((p, j) => p + 1.1 + 1.7 * j));
+  linkPortals(C, D);
+  PORTALS_C.push(C); PORTALS_D.push(D);
+  POOL3_RIM = C; POOL_D_RIM = D;
+  C.world = WORLD_C;
+}
+{
+  // Its opening to the first world: that side's shape as it was made there (ROCK_DOOR); its island here its own.
+  const { A, shape, profile } = ROCK_DOOR;
+  const D = makePortal(D_POOL2, shape, profile, 0, shape.map((p, j) => p + 0.4 + 2.3 * j));
+  linkPortals(A, D);
+  PORTALS_D.push(D);
+  POOL_D2_RIM = D;
+}
+{
+  // Its opening to the new world: the new world's end in the pond its old opening to the first world left free.
+  const side = new THREE.Vector3().crossVectors(TIDE_AXIS, new THREE.Vector3(1, 0, 0)).normalize(), side2 = new THREE.Vector3().crossVectors(TIDE_AXIS, side);
+  let best = null, low = Infinity;
+  for (let i = 0; i < 36; i++) {
+    const az = (i / 36) * Math.PI * 2, u = TIDE_AXIS.clone().multiplyScalar(Math.cos(D_POOL3_TILT)).addScaledVector(side, Math.sin(D_POOL3_TILT) * Math.cos(az)).addScaledVector(side2, Math.sin(D_POOL3_TILT) * Math.sin(az)).normalize();
+    let h = 0; // (the ground round it, lowest wins)
+    for (let k = 0; k < 8; k++) { const t = (k / 8) * Math.PI * 2; h += exactRockD(u.clone().addScaledVector(side, 0.12 * Math.cos(t)).addScaledVector(side2, 0.12 * Math.sin(t)).normalize(), 0, 0, 0, () => 0.5); }
+    h += exactRockD(u, 0, 0, 0, () => 0.5) * 2;
+    if (h < low) { low = h; best = u; }
+  }
+  D_POOL3 = best;
+  const pond = PONDS_B[TO_ROCK], r = rng(3737);
+  const shape = PORTAL_SHAPE.map(() => r() * Math.PI * 2);
+  const { profile, turn } = fitPair(shoreRoom(pond.middle, rawHeightB, PORTALS_B.map((P) => P.u)), shoreRoom(D_POOL3, rawHeightD, [D_POOL, D_POOL2]), shape);
+  const B = makePortal(pond.middle, shape, profile, 0, shape.map((p, j) => p + 2.1 + 1.3 * j)), D = makePortal(D_POOL3, shape, profile, turn, shape.map((p, j) => p + 2.6 + 0.9 * j));
+  D.lift = D_TIDE_LIFT;
+  linkPortals(B, D);
+  PORTALS_B.push(B); PORTALS_D.push(D);
+  POOL_D3_RIM = D;
+  B.world = WORLD_B;
+}
+const planetDHeight = (d) => portalCut(PORTALS_D, d, rawHeightD(d));
+const planetDShapeHeight = (d) => portalCut(PORTALS_D, d, rawHeightD(d), 0.4);
+export const WORLD_D = { key: 'D', layer: 4, height: planetDHeight, shapeHeight: planetDShapeHeight, plainHeight: rawHeightD, portals: PORTALS_D, tide: tideAt, rock: true };
+for (const P of PORTALS_D) P.world = WORLD_D;
+// (It has no openings: where the game asks for the nearest, one that's never near: far above its plane, inside nothing.)
+WORLD_D.noPortal = { world: WORLD_D, bare: true, u: new THREE.Vector3(0, 1, 0), a: new THREE.Vector3(1, 0, 0), b: new THREE.Vector3(0, 0, 1), C: new THREE.Vector3(0, 1e6, 0), lip: 0, reach: 0,
+  calm: () => 1, above: () => 1e6, across: () => 1e6, inside: () => false, covers: () => false, angle: () => 0, scale: () => 1, point: () => {}, vector: () => {},
+  ringAt: () => 0, lipAt: () => 0, waistAt: () => 0, isleAt: () => 0, stemAt: () => 0, isleZ: () => 0, isleUnder: () => 0 }; // (every part the game asks an opening for: user, diving froze the bird when one was missing)
+WORLD_D.noPortal.other = WORLD_D.noPortal;
+
 /** Which world the bird is in (its ground, plants and moons: setBirdWorld), and the camera. */
 export const WORLDS = { bird: WORLD_A, cam: WORLD_A, ready: false, drawing: null }; // (ready: the start is up, "tap to play" showing: App.jsx; drawing: the world the view through an opening shows, while it's drawn, Portal.jsx)
 export const otherWorld = (w) => (w === WORLD_A ? WORLD_B : WORLD_A);
 /** The opening of world w nearest p (by direction). */
 export function nearestPortal(w, p) {
+  if (!w.portals.length) return w.noPortal; // (a world with none: one that's never near)
   let best = w.portals[0], bd = -2;
   const l = p.length() || 1;
   for (const P of w.portals) { const c = p.dot(P.u) / l; if (c > bd) { bd = c; best = P; } }
@@ -998,6 +1177,15 @@ export function nearestPortal(w, p) {
 }
 /** Is direction d over one of world w's openings' funnels? (Nothing is planted there.) */
 export const inPortal = (d, w = WORLD_A) => w.portals.some((P) => P.covers(d));
+/** Whether direction d is on opening P's island (inside its shore's outline, k times as far out). */
+const _isleV = new THREE.Vector3();
+export const onIsle = (P, d, k = 1) => !P.bare && d.dot(P.u) > 0.95 && P.across(_isleV.copy(d).multiplyScalar(P.rp)) < k * P.isleAt(P.angle(_isleV));
+/** The look an opening's island takes (user 2026-12-26): the world on the other side's ('A', 'B', 'C' or 'D'). */
+export const isleLook = (P) => P.other.world.key;
+/** How near the very middle of opening P's island direction d is: 1 within ISLE_MIDDLE[0] of its radius, 0 past ISLE_MIDDLE[1]
+ * (the islands dressed as the new world's: sand, grass only there (user 2026-12-26)). */
+export const ISLE_MIDDLE = [0.16, 0.3];
+export const isleMiddle = (P, d) => 1 - THREE.MathUtils.smoothstep(P.across(_isleV.copy(d).multiplyScalar(P.rp)) / Math.max(1e-3, P.isleAt(P.angle(_isleV))), ISLE_MIDDLE[0], ISLE_MIDDLE[1]);
 /** The bird (Player.jsx): obj, its model; shown, whether it's drawn at all; past, whether it's in
  * the other world from the camera (then it's seen only through a window, Portal.jsx). */
 export const PORTAL_BIRD = { obj: null, shown: true, past: false };
@@ -1011,6 +1199,7 @@ export const PLANET = {
   radius: PLANET_RADIUS,
   surfaceGravity: PLANET_GRAVITY,
   height: planetHeight,
+  sea: SEA_LEVEL, // (the sea over the radius along a direction, in the bird's world: setBirdWorld)
   shapeHeight: planetShapeHeight,
   floor: -Infinity, // you walk along the seabed, under the water
 };
@@ -1121,13 +1310,14 @@ const C_TOP_REACH = (() => {
 export const MOON_C = makeMoon('marsh moon', ISLAND_C, MOON_C_DIR, ISLAND_X, ISLAND_C_Y, ISLAND_C_Z, 1, PLANET_RADIUS + SEA + MOON_C_UP + C_TOP_REACH);
 const ALL_MOONS = [...MOONS_A, MOON_B, MOON_B2, MOON_B3, MOON_C];
 /** World w's moons. */
-export const moonsOf = (w) => (w === WORLD_A ? MOONS_A : w === WORLD_B ? [MOON_B, MOON_B2, MOON_B3] : w === WORLD_C ? [MOON_C] : []);
+export const moonsOf = (w) => (w === WORLD_A ? MOONS_A : w === WORLD_B ? [MOON_B, MOON_B2, MOON_B3] : w === WORLD_C ? [MOON_C] : []); // (the rock planet: none)
 /** The bird goes into world w: the planet's ground is w's from now on, and its moons (the new
  * world's: none yet). Everything listening (onBirdWorld) follows: plants, rocks, creatures. */
 export function setBirdWorld(w) {
   if (WORLDS.bird === w) return;
   WORLDS.bird = w;
   PLANET.height = w.height;
+  PLANET.sea = w.tide ?? SEA_LEVEL; // (the rock planet's: its tide)
   MOONS.length = 0;
   MOONS.push(...moonsOf(w));
   BODIES.length = 0;

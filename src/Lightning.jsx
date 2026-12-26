@@ -10,16 +10,21 @@ import { PLANET, SEA, WORLDS, WORLD_C } from './world.js';
 import { RAIN_CENTRE, RAIN_INNER } from './weather.js';
 import { CLOUD_FIELD, lowered } from './PuffClouds.jsx';
 import { bolt, boltGlow } from './Sky.jsx';
+import { THREAT } from './threats.js';
 
 const SEGS = 28; // the main channel's steps
 const MAX_PTS = 420; // points in all (channels and branches)
-const BOLTS = [1, 2], BOLTS_C = [2, 3]; // bolts to a strike, fewest and most (the marsh's storm: more, user); one flash all the same
+// One bolt at a time (user: two or three at once looked odd); at each later flicker of a strike, now and
+// then the next bolt somewhere else (MOVE: the chance; the marsh's storm more often), one right after
+// the other, in the strike's own flickers (no more flashes).
+const MOVE = 0.45, MOVE_C = 0.75;
 const DEBUG = new URLSearchParams(location.search).has('debug');
 const FADE_TOP = 0.3; // of its length: it fades in from nothing over this, from the top
 const WIDTH = 1.6; // m: the ribbon's half width (its glow; the core is a third of it)
 const NEAR = 20, FAR = 380; // m from the camera: where it may strike
+const BIRD_CLEAR = 80; // m: never this near the bird, anywhere along it (user: never strike near the bird)
 
-const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
+const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3();
 
 /** Where it strikes: a spot in the rain the camera is facing, if there's one; its path, as point lists. */
 function makeBolt(camera) {
@@ -41,6 +46,12 @@ function makeBolt(camera) {
     const mid = _b.copy(ground).add(top).multiplyScalar(0.5).sub(camera.position);
     const dist = mid.length();
     if (dist < NEAR || dist > FAR) continue;
+    const bird = THREAT.player?.pos;
+    if (bird) {
+      // (The bird's distance from the bolt's line, cloud to ground, branches' spread allowed for in BIRD_CLEAR.)
+      const along = _c.subVectors(top, ground), t = THREE.MathUtils.clamp(_d.subVectors(bird, ground).dot(along) / along.lengthSq(), 0, 1);
+      if (_d.copy(ground).addScaledVector(along, t).distanceTo(bird) < BIRD_CLEAR) continue;
+    }
     const score = mid.normalize().dot(fwd) + Math.random() * 0.3; // (in view, if it can be)
     if (score > bestScore) { bestScore = score; best = { ground, top, d }; }
   }
@@ -112,17 +123,22 @@ export default function Lightning() {
     });
     return { geometry: g, material: m };
   }, []);
-  const seen = useRef(-1);
+  const seen = useRef(-1), beat = useRef(0);
 
   useFrame(({ camera }) => {
     const glow = boltGlow(bolt.age);
     const m = mesh.current;
     if (!m) return;
-    if (bolt.n !== seen.current) {
+    // (Which of the strike's flickers is on: the last begun.)
+    let on = 0;
+    bolt.beats.forEach((b, i) => { if (bolt.age >= b.at) on = i; });
+    const fresh = bolt.n !== seen.current;
+    const moved = !fresh && on !== beat.current && Math.random() < (WORLDS.cam === WORLD_C ? MOVE_C : MOVE);
+    beat.current = on;
+    if (fresh || moved) {
       seen.current = bolt.n;
-      const [lo, hi] = WORLDS.cam === WORLD_C ? BOLTS_C : BOLTS;
-      const paths = [];
-      for (let b = lo + Math.floor(Math.random() * (hi - lo + 1)); b > 0; b--) paths.push(...(makeBolt(camera) ?? []));
+      const paths = makeBolt(camera) ?? (fresh ? [] : null);
+      if (paths) {
       let n = 0, k = 0;
       const pos = geometry.attributes.position.array, along = geometry.attributes.aAlong.array, side = geometry.attributes.aSide.array, idx = geometry.index.array;
       for (const pts of paths) {
@@ -146,6 +162,7 @@ export default function Lightning() {
       geometry.attributes.position.needsUpdate = geometry.attributes.aAlong.needsUpdate = geometry.attributes.aSide.needsUpdate = true;
       geometry.index.needsUpdate = true;
       geometry.computeBoundingSphere();
+      }
     }
     material.uniforms.uGlow.value = glow;
     m.visible = glow > 0.01 && geometry.drawRange.count > 0;

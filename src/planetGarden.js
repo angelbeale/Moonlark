@@ -13,7 +13,7 @@ import { PLANET, SEA, startDirection } from './world.js';
 import { rng, ISLAND_SCALE } from './island.js';
 import { PLANT_SIZE, SHRUB } from './islandPlants.js';
 import { FLORA, worldFlora } from './flora.js';
-import { WORLD_A } from './world.js';
+import { WORLD_A, isleLook, isleMiddle } from './world.js';
 import { GARDEN_WAY_FROM, GARDEN_REMOVED, gardenGreen, gardenDir, gardenXZ } from './places.js';
 
 const pick = (rand, list) => new THREE.Color(list[Math.floor(rand() * list.length)]);
@@ -229,7 +229,8 @@ function grow() {
 const ISLE_DENSITY = 0.025; // (user: fewer bushes, more grass) // plants per m² of dry land (about the garden's)
 const ISLE_GARDENS = new Map();
 export function isleGardens(w) {
-  if (w === WORLD_A) return { foliage: [], flowers: [], twigs: [] }; // (the old world's islands: no shrubs, grass only (user))
+  // (Only on islands dressed as the new world's (user 2026-12-26: as the far side): the first world's have
+  // no shrubs, grass only (user); the marsh's and the rock planet's their own.)
   if (ISLE_GARDENS.has(w)) return ISLE_GARDENS.get(w);
   const foliage = [], flowers = [];
   const trees = worldFlora(w).filter((t) => t.isle && /broadleaf|tall|stonePine/.test(t.species));
@@ -237,13 +238,13 @@ export function isleGardens(w) {
   PLANET.height = w.height;
   try {
     w.portals.forEach((P, n) => {
-      if (P.bare) return; // (no island)
+      if (P.bare || isleLook(P) !== 'B') return; // (no island, or not dressed as the new world's)
       const rand = rng(4300 + n);
       const d = new THREE.Vector3();
       const dirAt = (x, z) => d.copy(P.C).addScaledVector(P.a, x).addScaledVector(P.b, z).normalize();
       const hAt = (x, z) => w.height(dirAt(x, z));
       // (Its own land only: within the island's outline, not the pond's shore round it.)
-      const green = (x, z) => (Math.hypot(x, z) < P.isleAt(Math.atan2(z, x)) ? THREE.MathUtils.smoothstep(hAt(x, z), SEA + 0.3, SEA + 0.75) : 0);
+      const green = (x, z) => (Math.hypot(x, z) < P.isleAt(Math.atan2(z, x)) ? THREE.MathUtils.smoothstep(hAt(x, z), SEA + 0.3, SEA + 0.75) * isleMiddle(P, dirAt(x, z)) : 0); // (only at its middle, round its grass: the rest sand (user))
       const near = trees.filter((t) => t.dir.angleTo(P.u) * PLANET.radius < P.waist * 1.5).map((t) => t.dir);
       const open = (x, z, r) => near.every((t) => t.angleTo(dirAt(x, z)) * PLANET.radius > 0.9 + r);
       const volume = (x, z, r, lift, color, tex, kind) => {

@@ -5,7 +5,7 @@ import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { mergeVertices, mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { rng } from './world.js';
+import { rng, WORLDS } from './world.js';
 import { FLORA, SPECIES } from './flora.js';
 import { LEAF_LIFT } from './glow.js';
 import { growTree, varyPreset, TREE_PRESETS, leafTexture } from './ezTree.js';
@@ -630,6 +630,7 @@ function SpeciesVariant({ geometry, material, items }) {
       instanceMatrix(it, m).toArray(matrices, i * 16);
       c.setRGB(it.tint, it.tint, it.tint).offsetHSL(it.hue, 0, 0);
       if (it.scree && /^desert/.test(it.species)) { c.r *= 0.92; c.g *= 0.82; c.b *= 0.72; } // stained by the earth it fell from
+      if (it.white) { c.setRGB(1, 1.15, 1.45).multiplyScalar(it.tint); } // (white stones (flora.js islePlants): the desert stones' sand colour taken out) // (white stones (flora.js islePlants): the desert stones' sand colour taken out)
       c.toArray(colors, i * 3);
     });
     return { matrices, colors };
@@ -647,6 +648,8 @@ function SpeciesVariant({ geometry, material, items }) {
   useFrame(({ camera }) => {
     const mesh = ref.current;
     if (!mesh) return;
+    // (On the rock planet nothing of another world can be seen (it has no openings): their plants not looked over.)
+    if (WORLDS.cam.rock && !(camera.layers.mask & mesh.layers.mask) && !(mesh.layers.mask & (1 << 3))) return; // (but the marsh's: seen through its opening)
     const v = visibleItems(items, mesh, camera);
     if (mesh.userData.shown === v.key) return; // already showing this set
     mesh.userData.shown = v.key;

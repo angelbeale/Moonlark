@@ -2,7 +2,7 @@
 // the patches they're drawn in. No React here, so scripts/bake.mjs can work it all out in advance
 // (see baked.js); the game reads it from there, and works it out itself only if that's missing.
 import * as THREE from 'three';
-import { PLANET, SEA, rng, randomUnit, WORLD_A, inPortal, C_CLEAR } from './world.js';
+import { PLANET, SEA, rng, randomUnit, WORLD_A, WORLD_C, inPortal, C_CLEAR, onIsle, isleLook, isleMiddle } from './world.js';
 import { slopeAt, forestNoise, LONE_BUSHES, worldFlora } from './flora.js';
 import { zones } from './canopy.js';
 import { planetColor, planetColorB, planetColorC, isleColor, MARL, marshGrassRoot } from './groundColor.js';
@@ -141,9 +141,10 @@ function placeTufts(lone = LONE_BUSHES) {
  *   [{ n, tufts: Float32Array (STRIDE per tuft: d, h, scale, twist, pick, green), ground: Float32Array (rgb per tuft) }]
  */
 export function grassPatches(w = WORLD_A) {
-  if (w.key === 'C') return grassPatchesSaved(w); // (the marsh's grass covers its opening's island too)
-  return [...grassPatchesSaved(w), ...isleGrass(w)];
+  return grassPatchesSaved(w); // (the islands' own: isleGrass, drawn apart in the far side's look)
 }
+/** The looks a world's islands take (world.js isleLook), each that has grass ('A', 'B' or 'C'). */
+export const isleGrassLooks = (w) => [...new Set(w.portals.filter((P) => !P.bare).map(isleLook))].filter((k) => k !== 'D');
 /** Those saved in advance (scripts/bake.mjs) or worked out the same way: all but the islands'. */
 export function grassPatchesSaved(w = WORLD_A) {
   if (w.key === 'C') return MARSH_PATCHES.list ?? patchesOf([...marshSteps(w, Infinity)].pop(), marshRoot);
@@ -160,7 +161,13 @@ export function grassPatchesSaved(w = WORLD_A) {
 /** The islands' grass (in the openings: world.js isleZ, flora.js islePlants): over their dry land, tall in the middle, short by the water. */
 const MARSH = 3; // m: how deep the old world's island grass grows out under the sea
 const ISLE_TUFTS = 10; // (about 20 tufts a m² on its land: thick, hiding the ground (user))
-function isleGrass(w) {
+const ISLE_GRASS = new Map();
+export function isleGrass(w, look) {
+  const key = w.key + look;
+  if (!ISLE_GRASS.has(key)) ISLE_GRASS.set(key, makeIsleGrass(w, look));
+  return ISLE_GRASS.get(key);
+}
+function makeIsleGrass(w, look) {
   const r = rng(5150), out = new TuftList(), height = PLANET.height;
   // (Kept off the islands' rocks, which it would hide: just round each one.)
   const rocks = worldFlora(w).filter((t) => t.isle && /boulder|shard/i.test(t.species)).map((t) => [t.dir, (0.9 * Math.max(t.scale.x, t.scale.z)) / PLANET.radius]);
@@ -168,8 +175,9 @@ function isleGrass(w) {
   PLANET.height = w.height;
   try {
     for (const P of w.portals) {
-      if (P.bare) continue; // (no island)
-      if (w === WORLD_A) { isleMeadow(P, w, r, onRock, out); continue; }
+      if (P.bare || isleLook(P) !== look) continue; // (no island, or one dressed another way)
+      if (look === 'A') { isleMeadow(P, w, r, onRock, out); continue; } // (as the first world's: its meadow)
+      if (look === 'C') { marshIsleGrass(P, w, r, onRock, out); continue; } // (as the marsh's: its sawgrass)
       let area = 0;
       for (let j = 0; j < 64; j++) area += 0.5 * P.isleAt((j / 64) * Math.PI * 2) ** 2 * ((Math.PI * 2) / 64);
       const n = Math.round(area * ISLE_TUFTS * 1.6);
@@ -180,8 +188,9 @@ function isleGrass(w) {
         // (In the old world it runs out into the shallows, a marsh (user): thinning out with depth,
         // every tuft standing well out of the water.)
         if (onRock(d)) continue;
-        const wet = MARSH && w === WORLD_A ? MARSH : 0;
+        const wet = 0;
         if (h < SEA + 0.35 - wet || slopeAt(PLANET, d) > 0.5) continue;
+        if (r() > isleMiddle(P, d)) continue; // (sand, grass only at its very middle (user 2026-12-26): the new world's islands told apart)
         const deep = wet ? THREE.MathUtils.clamp((SEA + 0.1 - h) / wet, 0, 1) : 0; // (0 at the shore, 1 at its deepest)
         if (deep > 0 && r() < deep ** 1.5) continue; // (thinning out, little by little, as it goes deeper: user)
         // (Sizes as round the start, mostly short with a few tall, packed thick (user).)
@@ -191,7 +200,27 @@ function isleGrass(w) {
       }
     }
   } finally { PLANET.height = height; }
-  return patchesOf(out, shaded(w === WORLD_A ? isleColor : planetColorB, w));
+  return patchesOf(out, shaded(look === 'A' ? isleColor : look === 'C' ? marshRoot : planetColorB, w));
+}
+/** An island's grass dressed as the marsh's (marshSteps, as thick): its land and shallows. */
+function marshIsleGrass(P, w, r, onRock, out) {
+  let area = 0;
+  for (let j = 0; j < 64; j++) area += 0.5 * P.isleAt((j / 64) * Math.PI * 2) ** 2 * ((Math.PI * 2) / 64);
+  const n = Math.round(area * (MARSH_TUFTS / (4 * Math.PI * PLANET.radius ** 2)) * 1.1);
+  for (let i = 0; i < n; i++) {
+    const th = r() * Math.PI * 2, rho = P.isleAt(th) * Math.sqrt(r());
+    const d = P.C.clone().addScaledVector(P.a, Math.cos(th) * rho).addScaledVector(P.b, Math.sin(th) * rho).normalize();
+    if (onRock(d)) continue;
+    const h = PLANET.height(d), deep = SEA - h;
+    if (deep > C_CLEAR) continue;
+    const x = d.x * PLANET.radius, y = d.y * PLANET.radius, z = d.z * PLANET.radius;
+    const stretch = lumps(x / 11 + 7, y / 11, z / 11);
+    const inland = THREE.MathUtils.smoothstep(h, SEA, SEA + 0.18);
+    if (r() > (0.8 + 0.2 * inland) * (0.85 + 0.15 * stretch)) continue;
+    const up = THREE.MathUtils.lerp(MARSH_UP[0], MARSH_UP[1], stretch) * (0.7 + 0.6 * r());
+    const scale = Math.min(2.8, Math.max(0.5, Math.max(0, deep) + up * (1 + 0.6 * inland)));
+    out.push({ d, h, scale, twist: r() * Math.PI * 2, pick: r(), green: lumps(x / 6, y / 6 + 3, z / 6) > 0.5 ? 1 : 0 });
+  }
 }
 /**
  * The old world's island grass (user): laid out from the island's top outward, the water's edge not
@@ -296,7 +325,8 @@ function* marshSteps(w, slice = 4000, share = 1) {
     const d = randomUnit(r);
     if (far && d.dot(far) > 0.9 && stones.some((t) => t.dir.angleTo(d) * PLANET.radius < 0.6 * t.scale.x + 0.35)) continue;
     const h = w.height(d), deep = SEA - h;
-    if (deep > C_CLEAR) continue; // (nor in the opening: deep; its island grassed like the rest)
+    if (deep > C_CLEAR) continue; // (nor in the opening: deep)
+    if (w.portals.some((P) => onIsle(P, d))) continue; // (nor on its openings' islands: dressed as the far side's (isleGrass))
     if (deep > C_CLEAR - 0.35 && r() < (deep - (C_CLEAR - 0.35)) / 0.35) continue; // (thinning at a clearing's edge)
     const x = d.x * PLANET.radius, y = d.y * PLANET.radius, z = d.z * PLANET.radius;
     const stretch = lumps(x / 11 + 7, y / 11, z / 11);

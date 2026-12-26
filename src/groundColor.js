@@ -90,7 +90,7 @@ export const C_B = {
 };
 /** The new world's cluster green (the first moon's clearing: island.js CLEARING) and its sand (its rocks' colour). */
 export const GREEN_B = new THREE.Color('#7a8459'); // (now the picture's dusty sage: user)
-const SAND_B = new THREE.Color('#d8c3a0');
+export const SAND_B = new THREE.Color('#d8c3a0');
 const landB = new THREE.Color();
 export function planetColorB(out, h, slope, d) {
   groundColor(C_B, out, h, slope, d);

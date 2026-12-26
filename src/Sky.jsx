@@ -124,9 +124,10 @@ export const LIGHT_AT = { fn: null };
  * the way down to the opening's plane, is water)? */
 export function inSea(w, p) {
   const r = p.length();
-  if (r >= PLANET_RADIUS + SEA) return false;
+  if (r >= PLANET_RADIUS + (w.tide ? w.tide(UNDER_UP.copy(p).normalize()) : SEA)) return false; // (the rock planet's: its tide)
   if (r > PLANET_RADIUS + w.height(UNDER_UP.copy(p).normalize()) - 0.5) return true;
   const P = nearestPortal(w, p);
+  if (!P) return false; // (no openings)
   return P.above(p) > -1 && P.across(p) < P.lip * P.scale(P.angle(p));
 }
 /** The water's murk at p, for the fog: its colour (into out) and density. */

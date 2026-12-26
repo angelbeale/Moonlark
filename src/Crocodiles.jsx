@@ -67,6 +67,9 @@ const STALK_WALK = 1.1; // ...and on land (the walk's own pace)
 const STALK_FAR = 15; // m: from this close to a low bird it gathers speed...
 const SPRINT_SWIM = 9; // m/s: ...to a burst over the last few metres
 const SPRINT_RUN = 6; // ...or a run on land
+// On land, once it charges (close past CHARGE_AT, from ~14 m), straight into its run (user: not the trot),
+// at near the run clip's own pace for its size (RUN_PACE x CHARGE_PACE), at most CHARGE_MAX.
+const CHARGE_AT = 0.15, CHARGE_PACE = 0.9, CHARGE_MAX = 9; // -, -, m/s
 const WAIT_UNDER = 4.5; // m: under a high bird it stops this close and waits
 const LUNGE_RANGE = 6; // m: close enough to lunge
 const LUNGE_ARC = 1.05; // rad (60°): the bird must be this nearly ahead of it to lunge
@@ -1200,6 +1203,7 @@ function Croc({ croc }) {
     }
 
     let goal = null, speed = 0, close = 0; // close: 0 stalking from afar … 1 the final burst
+    c.charging = false;
     if (c.mode === 'stalk' || c.mode === 'watch') {
       if (alive) goal = bird;
       // Over its own back (on it, or about to land on it), the bird is out of reach of its jaws.
@@ -1221,6 +1225,8 @@ function Croc({ croc }) {
         close = c.kind === 'wanderer' ? 0 : 1 - THREE.MathUtils.smoothstep(dist, LUNGE_RANGE * k + 1, STALK_FAR * k); // (the wanderer stays low and unhurried)
         const slow = c.kind === 'sea' ? SEA_CRUISE : swimming ? STALK_SWIM : STALK_WALK, fast = swimming ? SPRINT_SWIM : SPRINT_RUN;
         speed = c.kind === 'wanderer' ? slow : slow + (fast - slow) * close * close; // (the wanderer just follows, calmly)
+        c.charging = !swimming && c.kind !== 'sea' && c.kind !== 'wanderer' && close > CHARGE_AT;
+        if (c.charging) speed = Math.min(RUN_PACE * k * CHARGE_PACE, CHARGE_MAX);
         if (c.kind === 'giant' && c.stalkT < GIANT_NOTICE) speed = 0; // (noticing: still, turning to it)
         if (!roused && dist < LUNGE_RANGE * k * 0.8) speed = 0; // (near enough: it holds there, ready, till it may strike)
         // (Every one of them comes on fully under the water and bursts up from below to strike, unseen till then.)
@@ -1523,7 +1529,7 @@ function Croc({ croc }) {
       if (c.kind === 'sea' && c.speed > 0.25 && c.state !== 'chase' && c.speed <= SHARK_SLOW) play('lurk', THREE.MathUtils.clamp(c.speed / 4, 0.7, 1.3), 0.8);
       else if (c.speed > 0.25) play('swim', THREE.MathUtils.clamp(c.speed / (1.2 * ka), 0.5, c.kind === 'sea' ? 1.6 : 1.25), 0.5);
       else play('lurk', 1, 0.6);
-    } else if (c.speed > 4) play('run', c.speed / (RUN_PACE * ka), 0.3);
+    } else if (c.speed > 4 || (c.charging && c.speed > 1.8)) play('run', c.speed / (RUN_PACE * ka), 0.3);
     else if (c.speed > 1.8) play('trot', c.speed / (TROT_PACE * ka), 0.3);
     else if (c.speed > 0.15) play('walk', Math.max(0.4, c.speed / (WALK_PACE * ka)), 0.4);
     else play('idle', 1, 0.5);

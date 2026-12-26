@@ -16,7 +16,7 @@ import { IS_MAC, DIVE_KEYS, isDiveKey, takesShortcut } from './diveKey.js';
 import {
   VIEW, islandToWorld, groundFrame, newGroundFrame, moonNormal, islandOverTop, islandUp, ISLAND_Y, BODIES, PLANET, MOON, MOON2, MOON3, MOON_B, MOON_B2, MOON_B3, MOON_C, ISLES_B, nearestMoon, placeMoons, WORLD_TIME, SEA, ATMOSPHERE_RADIUS, LIFT_THRUST, SPACE_TIME_LIMIT, SPACE_RESPAWN_TIME, CRASH_SPEED, JUMP_RUN_HEIGHT, WATER_WALK_SPEED, escapeSpeed, spaceGravityFactor, EARTH_GRAVITY, JET_THRUST, gravityAt, groundRadius, startDirection,
   START_SPEED, GROUND_ACCEL, GROUND_FRICTION, BRAKE, TURN_RATE,
-  AIR_DRAG, inPortal, WORLDS, WORLD_A, WORLD_B, WORLD_C, nearestPortal, setBirdWorld, PORTAL_BIRD,
+  AIR_DRAG, inPortal, WORLDS, WORLD_A, WORLD_B, WORLD_C, WORLD_D, nearestPortal, setBirdWorld, PORTAL_BIRD,
 } from './world.js';
 import { ISLAND_SCALE } from './island.js';
 
@@ -171,8 +171,9 @@ const PORTAL_PULL_REACH = 1.2, PORTAL_DEPTH_PULL = 14, PORTAL_PULL = 30, PORTAL_
 // (Out the other side it rises at PORTAL_LAUNCH m/s, slowly enough to watch it come up through the
 // water (user: it was over before you saw it), then leaps clear of the surface at PORTAL_LEAP m/s, splashing.)
 const PORTAL_LEAP = 9;
-const PORTAL_PULL_DEEP = 10, PORTAL_PULL_EASE = 2; // m (user): no pull till you've dived this deep; full within this much more
+const PORTAL_PULL_DEEP = 5, PORTAL_PULL_EASE = 2; // m (user: was 10, 2026-12-26 half as deep): no pull till you've dived this deep; full within this much more
 let DEBUG_HOOKS = false; // (?debug: test hooks)
+const _pullDir = new THREE.Vector3();
 const TRY_PORTAL = new THREE.Vector3(0.328, 0.602, -0.728); // (key 4: the opening in the deepest lake)
 /*
  * Where J (or 5) puts you in the new world (user: on land).
@@ -318,6 +319,27 @@ function marshWorldState() {
   const out = tangentize(found.clone().sub(P.u), found);
   s.pos.copy(found).multiplyScalar(groundRadius(PLANET, found));
   s.up.copy(found); s.fwd.copy(out); s.face.copy(out);
+  s.ground = PLANET;
+  return s;
+}
+/** How deep the sea is over the ground along direction d, in the bird's world (the rock planet's tide moves: PLANET.sea). */
+const wetDepth = (d) => PLANET.sea(d) - PLANET.height(d);
+const tmpSeaDir = new THREE.Vector3();
+/** A start on the black rock planet (L, a test: user): on rock the tide has left, well clear of the water. */
+function rockWorldState() {
+  const s = spawnState();
+  setBirdWorld(WORLD_D);
+  WORLDS.cam = WORLD_D;
+  const r = Math.random, d = new THREE.Vector3();
+  let found = null;
+  for (let k = 0; k < 400 && !found; k++) { // (out of the water, 2 m and more, and not about to be soon: on the ebbing side)
+    d.set(r() * 2 - 1, r() * 2 - 1, r() * 2 - 1); if (d.lengthSq() > 1 || d.lengthSq() < 1e-3) continue; d.normalize();
+    if (WORLD_D.height(d) - WORLD_D.tide(d) > 2 && WORLD_D.tide(d, WORLD_TIME.t + 10) < WORLD_D.tide(d)) found = d.clone();
+  }
+  found ??= d.set(0, 1, 0).clone();
+  const look = tangentize(new THREE.Vector3(0, 0, 1), found);
+  s.pos.copy(found).multiplyScalar(groundRadius(PLANET, found));
+  s.up.copy(found); s.fwd.copy(look); s.face.copy(look);
   s.ground = PLANET;
   return s;
 }
@@ -483,7 +505,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     window.wolfAnim = () => { const w = refs.wolf.current; return w && { clip: w.current, t: +w.actions[w.current].time.toFixed(3), rate: +w.actions[w.current].getEffectiveTimeScale().toFixed(2), lift: +w.root.position.y.toFixed(3), turn: +w.turn.toFixed(2), paws: (w.debug = true, w.paws), pawsBefore: w.pawsBefore, ik: +(w.ikW ?? 0).toFixed(2), sides: [...w.sides].map((n) => n + ':' + w.actions[n].getEffectiveWeight().toFixed(2)).join(' '), crouch: +w.actions.crouch.getEffectiveWeight().toFixed(2), shown: refs.wolfBody.current.visible }; };
     window.wolfRig = () => refs.wolf.current; // (tests)
     window.planetGround = (dir) => ({ centre: PLANET.center.clone(), r: groundRadius(PLANET, dir.clone().normalize()) }); // (tests: the ground's radius that way, in the player's frame)
-    window.worlds = { A: WORLD_A, B: WORLD_B, C: WORLD_C, now: WORLDS }; // (tests)
+    window.worlds = { A: WORLD_A, B: WORLD_B, C: WORLD_C, D: WORLD_D, now: WORLDS }; // (tests)
     window.birdAnim = () => { const b = refs.bird.current; return b && { clip: b.current, t: +b.actions[b.current].time.toFixed(3) }; };
     window.groundNow = () => { const gf = groundFrame(st.current.ground ?? MOON, st.current.pos, newGroundFrame()); return { water: gf.water, gap: +(gf.r - gf.ground).toFixed(2) }; };
   }
@@ -536,6 +558,13 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       // 4: start again floating on the sea right over an opening (world.js makePortal), for trying it;
       // 5 (or J: user): the new world, on land near its opening there (newWorldLanding).
       // K or 0: the marsh world (a test: user).
+      // L: the black rock planet (a test: user).
+      if (e.code === 'KeyL' && !paused.current && !e.repeat) {
+        st.current = rockWorldState();
+        clearDebris();
+        clearCraters();
+        return;
+      }
       if ((e.code === 'KeyK' || e.code === 'Digit0' || e.code === 'Numpad0') && !paused.current && !e.repeat) {
         st.current = marshWorldState();
         clearDebris();
@@ -768,7 +797,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       const ghostEnd = s.ghost && (s.ghostAir ? down || s.broken > GHOST_MAX : s.broken > RESPAWN_DELAY);
       if (s.ghost ? ghostEnd : s.broken > RESPAWN_DELAY) {
         // (Back in the world it died in (user): the new world's, on land by its opening, as 5 brings you.)
-        st.current = WORLDS.bird === WORLD_B ? newWorldState() : WORLDS.bird === WORLD_C ? marshWorldState() : spawnState(); // (the marsh: by its opening, as 0 brings you)
+        st.current = WORLDS.bird === WORLD_B ? newWorldState() : WORLDS.bird === WORLD_C ? marshWorldState() : WORLDS.bird === WORLD_D ? rockWorldState() : spawnState(); // (the marsh: by its opening, as 0 brings you)
         clearDebris(); // no trace of where it died: no feathers, no crater
         clearCraters();
         return;
@@ -904,7 +933,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     if (TOUCH.dives !== s.divesSeen) {
       s.divesSeen = TOUCH.dives;
       // In deep water (afloat or under), a stroke down; in the air, a nose-dive.
-      const afloat = s.ground === PLANET && !s.onRock && SEA - PLANET.height(rel.copy(s.pos).normalize()) > FLOAT_DEPTH;
+      const afloat = s.ground === PLANET && !s.onRock && wetDepth(rel.copy(s.pos).normalize()) > FLOAT_DEPTH;
       if (s.under || afloat) s.strokeLeft = SWIPE_BEAT;
       else s.touchDive = true;
     }
@@ -916,10 +945,10 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     const ix = (k.KeyD || k.ArrowRight ? 1 : 0) - (k.KeyA || k.ArrowLeft ? 1 : 0);
     const iz = Math.min(1, (k.KeyW || k.ArrowUp ? 1 : 0) - (k.KeyS || k.ArrowDown ? 1 : 0) + fingerFwd);
     const planetDir = rel.copy(s.pos).normalize();
-    const waterDepth = SEA - PLANET.height(planetDir); // > 0 where the ground is under water
+    const waterDepth = wetDepth(planetDir); // > 0 where the ground is under water
     const inWater = s.ground === PLANET && !s.onRock && waterDepth > 0.2; // (not standing on a rock in it)
     // Deep water: you float on the surface. The dive key (or a swipe down) takes you under; see DIVE_SWIM_GAMMA.
-    const seaR = PLANET.radius + SEA;
+    const seaR = PLANET.radius + PLANET.sea(planetDir); // (the rock planet's: its tide, here)
     const diveKey = !wolf && DIVE_KEYS.some((c) => k[c]); // Alt, or Command on a Mac (see diveKey.js)
     // The wolf: the same key bites (user: an attack), on the press.
     const attackDown = wolf && DIVE_KEYS.some((c) => k[c]);
@@ -1167,7 +1196,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       }
     }
     // No flying with your head under water.
-    const headUnder = rel.copy(s.pos).addScaledVector(up, HEAD_HEIGHT).length() < PLANET.radius + SEA;
+    const headUnder = rel.copy(s.pos).addScaledVector(up, HEAD_HEIGHT).length() < PLANET.radius + PLANET.sea(tmpSeaDir.copy(s.pos).normalize());
     // Wings need air (they have it at any height now: see wingAir).
     const wing = airAt(s.pos);
     const jetOn = !wolf && airborne && hasInput && !headUnder && wing > 0.01;
@@ -1281,7 +1310,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       const th = P.angle(s.pos), rr = P.ringAt(th);
       toPortal.copy(P.C).addScaledVector(P.a, Math.cos(th) * rr).addScaledVector(P.b, Math.sin(th) * rr).addScaledVector(P.u, -3).sub(s.pos);
       const dist = toPortal.length(), range = P.lip * PORTAL_PULL_REACH + PORTAL_DEPTH_PULL;
-      const deep = THREE.MathUtils.smoothstep(PLANET.radius + SEA - s.pos.length(), PORTAL_PULL_DEEP, PORTAL_PULL_DEEP + PORTAL_PULL_EASE);
+      const deep = THREE.MathUtils.smoothstep(PLANET.radius + PLANET.sea(_pullDir.copy(s.pos).normalize()) - s.pos.length(), PORTAL_PULL_DEEP, PORTAL_PULL_DEEP + PORTAL_PULL_EASE); // (from the water's own surface: on the rock planet it comes and goes with the tide)
       if (dist < range && dist > 1e-3 && deep > 0) { toPortal.divideScalar(dist); pulled = (1 - dist / range) * deep; }
     }
     if (pulled > 0) {
@@ -1371,7 +1400,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         }
       }
       if (b === PLANET && !s.under) {
-        const depth = SEA - PLANET.height(rel);
+        const depth = wetDepth(rel);
         if (depth > floatDepth()) {
           // Into deep water from a height, fast: you plunge under. Otherwise you land on it and float.
           if (prevGround !== PLANET && r < seaR && -s.vel.dot(rel) > PLUNGE_SPEED && depth > 2) {
@@ -1398,13 +1427,13 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
         s.pos.copy(hitGF.origin).addScaledVector(rel, gr);
         const vn = s.vel.dot(rel);
         // Hitting the planet's ground too hard: a burst of dust and feathers and a crater (not fatal), unless the water there is at least head-deep.
-        const underwater = SEA - PLANET.height(rel) >= HEAD_HEIGHT;
+        const underwater = wetDepth(rel) >= HEAD_HEIGHT;
         if (b === PLANET && prevGround !== PLANET && -vn > CRASH_SPEED && !underwater && !s.broken) {
           crash(s, refs.root.current, rel, s.vel);
           addCrater(s.pos); // a small crater and a patch of dirt where it hit
         } else if (prevGround !== b && vn < 0 && !s.broken && !s.under) {
           // A hard landing knocks feathers loose (not on water, and not a gentle touchdown).
-          const onWater = (b === PLANET && SEA - PLANET.height(rel) > floatDepth()) || hitGF.water;
+          const onWater = (b === PLANET && wetDepth(rel) > floatDepth()) || hitGF.water;
           if (!onWater) knock(s, -vn + 0.2 * Math.sqrt(Math.max(0, s.vel.lengthSq() - vn * vn)), rel);
         }
         if (vn < 0) s.vel.addScaledVector(rel, -vn);
@@ -1611,7 +1640,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
     }
     // Animation: walk, skim, take off, flap, glide, land, swim, dive.
     const grounded = !!s.ground;
-    const floating = (s.ground === PLANET && !s.onRock && !s.under && SEA - PLANET.height(rel.copy(s.pos).sub(PLANET.center).normalize()) > floatDepth())
+    const floating = (s.ground === PLANET && !s.onRock && !s.under && wetDepth(rel.copy(s.pos).sub(PLANET.center).normalize()) > floatDepth())
       || (s.ground === M && groundFrame(M, s.pos, moonGF).water); // on an island's pond
     updateWake(dt, floating, s.pos, s.ground === M ? M : null); // foam round the bird and behind it as it swims (drawn by the water)
     // Coming in to land: near land (not water), sinking slower than a crash and not flapping, the
@@ -1625,7 +1654,7 @@ export default function Player({ hudRef, chargeRef, warnRef, onPauseChange }) {
       if (sink > 0.5 && sink < CRASH_SPEED && near.alt < H) {
         groundFrame(near.body, s.pos, nearGF);
         const land = near.body.isMoon ? near.body === M && s.onIsland && !nearGF.water
-          : near.body !== PLANET || SEA - PLANET.height(nearGF.dir) <= FLOAT_DEPTH;
+          : near.body !== PLANET || wetDepth(nearGF.dir) <= FLOAT_DEPTH;
         if (land) approach = 1 - Math.max(0, near.alt) / H;
       }
     }

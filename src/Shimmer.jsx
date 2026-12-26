@@ -10,7 +10,7 @@ import { forwardRef, useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Effect, EffectAttribute } from 'postprocessing';
 import { MathUtils, Uniform, Vector3, Vector4 } from 'three';
-import { PLANET_RADIUS, SEA } from './world.js';
+import { PLANET_RADIUS, SEA, WORLDS } from './world.js';
 import { WEATHER } from './weather.js';
 import { THREAT } from './threats.js';
 
@@ -161,7 +161,7 @@ export const Shimmer = forwardRef(function Shimmer(_, ref) {
       u('uBird').value.set(bird.x - cam.x, bird.y - cam.y, bird.z - cam.z, MathUtils.smoothstep(bird.length() - (PLANET_RADIUS + SEA), -1.5, -0.5));
     }
     const up = u('uCam').value.length() - (PLANET_RADIUS + SEA); // (under water: none)
-    u('uBend').value = up < 0.1 ? 0 : (1 - MathUtils.smoothstep(up, BEND_HIGH[0], BEND_HIGH[1])) * (1 - MathUtils.smoothstep(WEATHER.rain, 0, 0.06)); // (none in the rain: it would bend the drops in front of the sea too)
+    u('uBend').value = up < 0.1 ? 0 : (1 - MathUtils.smoothstep(up, BEND_HIGH[0], BEND_HIGH[1])) * (1 - MathUtils.smoothstep(WEATHER.rain, 0, 0.06)) * (WORLDS.cam.tide ? 0 : 1); // (none on the rock planet: its water's ball is off the centre, this one's isn't) (none in the rain: it would bend the drops in front of the sea too)
   };
   return <primitive ref={ref} object={effect} dispose={null} />;
 });

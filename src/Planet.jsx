@@ -2,6 +2,7 @@ import { Children, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { LIGHT } from './quality.js';
+import { THREAT } from './threats.js';
 import { growIslandPlants } from './islandPlants.js';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import Flora from './Props.jsx';
@@ -10,11 +11,12 @@ import Grass, { GRASS_FADE_RANGE } from './Grass.jsx';
 import Marsh from './Marsh.jsx';
 import GroundFuzz, { IslandFuzz } from './GroundFuzz.jsx';
 import IslandPlants, { ROCK_MATERIAL as ISLAND_ROCK } from './IslandPlants.jsx';
-import { recolorMaterial, islandRockShape } from './Props.jsx';
+import { recolorMaterial, islandRockShape, rock } from './Props.jsx';
 import PlanetGarden from './PlanetGarden.jsx';
 import { isleGardens } from './planetGarden.js';
 import Beam from './Beam.jsx';
 import Portal from './Portal.jsx';
+import Mosasaur from './Mosasaur.jsx';
 import Clouds from './Clouds.jsx';
 import PuffClouds from './PuffClouds.jsx';
 
@@ -27,13 +29,13 @@ import {
 } from './world.js';
 import { shoreType } from './world.js';
 import { WAKE_GLSL, wakePlanet, CROC_WAKE_GLSL, crocBody, crocTrailPts } from './wake.js';
-import { MOONS, MOON_B, MOON_B2, MOON_B3, MOON_C, DEBRIS_B, WORLDS, OCEAN_B, OCEAN_DROP, OCEAN_EASE, ISLES_B, ISLE_DOME, ISLET_B, ISLE_SHORE_GLSL, DEEPEN_TEXTURE, DEEPEN_SCALE, WORLD_A, WORLD_B, WORLD_C, C_CLEAR, buildMarshGrid, MARSH_DOOR_A, PLANET_B_WAVES, PLANET_BASE_HEIGHT } from './world.js';
+import { MOONS, MOON_B, MOON_B2, MOON_B3, MOON_C, DEBRIS_B, WORLDS, OCEAN_B, OCEAN_DROP, OCEAN_EASE, ISLES_B, ISLE_DOME, ISLET_B, ISLE_SHORE_GLSL, DEEPEN_TEXTURE, DEEPEN_SCALE, WORLD_A, WORLD_B, WORLD_C, WORLD_D, buildRockGrid, tideCentre, TIDE_SEA, TIDE_SHIFT, inPortal, WORLD_TIME, rng as rngD, C_CLEAR, buildMarshGrid, MARSH_DOOR_A, PLANET_B_WAVES, PLANET_BASE_HEIGHT, onIsle, isleLook, isleMiddle } from './world.js';
 import { worldFlora } from './flora.js';
-import MarshPads from './MarshPads.jsx';
+import MarshPads, { IslePads } from './MarshPads.jsx';
 import { loadBakedB } from './baked.js';
-import { marshGrassSteps } from './grassPlaces.js';
+import { marshGrassSteps, isleGrassLooks } from './grassPlaces.js';
 
-import { C, sm, planetColor, planetColorB, planetColorC, isleColor, MARL, WATER_SEEN, WATER_SHARE, IN_WATER } from './groundColor.js';
+import { C, sm, planetColor, planetColorB, planetColorC, isleColor, MARL, WATER_SEEN, WATER_SHARE, IN_WATER, SAND_B, GREEN_B } from './groundColor.js';
 import { shaded } from './treeShade.js';
 export { planetColor };
 // The ground's colour with the trees' shade on it (treeShade.js).
@@ -88,10 +90,13 @@ const marshFarGLSL = (pos, noise, h) => `
         float gSwathe = ${noise}( ${pos} * 0.09 + 5.0 ) * 0.6 + ${noise}( ${pos} * 0.27 - 9.0 ) * 0.4; // (broad swathes, lighter and darker, as wind lays the grass)
         vec3 gRoot = mix( ${glslColor(MARL)}, ${glslColor(WATER_SEEN)}, ${WATER_SHARE.toFixed(2)} * smoothstep( ${IN_WATER[0].toFixed(2)}, ${IN_WATER[1].toFixed(2)}, -( ${h} ) ) ); // (as the blades: groundColor.js marshGrassRoot)
         diffuseColor.rgb = mix( diffuseColor.rgb, gRoot * 1.1 * ( 0.8 + 0.4 * gStreak ) * ( 0.78 + 0.44 * gSwathe ), gFar );`;
-function makeTerrainMaterial(extra = {}, earth = false, marsh = false) {
+function makeTerrainMaterial(extra = {}, earth = false, marsh = false, rock = false) {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, ...extra });
-  mat.customProgramCacheKey = () => (marsh ? 'terrain-marsh' : earth ? 'terrain-earth-' + earth : 'terrain');
+  mat.customProgramCacheKey = () => (rock ? 'terrain-rock' : marsh ? 'terrain-marsh' : earth ? 'terrain-earth-' + earth : 'terrain');
+  const rockU = rock === true ? TIDE_UNIFORMS : rock; // (rock: the tide's water ball, or (an island dressed as the rock planet's elsewhere) a plain sea's)
+  if (rock) mat.userData.uniforms = rockU;
   mat.onBeforeCompile = (shader) => {
+    if (rock) Object.assign(shader.uniforms, rockU);
     shader.vertexShader = 'varying vec3 vTerrainPos;\nvarying vec3 vTerrainNormal;\n' + shader.vertexShader.replace(
       '#include <begin_vertex>',
       '#include <begin_vertex>\n  vTerrainPos = position;\n  vTerrainNormal = normal;',
@@ -107,6 +112,7 @@ float tNoise( vec3 p ) {
 }
 float tLine( float x ) { float i = floor( x ), f = x - i; f = f * f * ( 3.0 - 2.0 * f ); return mix( tHash( vec3( i, 3.7, 9.1 ) ), tHash( vec3( i + 1.0, 3.7, 9.1 ) ), f ); } // noise along a line
 float tFbm( vec3 p ) { return 0.5 * tNoise( p ) + 0.25 * tNoise( p * 2.03 ) + 0.125 * tNoise( p * 4.07 ) + 0.0625 * tNoise( p * 8.13 ); }
+${rock ? ROCK_GLSL : ''}
 ` + shader.fragmentShader.replace(
       '#include <color_fragment>',
       `#include <color_fragment>
@@ -118,14 +124,80 @@ float tFbm( vec3 p ) { return 0.5 * tNoise( p ) + 0.25 * tNoise( p * 2.03 ) + 0.
         diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 1.06, 1.0, 0.88 ), smoothstep( 0.55, 0.8, broad ) ); // sun-bleached patches
         ${earth ? earthGLSL(...EARTH) : ''}
         ${marsh ? marshFarGLSL('vTerrainPos', 'tNoise', `( length( vTerrainPos ) - ${PLANET.radius.toFixed(1)} )`) : ''}
+        ${rock ? 'rockGround( diffuseColor.rgb, vTerrainPos, length( vViewPosition ) );' : ''}
       }`,
     );
+    if (rock) shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n        roughnessFactor = mix( roughnessFactor, 0.25, rockWet( vTerrainPos ) );');
   };
   return mat;
 }
 const TERRAIN_MATERIAL = makeTerrainMaterial({}, 'A');
 const TERRAIN_MATERIAL_B = makeTerrainMaterial({});
 const TERRAIN_MATERIAL_C = makeTerrainMaterial({}, false, true);
+/*
+ * The black rock planet (world.js WORLD_D): its ground wet and glossy where the tide is over it or has
+ * just left it (the water's ball now, TIDE_UNIFORMS); its rockiness is real rocks on it (RockCarpet).
+ */
+const TIDE_UNIFORMS = { uTideC: { value: new THREE.Vector3() }, uTideR: { value: PLANET.radius + TIDE_SEA } };
+const TIDE_GLSL = /* glsl */ `
+uniform vec3 uTideC;
+uniform float uTideR;
+// (How wet the rock at p is: under the water's ball, or just above it, where the waves wash.)
+float rockWet( vec3 p ) { return 1.0 - smoothstep( -0.1, 0.6, length( p - uTideC ) - uTideR ); }
+`;
+const ROCK_GLSL = TIDE_GLSL + /* glsl */ `
+// Black sand (user 2026-12-26: subtle): grains of two sizes, a few centimetres and a hand across, and
+// broad drifts a little lighter or darker; each size fading out where it would be smaller than a
+// pixel, so it never sparkles or crawls as you move (one cheap noise a size: no loops).
+float sandHash( vec3 p ) { p = fract( p * 0.3183099 + 0.1 ); p *= 17.0; return fract( p.x * p.y * p.z * ( p.x + p.y + p.z ) ); }
+float sandNoise( vec3 x ) {
+  vec3 i = floor( x ), f = fract( x ); f = f * f * ( 3.0 - 2.0 * f );
+  return mix( mix( mix( sandHash( i ), sandHash( i + vec3( 1, 0, 0 ) ), f.x ), mix( sandHash( i + vec3( 0, 1, 0 ) ), sandHash( i + vec3( 1, 1, 0 ) ), f.x ), f.y ),
+              mix( mix( sandHash( i + vec3( 0, 0, 1 ) ), sandHash( i + vec3( 1, 0, 1 ) ), f.x ), mix( sandHash( i + vec3( 0, 1, 1 ) ), sandHash( i + vec3( 1, 1, 1 ) ), f.x ), f.y ), f.z );
+}
+void rockGround( inout vec3 col, vec3 p, float dist ) {
+  float px = length( fwidth( p ) ); // (metres a pixel covers here)
+  float fine = ( sandNoise( p * 75.0 ) - 0.5 ) * ( 1.0 - smoothstep( 0.0045, 0.013, px ) ); // (finer: user)
+  float mid = ( sandNoise( p * 18.0 + 3.7 ) - 0.5 ) * ( 1.0 - smoothstep( 0.02, 0.06, px ) );
+  float drift = sandNoise( p * 0.6 - 5.1 ) - 0.5;
+  // (Stronger (user 2026-12-26): the sand dark grey, not the rock's near black, so its grain shows; a few
+  // lighter specks in it, as black sand has; the specks fading with the fine grain.)
+  col = col * 1.5 + 0.005; // (darker: user)
+  float speck = smoothstep( 0.82, 0.95, sandNoise( p * 100.0 + 11.3 ) ) * ( 1.0 - smoothstep( 0.0035, 0.01, px ) );
+  col *= 1.0 + 1.1 * fine + 0.7 * mid + 0.5 * drift + 1.6 * speck;
+  col = mix( col, col * 0.55, rockWet( p ) ); // (wet: darker)
+}
+`;
+const TERRAIN_MATERIAL_D = makeTerrainMaterial({}, false, false, true);
+// (An island in another world dressed as the rock planet's: wet below that world's own still sea.)
+const TERRAIN_MATERIAL_D_ISLE = makeTerrainMaterial({}, false, false, { uTideC: { value: new THREE.Vector3() }, uTideR: { value: PLANET.radius + SEA } });
+/**
+ * Each opening's island dressed as the world on its far side (user 2026-12-26): its ground's colour and
+ * shading, and whether it has fur. (Its plants, grass and shrubs follow suit: flora.js islePlants,
+ * grassPlaces.js isleGrass, planetGarden.js isleGardens.)
+ */
+function isleDress(P) {
+  switch (isleLook(P)) {
+    case 'A': return { isleMaterial: TERRAIN_MATERIAL, isleColorFn: isleColor, isleFuzz: true };
+    case 'B': return { isleMaterial: TERRAIN_MATERIAL_B, isleColorFn: sandIsle(P), isleFuzz: true };
+    case 'C': return { isleMaterial: TERRAIN_MATERIAL_C, isleColorFn: planetColorC, isleFuzz: true };
+    default: return { isleMaterial: TERRAIN_MATERIAL_D_ISLE, isleColorFn: colorD, isleFuzz: false };
+  }
+}
+/** An island dressed as the new world's (user 2026-12-26: to tell it apart): its sand all over, its green only at the very middle. */
+const SAND_ISLE = new Map(); // (one for each island, kept: a new one each time would rebuild its island)
+const sandIsle = (P) => SAND_ISLE.get(P) ?? SAND_ISLE.set(P, sandIsleOf(P)).get(P);
+const sandIsleOf = (P) => (out, h, slope, d) => {
+  planetColorB(out, h, slope, d);
+  const land = THREE.MathUtils.smoothstep(h, SEA + 0.15, SEA + 0.7);
+  if (land <= 0) return out;
+  const mid = isleMiddle(P, d);
+  return out.lerp(SAND_B, land * (1 - mid)).lerp(GREEN_B, land * mid);
+};
+/** A world's islands' grass, a layer for each look they take (isleDress). */
+function IsleGrass({ world }) {
+  return <>{isleGrassLooks(world).map((k) => <Grass key={k} world={world} isle={k} />)}</>;
+}
 
 /** Smooth-shaded terrain for a body: a displaced, vertex-coloured icosphere. */
 /** The planet's terrain geometry, for craters to dent. */
@@ -418,15 +490,16 @@ function makeDepthTextureC() {
 }
 /** b: the new world's sea (its own depths, no giant's pond, turquoise over pale sand: user). c: the
  * marsh world's (tea-brown, clear over its pale bottom; no surf along its shores, which are grass). */
-function makeWaterMaterial(b = false, c = false) {
+function makeWaterMaterial(b = false, c = false, d = false) {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.06, metalness: 0, transparent: true, side: THREE.DoubleSide, depthWrite: false });
-  mat.customProgramCacheKey = () => (c ? 'water-c' : b ? 'water-b' : 'water');
-  const W = c ? WORLD_C : b ? WORLD_B : WORLD_A;
-  mat.userData.uniforms = { uTime: { value: 0 }, uSky: { value: new THREE.Color('#9cc3e0') }, uWake: { value: wakePlanet }, uCrocBody: { value: crocBody }, uCrocTrail: { value: crocTrailPts }, uDeepen: { value: c ? depthTextureC() : DEEPEN_TEXTURE() }, uIsle: { value: isleShoreTexture(W) } };
+  mat.customProgramCacheKey = () => (d ? 'water-d' : c ? 'water-c' : b ? 'water-b' : 'water');
+  const W = d ? WORLD_D : c ? WORLD_C : b ? WORLD_B : WORLD_A;
+  mat.userData.uniforms = { uTime: { value: 0 }, uSky: { value: new THREE.Color('#9cc3e0') }, uWake: { value: wakePlanet }, uCrocBody: { value: crocBody }, uCrocTrail: { value: crocTrailPts }, uDeepen: { value: d ? groundTextureD() : c ? depthTextureC() : DEEPEN_TEXTURE() }, uIsle: { value: isleShoreTexture(W) }, uTideC: TIDE_UNIFORMS.uTideC };
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, mat.userData.uniforms);
     shader.fragmentShader = /* glsl */ `uniform float uTime;
 uniform vec3 uSky;
+uniform vec3 uTideC; // the rock planet's off-centre water ball: its middle (the others' is the planet's)
 uniform sampler2D uDeepen; // the giant's pond, deepened (world.js): by latitude and longitude
 uniform sampler2D uIsle; // the islands' shores (isleShoreTexture)
 ${isleGlsl(W)}
@@ -453,10 +526,11 @@ float wRipple( vec3 p ) {
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        vec3 wUp = normalize( vPlanetWorld );
+        vec3 wUp = normalize( vPlanetWorld${d ? ' - uTideC' : ''} ); // (its own ball's up: from the planet's middle it saw a false edge: user)
         // (Sea level is 0. The giant's pond is deeper than the waves make it: world.js pondDeepening.)
-        vec2 wLL = vec2( fract( atan( wUp.z, wUp.x ) / 6.28318 + 1.0 ), asin( clamp( wUp.y, -1.0, 1.0 ) ) / 3.14159 + 0.5 );
-        float wDepth = ${c ? `texture2D( uDeepen, wLL ).r * ${DEPTH_C_SCALE.toFixed(1)}` : b ? 'max( 0.0, -cnpHeightB( wUp ) )' : `max( 0.0, -cnpHeight( wUp ) + texture2D( uDeepen, wLL ).r * ${DEEPEN_SCALE.toFixed(3)} )`};
+        vec3 wDir = ${d ? 'normalize( vPlanetWorld )' : 'wUp'}; // (the ground's maps go by the planet's middle)
+        vec2 wLL = vec2( fract( atan( wDir.z, wDir.x ) / 6.28318 + 1.0 ), asin( clamp( wDir.y, -1.0, 1.0 ) ) / 3.14159 + 0.5 );
+        float wDepth = ${d ? `max( 0.0, length( vPlanetWorld ) - ${PLANET.radius.toFixed(1)} - ( texture2D( uDeepen, wLL ).r * ${(2 * GROUND_D_SCALE).toFixed(1)} - ${GROUND_D_SCALE.toFixed(1)} ) )` : c ? `texture2D( uDeepen, wLL ).r * ${DEPTH_C_SCALE.toFixed(1)}` : b ? 'max( 0.0, -cnpHeightB( wUp ) )' : `max( 0.0, -cnpHeight( wUp ) + texture2D( uDeepen, wLL ).r * ${DEEPEN_SCALE.toFixed(3)} )`};
         wDepth = min( wDepth, isleDepth( wUp ) ); // (shallow by the islands, as by any shore)
         float wCosV = dot( wUp, normalize( cameraPosition - vPlanetWorld ) ); // 1 looking straight down, 0 grazing
         {
@@ -477,9 +551,15 @@ float wRipple( vec3 p ) {
           // Foam: lines of surf lapping at the shore, broken up and drifting.
           // (And round the swimming bird and its wake, as if it were a bit of shore: wake.js.)
           float fDepth = min( min( ${c ? '1e3' : 'wDepth'}, wakeDepth( vPlanetWorld, false, 0.5 ) ), crocWakeDepth( vPlanetWorld, 0.5 ) );
-          float surf = sin( fDepth * 22.0 - uTime * 1.6 + cnpNoise( vPlanetWorld * 0.8 ) * 6.0 ) * 0.5 + 0.5;
+          ${d ? `// The rock planet's surf (user: more dramatic): a wide band of it, big lines of breakers rolling in
+          // fast, broken up, a broad white wash where it runs up the rock, and flecks of spray past it.
+          float surf = sin( fDepth * 7.0 - uTime * 2.6 + cnpNoise( vPlanetWorld * 0.5 ) * 7.0 ) * 0.5 + 0.5;
+          float broken = cnpNoise( vPlanetWorld * 1.6 + vec3( 0.0, uTime * 0.35, 0.0 ) );
+          float foam = ( 1.0 - smoothstep( 0.05, 1.6, fDepth ) ) * smoothstep( 0.32, 0.7, surf * broken * 1.9 );
+          foam = max( foam, 1.0 - smoothstep( 0.0, 0.35 + 0.2 * broken, fDepth ) ); // (the wash, a wide white line on the rock)
+          foam = max( foam, ( 1.0 - smoothstep( 0.3, 1.0, fDepth ) ) * step( 0.78, cnpNoise( vPlanetWorld * 6.0 - uTime * 0.6 ) ) ); // (spray)` : `float surf = sin( fDepth * 22.0 - uTime * 1.6 + cnpNoise( vPlanetWorld * 0.8 ) * 6.0 ) * 0.5 + 0.5;
           float foam = ( 1.0 - smoothstep( 0.02, 0.8, fDepth ) ) * smoothstep( 0.45, 0.8, surf * cnpNoise( vPlanetWorld * 2.5 + uTime * 0.2 ) * 1.8 );
-          foam = max( foam, 1.0 - smoothstep( 0.0, 0.14, fDepth ) ); // a solid white line where it meets the sand
+          foam = max( foam, 1.0 - smoothstep( 0.0, 0.14, fDepth ) ); // a solid white line where it meets the sand`}
           diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.93, 0.96, 0.96 ), foam * 0.85 );
           diffuseColor.a = max( diffuseColor.a, foam * 0.95 );
         }
@@ -537,6 +617,25 @@ float wRipple( vec3 p ) {
 }
 const WATER_MATERIAL = makeWaterMaterial();
 const WATER_MATERIAL_B = makeWaterMaterial(true);
+/** The rock planet's ground height by latitude and longitude (±GROUND_D_SCALE m), for its tide's depth (the water's own height less this). */
+const GROUND_D_SCALE = 20, GROUND_D_W = 512, GROUND_D_H = 256;
+let groundD = null;
+const groundTextureD = () => (groundD ??= makeGroundTextureD());
+function makeGroundTextureD() {
+  const data = new Uint16Array(GROUND_D_W * GROUND_D_H), d = new THREE.Vector3(), half = THREE.DataUtils.toHalfFloat;
+  for (let j = 0; j < GROUND_D_H; j++) {
+    const lat = ((j + 0.5) / GROUND_D_H - 0.5) * Math.PI, cl = Math.cos(lat), sl = Math.sin(lat);
+    for (let i = 0; i < GROUND_D_W; i++) {
+      const lon = ((i + 0.5) / GROUND_D_W) * Math.PI * 2;
+      d.set(cl * Math.cos(lon), sl, cl * Math.sin(lon));
+      data[j * GROUND_D_W + i] = half(THREE.MathUtils.clamp((WORLD_D.height(d) + GROUND_D_SCALE) / (2 * GROUND_D_SCALE), 0, 1));
+    }
+  }
+  const t = new THREE.DataTexture(data, GROUND_D_W, GROUND_D_H, THREE.RedFormat, THREE.HalfFloatType);
+  t.wrapS = THREE.RepeatWrapping; t.magFilter = t.minFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  return t;
+}
 
 function Water({ material = WATER_MATERIAL }) {
   const { scene } = useThree();
@@ -557,6 +656,15 @@ function Water({ material = WATER_MATERIAL }) {
 // outline, so the shell's edge-on triangles there can't shimmer as the camera moves. Drawn on the
 // shell's far side and depth-tested, so the land, hills and trees stand in front of it and the glow
 // follows the planet's real, uneven outline (on the near side it drew a perfect circle over the hills).
+// On the rock planet both glows hug its off-centre water ball, not a ball round the planet's
+// middle: there they gave the sea a second, lower horizon (user). (The shells stay put: they are
+// big enough to hold the moved glow.)
+function aroundSea(u, thick, outer) {
+  const tide = (WORLDS.drawing ?? WORLDS.cam).tide;
+  if (tide) u.uC.value.copy(TIDE_UNIFORMS.uTideC.value); else u.uC.value.set(0, 0, 0);
+  u.uPlanetR.value = tide ? TIDE_UNIFORMS.uTideR.value : PLANET.radius;
+  u[outer].value = u.uPlanetR.value + thick - (tide ? TIDE_SHIFT : 0);
+}
 const TEST_FLAGS = new URLSearchParams(location.search); // ?noatmo, ?noedge: hide a glow (for tests)
 function Atmosphere() {
   const material = useMemo(
@@ -570,6 +678,7 @@ function Atmosphere() {
           uPlanetR: { value: PLANET.radius },
           uAtmoR: { value: PLANET.radius + ATMOSPHERE_THICKNESS },
           uTint: { value: new THREE.Vector3(0.45, 0.72, 1.0) },
+          uC: { value: new THREE.Vector3() },
         },
         vertexShader: `
           varying vec3 vWorld;
@@ -579,16 +688,17 @@ function Atmosphere() {
             gl_Position = projectionMatrix * viewMatrix * w;
           }`,
         fragmentShader: `
-          uniform float uPlanetR; uniform float uAtmoR; uniform vec3 uTint;
+          uniform float uPlanetR; uniform float uAtmoR; uniform vec3 uTint; uniform vec3 uC;
           varying vec3 vWorld;
           void main() {
             vec3 dir = normalize(vWorld - cameraPosition);
-            float b = dot(-cameraPosition, dir);                        // along the ray to closest approach
-            float d = sqrt(max(dot(cameraPosition, cameraPosition) - b * b, 0.0)); // miss distance from the center
+            vec3 o = cameraPosition - uC;                               // from the middle of the ball it hugs
+            float b = dot(-o, dir);                                     // along the ray to closest approach
+            float d = sqrt(max(dot(o, o) - b * b, 0.0));                // miss distance from the center
             float glow = d > uPlanetR
               ? pow(clamp(1.0 - (d - uPlanetR) / (uAtmoR - uPlanetR), 0.0, 1.0), 3.0) // halo: 0 at the outline
               : pow(d / uPlanetR, 6.0);                                    // a thin rim over the planet's edge
-            glow *= 0.8 * smoothstep(uAtmoR, uAtmoR + 40.0, length(cameraPosition)); // fades in as you leave the air
+            glow *= 0.8 * smoothstep(uAtmoR, uAtmoR + 40.0, length(o)); // fades in as you leave the air
             gl_FragColor = vec4(pow(uTint * glow, vec3(2.2)), glow); // display → linear colour
           }`,
       }),
@@ -596,7 +706,7 @@ function Atmosphere() {
   );
   // (The new world's air: reddish amber round the planet: user.)
   // (As it's drawn: the view through an opening shows the far side's, Portal.jsx.)
-  const tint = () => { material.uniforms.uTint.value.set(...((WORLDS.drawing ?? WORLDS.cam) === WORLD_B ? [1.0, 0.5, 0.26] : [0.45, 0.72, 1.0])); };
+  const tint = () => { material.uniforms.uTint.value.set(...((WORLDS.drawing ?? WORLDS.cam) === WORLD_B ? [1.0, 0.5, 0.26] : [0.45, 0.72, 1.0])); aroundSea(material.uniforms, ATMOSPHERE_THICKNESS, 'uAtmoR'); };
   // (Before the clouds too, which cover it.)
   return (
     <mesh material={material} renderOrder={0.5} onBeforeRender={tint}>
@@ -626,6 +736,7 @@ function HorizonGlow() {
           uH: { value: EDGE_HEIGHT },
           uNight: { value: 0 },
           uTint: { value: new THREE.Vector3(0.2, 0.55, 1.0) },
+          uC: { value: new THREE.Vector3() },
         },
         vertexShader: `
           varying vec3 vWorld;
@@ -635,10 +746,10 @@ function HorizonGlow() {
             gl_Position = projectionMatrix * viewMatrix * w;
           }`,
         fragmentShader: `
-          uniform float uPlanetR, uShellR, uH, uNight; uniform vec3 uTint;
+          uniform float uPlanetR, uShellR, uH, uNight; uniform vec3 uTint, uC;
           varying vec3 vWorld;
           void main() {
-            vec3 o = cameraPosition;
+            vec3 o = cameraPosition - uC; // from the middle of the ball it hugs
             vec3 dir = normalize(vWorld - o);
             float b = dot(o, dir), c = dot(o, o) - uShellR * uShellR;
             float disc = b * b - c;
@@ -663,6 +774,7 @@ function HorizonGlow() {
   // (As it's drawn: the view through an opening shows the far side's, at its time of day, Portal.jsx.)
   const tint = () => {
     material.uniforms.uNight.value = GLOW.night;
+    aroundSea(material.uniforms, EDGE_SHELL, 'uShellR');
     material.uniforms.uTint.value.set(...((WORLDS.drawing ?? WORLDS.cam) === WORLD_B ? [1.0, 0.28, 0.08] : [0.2, 0.55, 1.0])); // (the new world's: reddish amber: user)
   };
   // Drawn after the sea (0) but before the clouds (1), so the clouds cover it: it is the air near
@@ -766,9 +878,18 @@ function Recolor({ children }) {
  * the camera sees just its own world's and a window (Portal.jsx) the other's. Things made later (as
  * the plants are, a frame or two in) are caught by looking again now and then.
  */
+// (And each part, as it's added anywhere under it, put on the layer at once (watchLayer): the marsh's grass,
+// made last, was drawn in every world till the next look, on the rock planet's water: user.)
+function watchLayer(o, layer) {
+  o.layers.set(layer);
+  if (o.userData.layerWatch === layer) return;
+  o.userData.layerWatch = layer;
+  o.addEventListener('childadded', (e) => e.child.traverse((c) => watchLayer(c, layer)));
+}
 export function Layer({ layer, children }) {
   const ref = useRef();
   const n = useRef(0);
+  useLayoutEffect(() => { ref.current?.traverse((o) => watchLayer(o, layer)); }, [layer]);
   useFrame(() => {
     if (n.current++ % 90 !== 0 || !ref.current) return;
     ref.current.traverse((o) => o.layers.set(layer));
@@ -801,8 +922,8 @@ function marshWanted(camera, near) {
     if (WORLDS.cam !== o.world) return false;
     doorUp.copy(o.C).normalize();
     doorAt.copy(doorUp).multiplyScalar(PLANET.radius + SEA);
-    if (!o.bare) return toCam.subVectors(camera.position, doorAt).dot(doorUp) > -5; // (the ocean's: whenever it's over the horizon)
-    return camera.position.distanceTo(doorAt) < near;
+    if (!o.bare && o.world === WORLD_B) return toCam.subVectors(camera.position, doorAt).dot(doorUp) > -5; // (the ocean's: whenever it's over the horizon)
+    return camera.position.distanceTo(doorAt) < (o.bare ? near : near * 1.4); // (the first world's big one (user 2026-12-26) by distance: over the horizon took in its start too)
   });
 }
 /** Its children's shapes and pictures let go of on the graphics card once it's taken down (those not used anywhere else). */
@@ -867,7 +988,7 @@ function MarshWorld() {
     <Layer layer={WORLD_C.layer}>
       <Staged layer={WORLD_C.layer} prep={prepMoonC} gate={6 + WORLD_C.portals.length}>
         <Terrain body={PLANET_C} detail={110} colorFn={planetColorC} material={TERRAIN_MATERIAL_C} portals={WORLD_C.portals} />
-        {WORLD_C.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL_B} colorFn={planetColorC} />)}
+        {WORLD_C.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL_B} colorFn={planetColorC} {...isleDress(p)} />)}
         <WaterC />
         <FloraC />
         <MarshPads />
@@ -875,9 +996,232 @@ function MarshWorld() {
         <GroundFuzz world={WORLD_C} />
         <Moon moon={MOON_C} />
         <Beam moon={MOON_C} />
+        <IsleGrass world={WORLD_C} />
+        <PlanetGarden plants={isleGardens(WORLD_C)} />
       </Staged>
     </Layer>
     </FreedWhenGone>
+  );
+}
+
+/*
+ * The black rock planet (world.js WORLD_D, a test: user 2026-12-25; L takes you there): put up only
+ * while you're in it (its ground's grid first, a little at a time), taken down ROCK_UNLOAD s after
+ * you leave. Its ground, its tide (the water's ball, moved round each frame: world.js tideCentre), and
+ * boulders and stones strewn over all of it (RocksD).
+ */
+const ROCK_UNLOAD = 30; // s
+export const PLANET_D = { ...PLANET, name: 'rock planet', height: WORLD_D.height, shapeHeight: WORLD_D.shapeHeight };
+function colorD(out, h, slope, d) {
+  // (Black, between its rocks: never earth.)
+  return out.setRGB(0.03, 0.03, 0.032).multiplyScalar(0.8 + 0.4 * colorNoiseD(d));
+}
+const colorNoiseD = (d) => 0.5 + 0.5 * Math.sin(d.x * 61 + Math.sin(d.y * 47) * 2) * Math.sin(d.z * 53 + Math.sin(d.x * 37) * 2);
+function WaterD() {
+  const material = useMemo(() => makeWaterMaterial(false, false, true), []);
+  const { scene } = useThree();
+  const ref = useRef();
+  useFrame((_, dt) => {
+    const u = material.userData.uniforms;
+    u.uTime.value += dt;
+    if (scene.fog) u.uSky.value = scene.fog.color;
+    tideCentre(WORLD_TIME.t, TIDE_UNIFORMS.uTideC.value);
+    ref.current?.position.copy(TIDE_UNIFORMS.uTideC.value);
+  });
+  return (
+    <mesh ref={ref} material={material}>
+      <sphereGeometry args={[PLANET.radius + TIDE_SEA, 256, 160]} />
+    </mesh>
+  );
+}
+/*
+ * Its rocks (user: "geometrically rocky", as the black rock the first world's cliff faces are crusted
+ * with: the same angular rock shapes, Props.jsx rock, black). Near the bird, a carpet of them all over
+ * the ground (CARPET_R round it, laid again each time it has moved CARPET_STEP; the same rocks at the
+ * same spots each time, from each cell's own random numbers), shrinking into the ground toward its
+ * edge so none pop; and over the whole planet, bigger crags and boulders, seen from afar (CRAGS).
+ */
+const ROCK_SHAPES = 6;
+let rockShapesD = null;
+const rockShapes = () => (rockShapesD ??= Array.from({ length: ROCK_SHAPES }, (_, i) => rock(rngD(700 + i), { angular: i % 3 === 0, moss: false, base: new THREE.Color('#3a3a3e'), detailLevel: 2 })));
+const ROCK_MAT_D = (() => {
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }); // (matte, smooth-shaded: user, less shiny and faceted)
+  m.userData.uniforms = TIDE_UNIFORMS;
+  m.customProgramCacheKey = () => 'rock-d';
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, TIDE_UNIFORMS);
+    sh.fragmentShader = TIDE_GLSL + sh.fragmentShader
+      .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb *= mix( 1.0, 0.55, rockWet( vPlanetWorld ) );')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix( roughnessFactor, 0.6, rockWet( vPlanetWorld ) );');
+  };
+  return m;
+})();
+const CARPET_R = LIGHT ? 30 : 42, CARPET_FADE = 10, CARPET_STEP = 4, CARPET_CELL = 2; // m
+const CARPET_PER = LIGHT ? 7 : 11; // rocks to a cell (user: almost no ground showing)
+const CARPET_SIZE = [0.45, 2]; // m across
+const _ch = new THREE.Vector3(), _cd = new THREE.Vector3(), _ce = new THREE.Vector3(), _cq = new THREE.Quaternion(), _cq2 = new THREE.Quaternion(), _cs = new THREE.Vector3(), _cm = new THREE.Matrix4(), _cy = new THREE.Vector3(0, 1, 0), _ccol = new THREE.Color();
+/** A rock's place, turn and size into m, on the rock planet's ground along d (size: m across; deep: how far into the ground, of its height). */
+function placeRockD(m, d, size, r, deep) {
+  _cq.setFromUnitVectors(_cy, d).multiply(_cq2.setFromAxisAngle(_cy, r() * Math.PI * 2));
+  _cq.multiply(_cq2.setFromAxisAngle(_ce.set(r() - 0.5, 0, r() - 0.5).normalize(), (r() - 0.3) * 0.5)); // (a little askew)
+  _cs.set(size * (0.8 + 0.4 * r()), size * (0.55 + 0.5 * r()), size * (0.8 + 0.4 * r())).multiplyScalar(0.5);
+  return m.compose(_ce.copy(d).multiplyScalar(PLANET.radius + WORLD_D.height(d) + _cs.y * 0.72 * (0.35 - deep)), _cq, _cs);
+}
+/** In the rock planet's opening itself, where the ground drops to its floor (its island and rim still get rocks). */
+const inHoleD = (d) => (inPortal(d, WORLD_D) && WORLD_D.height(d) < SEA - 12) || WORLD_D.portals.some((P) => isleLook(P) !== 'D' && onIsle(P, d, 1.1)); // (nor on its island: dressed as the far side's)
+function RockCarpet() {
+  const { meshes, cap } = useMemo(() => {
+    const cap = Math.ceil(((Math.PI * CARPET_R * CARPET_R) / (CARPET_CELL * CARPET_CELL)) * CARPET_PER * 1.3 / ROCK_SHAPES);
+    return { cap, meshes: rockShapes().map((g) => { const im = new THREE.InstancedMesh(g, ROCK_MAT_D, cap); im.count = 0; im.frustumCulled = false; im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); im.setColorAt(0, _ccol.setScalar(1)); return im; }) };
+  }, []);
+  const at = useRef(null);
+  // (Each cell's rocks worked out once and kept while it's near (user: it stuttered as they were all laid
+  // again every few metres): a re-lay works out only the cells just come into range, and copies the rest.)
+  const cells = useRef(new Map());
+  useFrame(({ camera }) => {
+    const c = THREAT.player?.pos ?? camera.position;
+    if (at.current && at.current.distanceTo(c) < CARPET_STEP) return;
+    at.current = c.clone();
+    // (Cells on the sphere by latitude and longitude, CARPET_CELL across, so a cell is the same wherever you come from.)
+    const R = PLANET.radius, here = _ch.copy(c).normalize(), lat0 = Math.asin(here.y), lon0 = Math.atan2(here.z, here.x);
+    const dLat = CARPET_CELL / R, rowN = Math.ceil((CARPET_R + CARPET_CELL) / CARPET_CELL);
+    for (const im of meshes) im.count = 0;
+    const live = new Set();
+    for (let j = -rowN; j <= rowN; j++) {
+      const row = Math.round(lat0 / dLat) + j, lat = row * dLat;
+      if (Math.abs(lat) > Math.PI / 2) continue;
+      const cl = Math.max(0.02, Math.cos(lat)), dLon = dLat / cl, nLon = Math.round((Math.PI * 2) / dLon), colN = Math.ceil((CARPET_R + CARPET_CELL) / (CARPET_CELL * cl));
+      const i0 = Math.round(lon0 / ((Math.PI * 2) / nLon));
+      for (let i = i0 - Math.min(colN, nLon >> 1); i <= i0 + Math.min(colN, nLon >> 1); i++) {
+        const ii = ((i % nLon) + nLon) % nLon, key = (row + 4000) * 100003 + ii;
+        let cell = cells.current.get(key);
+        if (!cell) {
+          // Its rocks: where (direction), which shape, how big, how dark, and their own random turn.
+          const r = rngD(key | 0), lon = (ii / nLon) * Math.PI * 2;
+          cell = [];
+          for (let k = 0; k < CARPET_PER; k++) {
+            const la = lat + (r() - 0.5) * dLat, lo = lon + (r() - 0.5) * ((Math.PI * 2) / nLon), cla = Math.cos(la);
+            const d = new THREE.Vector3(cla * Math.cos(lo), Math.sin(la), cla * Math.sin(lo));
+            cell.push({ d, shape: Math.floor(r() * ROCK_SHAPES), size: CARPET_SIZE[0] * Math.pow(CARPET_SIZE[1] / CARPET_SIZE[0], r() * r()), shade: 0.62 + 0.24 * r() ** 1.8, seed: (r() * 1e9) | 0, m: null, fade: -1, hole: inHoleD(d) }); // (none in the opening)
+          }
+          cells.current.set(key, cell);
+        }
+        live.add(key);
+        for (const rk of cell) {
+          if (rk.hole) continue;
+          const dist = rk.d.angleTo(here) * R;
+          if (dist > CARPET_R) continue;
+          const im = meshes[rk.shape];
+          if (im.count >= cap) continue;
+          const fade = Math.round((1 - THREE.MathUtils.smoothstep(dist, CARPET_R - CARPET_FADE, CARPET_R)) * 8) / 8; // (sinking into the ground toward the edge, in a few steps)
+          if (fade !== rk.fade) { rk.m = placeRockD(rk.m ?? new THREE.Matrix4(), rk.d, rk.size, rngD(rk.seed), 0.6 + 0.9 * (1 - fade)).clone(); rk.fade = fade; }
+          im.setMatrixAt(im.count, rk.m);
+          im.setColorAt(im.count, _ccol.setScalar(rk.shade));
+          im.count++;
+        }
+      }
+    }
+    for (const k of cells.current.keys()) if (!live.has(k)) cells.current.delete(k); // (gone out of range)
+    for (const im of meshes) { im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
+  });
+  return <group>{meshes.map((im, i) => <primitive key={i} object={im} />)}</group>;
+}
+/** Crags and boulders over all of it (fewer on phones), in patches (each left out when off screen); more on the peaks. */
+const CRAGS = LIGHT ? 2500 : 6000, CRAG_SIZE = [1.2, 5], CRAG_PATCHES = [8, 16];
+function RocksD() {
+  const meshes = useMemo(() => {
+    const shapes = rockShapes(), r = rngD(4141), out = [], d = new THREE.Vector3(), m = new THREE.Matrix4(), col = new THREE.Color();
+    const bins = Array.from({ length: CRAG_PATCHES[0] * CRAG_PATCHES[1] * ROCK_SHAPES }, () => []);
+    for (let i = 0; i < CRAGS; i++) {
+      d.set(r() * 2 - 1, r() * 2 - 1, r() * 2 - 1); if (d.lengthSq() > 1 || d.lengthSq() < 1e-4) { i--; continue; } d.normalize();
+      const h = WORLD_D.height(d);
+      if (inHoleD(d)) { i--; continue; } // (none in the opening)
+      if (h < 1.5 && r() < 0.6) { i--; continue; } // (more on the peaks and their slopes)
+      const size = CRAG_SIZE[0] * Math.pow(CRAG_SIZE[1] / CRAG_SIZE[0], r() * r()), shape = Math.floor(r() * ROCK_SHAPES);
+      const lat = Math.asin(d.y), lon = Math.atan2(d.z, d.x) + Math.PI;
+      const b = ((Math.min(CRAG_PATCHES[0] - 1, Math.floor((lat / Math.PI + 0.5) * CRAG_PATCHES[0])) * CRAG_PATCHES[1] + Math.min(CRAG_PATCHES[1] - 1, Math.floor((lon / (Math.PI * 2)) * CRAG_PATCHES[1]))) * ROCK_SHAPES) + shape;
+      bins[b].push([placeRockD(m, d, size, r, 0.3 + 0.4 * r()).clone(), 0.62 + 0.22 * r() ** 1.8]); // (the lighter ones fewer and darker, then all closer in shade: user; r() ** 1.8 keeps the order of random numbers)
+    }
+    bins.forEach((list, b) => {
+      if (!list.length) return;
+      const im = new THREE.InstancedMesh(shapes[b % ROCK_SHAPES], ROCK_MAT_D, list.length);
+      list.forEach(([mm, shade], k) => { im.setMatrixAt(k, mm); im.setColorAt(k, col.setScalar(shade)); });
+      im.computeBoundingSphere();
+      out.push(im);
+    });
+    return out;
+  }, []);
+  return <group>{meshes.map((im, i) => <primitive key={i} object={im} />)}</group>;
+}
+/** Wanted while you're in it, or near its opening in the marsh (as the marsh is near its own: marshWanted). */
+function rockWanted(camera, near) {
+  if (WORLDS.bird === WORLD_D || WORLDS.cam === WORLD_D) return true;
+  return WORLD_D.portals.some(({ other: o }) => WORLDS.cam === o.world && camera.position.distanceTo(doorAt.copy(o.C).normalize().multiplyScalar(PLANET.radius + SEA)) < near);
+}
+function RockWorld() {
+  const [go, setGo] = useState(false), [ready, setReady] = useState(false), [up, setUp] = useState(true);
+  const away = useRef(0);
+  useFrame(({ camera }, dt) => {
+    const want = rockWanted(camera, MARSH_DOOR_NEAR);
+    if (want && !go) setGo(true);
+    if (want && !up) setUp(true);
+    away.current = want || rockWanted(camera, MARSH_DOOR_KEEP) ? 0 : away.current + Math.min(dt, 0.1);
+    if (up && ready && away.current > ROCK_UNLOAD) setUp(false);
+  });
+  useEffect(() => {
+    if (!go) return;
+    let idle = 0, raf = 0, live = true;
+    const steps = buildRockGrid();
+    const work = (ms) => {
+      const t0 = performance.now();
+      while (performance.now() - t0 < ms) if (steps.next().done) { if (live) setReady(true); return true; }
+      return false;
+    };
+    const step = () => { if (!work(12)) raf = requestAnimationFrame(step); }; // (you're there: quickly)
+    raf = requestAnimationFrame(step);
+    return () => { live = false; cancelAnimationFrame(raf); };
+  }, [go]);
+  useEffect(() => { WORLD_D.built = ready && up; }, [ready, up]);
+  // While its ground is still being built, a plain dark ball in its place (user: with nothing there you
+  // saw right through the planet, its far side's clouds like grass everywhere), gone a moment after.
+  const [cover, setCover] = useState(true);
+  useEffect(() => {
+    if (!(ready && up)) { setCover(true); return; }
+    const t = setTimeout(() => setCover(false), 1500);
+    return () => clearTimeout(t);
+  }, [ready, up]);
+  const standIn = go && cover && (WORLDS.bird === WORLD_D || WORLDS.cam === WORLD_D) ? <RockStandIn /> : null;
+  if (!ready || !up) return standIn;
+  return (
+    <>
+    {standIn}
+    <FreedWhenGone>
+    <Layer layer={WORLD_D.layer}>
+      <Staged layer={WORLD_D.layer}>
+        <Terrain body={PLANET_D} detail={110} colorFn={colorD} material={TERRAIN_MATERIAL_D} portals={WORLD_D.portals} />
+        {WORLD_D.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL_D} colorFn={colorD} {...isleDress(p)} />)}
+        <WaterD />
+        <RocksD />
+        <RockCarpet />
+        <Mosasaur />
+        <FloraD />
+        <IsleGrass world={WORLD_D} />
+        <IslePads world={WORLD_D} />
+        <PlanetGarden plants={isleGardens(WORLD_D)} />
+      </Staged>
+    </Layer>
+    </FreedWhenGone>
+    </>
+  );
+}
+const STAND_IN_MAT = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.012, 0.012, 0.013) }); // (unlit: nothing to wait for)
+function RockStandIn() {
+  const ref = useRef();
+  useLayoutEffect(() => { ref.current?.layers.set(WORLD_D.layer); }, []);
+  return (
+    <mesh ref={ref} material={STAND_IN_MAT} raycast={() => null}>
+      <sphereGeometry args={[PLANET.radius - 0.8, 96, 64]} />
+    </mesh>
   );
 }
 
@@ -984,6 +1328,11 @@ const prepMoonC = () => growIslandPlants(MOON_C.island, 4) && MOON_C.island.grow
 const prepMoonsB = () => [MOON_B, MOON_B2, MOON_B3].every((m) => growIslandPlants(m.island, 4) && m.island.growGeometry(4));
 
 /** The marsh world's trees and shrubs, round its opening's pond (flora.js marshPlants). */
+/** The plants on the rock planet's island (dressed as the marsh's: flora.js islePlants). */
+function FloraD() {
+  const items = useMemo(() => worldFlora(WORLD_D), []);
+  return <Flora body={PLANET} items={items} />;
+}
 function FloraC() {
   const items = useMemo(() => worldFlora(WORLD_C), []);
   return <Flora body={PLANET} items={items} />;
@@ -1000,12 +1349,14 @@ export default function World() {
     <group>
       <Layer layer={WORLD_A.layer}>
         <Terrain body={PLANET} detail={110} colorFn={GROUND_A} portals={WORLD_A.portals} />
-        {WORLD_A.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL} colorFn={GROUND_A} isleColorFn={isleColor} />)}
+        {WORLD_A.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL} colorFn={GROUND_A} {...isleDress(p)} />)}
         <Water />
         <Flora body={PLANET} />
         <PlanetGarden />
         <PlanetGarden plants={isleGardens(WORLD_A)} />
         <Grass />
+        <IsleGrass world={WORLD_A} />
+        <IslePads world={WORLD_A} />
         <Marsh />
         <GroundFuzz />
         <Glow />
@@ -1016,11 +1367,13 @@ export default function World() {
       <Layer layer={WORLD_B.layer}>
       <Staged layer={WORLD_B.layer} prep={prepMoonsB} gate={6 + WORLD_B.portals.length}>
         <Terrain body={PLANET_B} detail={110} colorFn={GROUND_B} material={TERRAIN_MATERIAL_B} portals={WORLD_B.portals} />
-        {WORLD_B.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL_B} colorFn={GROUND_B} />)}
+        {WORLD_B.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL_B} colorFn={GROUND_B} {...isleDress(p)} />)}
         <Water material={WATER_MATERIAL_B} />
         <FloraB />
         <PlanetGarden plants={isleGardens(WORLD_B)} />
         <Grass world={WORLD_B} />
+        <IsleGrass world={WORLD_B} />
+        <IslePads world={WORLD_B} />
         <GroundFuzz world={WORLD_B} />
         {[MOON_B, MOON_B2, MOON_B3].map((m) => <Moon key={m.name} moon={m} />)}
         {[MOON_B, MOON_B2, MOON_B3].map((m) => <Beam key={m.name} moon={m} />)}
@@ -1028,6 +1381,7 @@ export default function World() {
       </Staged>
       </Layer>
       <MarshWorld />
+      <RockWorld />
       </AfterStart>
       {!TEST_FLAGS.has('noatmo') && <Atmosphere />}
       {!TEST_FLAGS.has('noedge') && <HorizonGlow />}
