@@ -126,23 +126,16 @@ function play(w, name, rate, fade = 0.25) {
 }
 
 /**
- * Its paws on the real ground (user), after its clip (eased in and out): on: standing on the ground
+ * Its body tilted with the ground under it (its paws once pulled onto it too: removed, user): on: standing on the ground
  * (not jumping, swimming, caught); heightAbove(p): world point p's height over the ground.
  */
 export function groundWolf(refs, dt, on, heightAbove) {
   const w = refs.wolf.current;
   if (!w?.rig) return;
   tiltBody(w, w.root, WOLF_TOPS, dt, on && !w.jump && !w.noTilt, heightAbove);
-  if (w.noIK) { restore(w.rig); return; } // (tests)
-  const full = 1 - 0.6 * THREE.MathUtils.smoothstep(w.gaitSpeed ?? 0, 8, 13); // (a full gallop: less, its paws barely down)
-  w.ikW = (w.ikW ?? 0) + ((on && !w.jump ? full : 0) - (w.ikW ?? 0)) * Math.min(1, dt * 6);
-  if (w.ikW < 0.01) { restore(w.rig); return; }
-  w.root.updateWorldMatrix(true, false);
-  w.root.getWorldPosition(_go); // (its clip's ground: where its feet stand, with its lift or ride)
-  _gu.set(0, 1, 0).applyQuaternion(w.root.getWorldQuaternion(_gq)).normalize();
-  if (w.debug) w.pawsBefore = pawHeights(w.rig, heightAbove);
-  groundLegs(w.rig, w.root, WOLF_SCALE, _gu, _go, heightAbove, w.ikW, 0.4, 0.5, dt);
-  if (w.debug) w.paws = pawHeights(w.rig, heightAbove);
+  // (Its paws are no longer pulled onto the ground (user: it bent its skeleton too much, its chest and the
+  // rest deformed): its clip's own legs, the body only tilted with the slope.)
+  restore(w.rig);
 }
 
 // The front legs' swing shared out between shoulder and upper leg (user: its chest pushed in). Its clips
@@ -278,6 +271,6 @@ export function animateWolf(refs, state, dt) {
   w.root.position.y = lift + w.sink + ride;
   w.mixer.update(dt);
   if (w.rig) restore(w.rig); // (the paws' turns of the frame before off first: the share is from the clip's pose)
-  if (!w.noShare) shareShoulders(w);
+  // (Its shoulders as its clips have them (user): the share to the upper leg (shareShoulders) is no longer used.)
 }
 
