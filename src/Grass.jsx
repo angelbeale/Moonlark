@@ -35,8 +35,17 @@ const BASE = new THREE.Color('#6e5530');
 const BLADE_ANGLE = 0.3;
 const ROOT = 0.55; // how far up a blade (of 1) the ground's colour reaches
 // (The marsh's: darker toward the ground, from ROOT_DARK of its colour at the root to all of it ROOT_DARK_UP up
-// (of 1); its land is dark, and the blades' pale feet stood out against it (user 2026-12-27).)
-const ROOT_DARK = 0.25, ROOT_DARK_UP = 0.45;
+// (of 1); its land is dark, and the blades' pale feet stood out against it (user 2026-12-27; reached higher and darker the same day: pale feet still showed).)
+const ROOT_DARK = 0.12, ROOT_DARK_UP = 0.8;
+// (The marsh's, far off: blades turn to the ground's own colour, lit as the ground is, from MARSH_BLEND_FROM
+// of the way out to GRASS_THIN on, so grass growing in at the edge of view doesn't pop out dark (user 2026-12-27).)
+const MARSH_BLEND_FROM = 0.45;
+// (...to the shade the marsh's ground is painted far off too (Planet.jsx marshFarGLSL): its own colour this much darker,
+// as dark as the grass looks; both meet in it, so neither stands out where grass grows in (user 2026-12-27).)
+export const MARSH_FAR_TONE = 0.3;
+// (The marsh's tufts come into view slowly: each grows from MARSH_GROW_FROM of its size over MARSH_APPEAR of the thinning
+// (in rank, wider than GRASS_FADE), and dissolves in as it does, a few dots of it first (user 2026-12-27: too stark on the approach).)
+const MARSH_APPEAR = 0.3, MARSH_GROW_FROM = 0.35;
 // Its colour all the way up is the ground's under it (user 2026-12-22: green on green ground, not straw),
 // a little lighter towards the tip, with only this much of the blade's own colour left in it.
 const TIP_LIGHT = 1.35, OWN_COLOUR = 0.1;
@@ -121,7 +130,8 @@ export function makeMaterial({ fade = false, water = 0 } = {}) {
         float d = distance( ( modelMatrix * instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xyz, cameraPosition );
         float dens = ( ${GRASS_MIN.toFixed(3)} + ${(1 - GRASS_MIN).toFixed(3)} * ( 1.0 - smoothstep( ${GRASS_FULL.toFixed(1)}, ${GRASS_THIN.toFixed(1)}, d ) ) )
                    * ( 1.0 - smoothstep( ${GRASS_THIN.toFixed(1)}, ${GRASS_GONE.toFixed(1)}, d ) );
-        transformed *= smoothstep( aRank, aRank + ${GRASS_FADE.toFixed(3)}, dens * ${(1 + GRASS_FADE).toFixed(3)} );
+        ${water ? `vAppear = smoothstep( aRank, aRank + ${MARSH_APPEAR.toFixed(3)}, dens * ${(1 + MARSH_APPEAR).toFixed(3)} );
+        transformed *= vAppear > 0.0 ? mix( ${MARSH_GROW_FROM.toFixed(2)}, 1.0, vAppear ) : 0.0;` : `transformed *= smoothstep( aRank, aRank + ${GRASS_FADE.toFixed(3)}, dens * ${(1 + GRASS_FADE).toFixed(3)} );`}
       }` : '') + GRASS_PART_GLSL,
     );
     if (fade) {
@@ -131,16 +141,22 @@ export function makeMaterial({ fade = false, water = 0 } = {}) {
         .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
 	objectNormal = normalize( mix( vec3( 0.0, 1.0, 0.0 ), objectNormal, ${BLADE_ANGLE.toFixed(2)} * smoothstep( 0.0, ${ROOT.toFixed(2)}, position.y ) ) );`)
         .replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvGround = aGround;\n\tvBladeY = position.y;');
-      if (water) shader.vertexShader = 'varying float vAbove;\n' + shader.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
+      if (water) shader.vertexShader = 'varying float vAbove;\nvarying float vFar;\nvarying float vAppear;\n' + shader.vertexShader
+        .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+	vFar = smoothstep( ${(GRASS_THIN * MARSH_BLEND_FROM).toFixed(1)}, ${GRASS_THIN.toFixed(1)}, distance( ( modelMatrix * instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xyz, cameraPosition ) );
+	objectNormal = normalize( mix( objectNormal, vec3( 0.0, 1.0, 0.0 ), vFar ) );`)
+        .replace('#include <project_vertex>', `#include <project_vertex>
 	vAbove = length( ( modelMatrix * instanceMatrix * vec4( transformed, 1.0 ) ).xyz ) - ${water.toFixed(3)};`);
       shader.fragmentShader = 'varying vec3 vGround;\nvarying float vBladeY;\n' + shader.fragmentShader.replace(
         '#include <color_fragment>',
         `#include <color_fragment>
 	diffuseColor.rgb = mix( vGround, mix( vGround * ${TIP_LIGHT.toFixed(2)}, diffuseColor.rgb, ${OWN_COLOUR.toFixed(2)} ), smoothstep( 0.0, ${ROOT.toFixed(2)}, vBladeY ) );` + (water ? `
+	diffuseColor.rgb = mix( vec3( ${MARSH_WATER.toArray().map((v) => v.toFixed(3)).join(', ')} ), diffuseColor.rgb, smoothstep( -0.05, ${WATER_BLEND.toFixed(2)}, vAbove ) );
 	diffuseColor.rgb *= mix( ${ROOT_DARK.toFixed(2)}, 1.0, smoothstep( 0.0, ${ROOT_DARK_UP.toFixed(2)}, vBladeY ) );
-	diffuseColor.rgb = mix( vec3( ${MARSH_WATER.toArray().map((v) => v.toFixed(3)).join(', ')} ), diffuseColor.rgb, smoothstep( -0.05, ${WATER_BLEND.toFixed(2)}, vAbove ) );` : ''),
+	diffuseColor.rgb = mix( diffuseColor.rgb, vGround * ${(1.1 * MARSH_FAR_TONE).toFixed(3)}, vFar );` : ''),
       );
-      if (water) shader.fragmentShader = 'varying float vAbove;\n' + shader.fragmentShader;
+      if (water) shader.fragmentShader = 'varying float vAbove;\nvarying float vFar;\nvarying float vAppear;\n' + shader.fragmentShader.replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+	if ( fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ) >= vAppear ) discard; // (dissolving in: user)`);
     }
   };
   return mat;

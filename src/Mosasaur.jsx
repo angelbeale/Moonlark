@@ -21,6 +21,42 @@ import { PLANET, WORLDS, WORLD_D, WORLD_TIME, rng } from './world.js';
 import { THREAT } from './threats.js';
 import { inView } from './quality.js';
 import { skippable } from './Still.jsx';
+import { crocBody, CROC_BODY_N, updateCrocTrail } from './wake.js';
+import { emitSplash } from './Feathers.jsx';
+
+// Its froth and splashes (user 2026-12-27: it made none). The water draws froth round where its body breaks the
+// surface, as round the crocodiles' (wake.js; its slot is the first: nothing else in the rock planet's water
+// uses them), and a trail behind it; a splash where its head or tail goes through the surface.
+const FROTH_SLOT = 0;
+const BODY_R = [0.7, 1.5, 1.6, 1.2, 0.7, 0.35]; // m: its body's half width, head to tail (by sixths)
+const SPLASH_FROM = 2; // m/s: slower than this, its head or tail goes through quietly
+const _f1 = new THREE.Vector3(), _f2 = new THREE.Vector3(), _f3 = new THREE.Vector3(), _f4 = new THREE.Vector3();
+const seaR = (p) => R + WORLD_D.tide(_f4.copy(p).normalize());
+const onSea = (p, out) => out.copy(p).normalize().multiplyScalar(seaR(p));
+function bodyR(t) {
+  const x = THREE.MathUtils.clamp(t, 0, 1) * (BODY_R.length - 1), i = Math.min(Math.floor(x), BODY_R.length - 2);
+  return THREE.MathUtils.lerp(BODY_R[i], BODY_R[i + 1], x - i);
+}
+function froth(M, inst, dt, seen) {
+  const base = FROTH_SLOT * CROC_BODY_N;
+  if (!seen) { for (let i = 0; i < CROC_BODY_N; i++) crocBody[base + i].w = -1; updateCrocTrail(FROTH_SLOT, dt, onSea(M.pos, _f1), false); M.wet = null; return; }
+  // Its line, head to tail: through its head, its middle and its tail's tip.
+  const head = inst.head.getWorldPosition(_f1), tail = inst.tail.getWorldPosition(_f2), mid = M.pos;
+  let cut = 0;
+  for (let i = 0; i < CROC_BODY_N; i++) {
+    const t = i / (CROC_BODY_N - 1), u = 1 - t;
+    const p = _f3.copy(head).multiplyScalar(u * u).addScaledVector(mid, 2 * u * t).addScaledVector(tail, t * t); // (a curve through the three)
+    const r = bodyR(t), above = p.length() - seaR(p); // (its spine this far over the water, m)
+    const k = 1 - Math.abs(above) / r; // (how much of its round it shows at the surface)
+    const v = crocBody[base + i];
+    if (k > 0) { onSea(p, p); v.set(p.x, p.y, p.z, r * Math.sqrt(k)); cut++; } else v.w = -1;
+  }
+  updateCrocTrail(FROTH_SLOT, dt, onSea(mid, _f3), cut > 0 && M.speed > 1);
+  // A splash where its head or tail goes through, out or in.
+  const wet = [head.length() < seaR(head), tail.length() < seaR(tail)];
+  if (M.wet && M.speed > SPLASH_FROM) [head, tail].forEach((p, j) => { if (wet[j] !== M.wet[j]) emitSplash(onSea(p, _f3).clone(), _f4.copy(p).normalize().clone(), M.speed * (j ? 0.7 : 1)); });
+  M.wet = wet;
+}
 
 const URL = `${import.meta.env.BASE_URL}models/mosasaur.glb`;
 /** Where it is, for the fish to flee (FishSchools.jsx). */
@@ -202,6 +238,7 @@ function Body({ M }) {
     if (seen) inst.root.userData.fresh = true;
     // Its jaws and tail: a strike that reaches, or the catch held there. (Unseen: its head roughly ahead.)
     const mouth = seen ? inst.head.localToWorld(_d.copy(inst.mouthLocal)) : _d.copy(M.pos).addScaledVector(fwd, 10);
+    froth(M, inst, dt, seen);
     M.mouth.copy(mouth);
     const s = THREAT.player;
     if (s && !s.broken) {

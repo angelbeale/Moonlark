@@ -8,7 +8,7 @@ import { growIslandPlants } from './islandPlants.js';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import Flora from './Props.jsx';
 import Glow from './Glow.jsx';
-import Grass, { GRASS_FADE_RANGE } from './Grass.jsx';
+import Grass, { GRASS_FADE_RANGE, MARSH_FAR_TONE } from './Grass.jsx';
 import Marsh from './Marsh.jsx';
 import GroundFuzz, { IslandFuzz } from './GroundFuzz.jsx';
 import IslandPlants, { ROCK_MATERIAL as ISLAND_ROCK } from './IslandPlants.jsx';
@@ -85,13 +85,15 @@ const EARTH = ['#3b322a', '#5f5244', '#7d7262'];
  * Grass.jsx): painted onto its ground and its grassy water instead (user: the planet looked bare and
  * jagged from high up), fading in as they fade out, in the grass's colour, streaked a little.
  */
-const marshFarGLSL = (pos, noise, h) => `
-        float gFar = smoothstep( ${(GRASS_FADE_RANGE[0] * 1.2).toFixed(1)}, ${GRASS_FADE_RANGE[1].toFixed(1)}, length( vViewPosition ) )
+// (near: the ground's painted near the camera too, under the blades, as dark as the grass looks, so grass growing in
+// at the edge of view doesn't pop out dark from light ground (user 2026-12-27); the water only far off, as it hides what's under it.)
+const marshFarGLSL = (pos, noise, h, near = false) => `
+        float gFar = ${near ? '1.0' : `smoothstep( ${(GRASS_FADE_RANGE[0] * 1.2).toFixed(1)}, ${GRASS_FADE_RANGE[1].toFixed(1)}, length( vViewPosition ) )`}
                    * smoothstep( ${(-C_CLEAR - 0.1).toFixed(2)}, ${(-C_CLEAR + 0.3).toFixed(2)}, ${h} );
         float gStreak = ${noise}( ${pos} * 1.9 ) * 0.55 + ${noise}( ${pos} * 6.3 + 17.0 ) * 0.45;
         float gSwathe = ${noise}( ${pos} * 0.09 + 5.0 ) * 0.6 + ${noise}( ${pos} * 0.27 - 9.0 ) * 0.4; // (broad swathes, lighter and darker, as wind lays the grass)
         vec3 gRoot = mix( ${glslColor(MARL)}, ${glslColor(WATER_SEEN)}, ${WATER_SHARE.toFixed(2)} * smoothstep( ${IN_WATER[0].toFixed(2)}, ${IN_WATER[1].toFixed(2)}, -( ${h} ) ) ); // (as the blades: groundColor.js marshGrassRoot)
-        diffuseColor.rgb = mix( diffuseColor.rgb, gRoot * 1.1 * ( 0.8 + 0.4 * gStreak ) * ( 0.78 + 0.44 * gSwathe ), gFar );`;
+        diffuseColor.rgb = mix( diffuseColor.rgb, gRoot * ${(1.1 * MARSH_FAR_TONE).toFixed(3)} * ( 0.8 + 0.4 * gStreak ) * ( 0.78 + 0.44 * gSwathe ), gFar );`;
 function makeTerrainMaterial(extra = {}, earth = false, marsh = false, rock = false) {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, ...extra });
   mat.customProgramCacheKey = () => (rock ? 'terrain-rock' : marsh ? 'terrain-marsh' : earth ? 'terrain-earth-' + earth : 'terrain');
@@ -125,7 +127,7 @@ ${rock ? ROCK_GLSL : ''}
         diffuseColor.rgb *= 0.72 + 0.42 * broad + 0.18 * ( fine - 0.5 ) + 0.08 * ( grain - 0.5 );
         diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 1.06, 1.0, 0.88 ), smoothstep( 0.55, 0.8, broad ) ); // sun-bleached patches
         ${earth ? earthGLSL(...EARTH) : ''}
-        ${marsh ? marshFarGLSL('vTerrainPos', 'tNoise', `( length( vTerrainPos ) - ${PLANET.radius.toFixed(1)} )`) : ''}
+        ${marsh ? marshFarGLSL('vTerrainPos', 'tNoise', `( length( vTerrainPos ) - ${PLANET.radius.toFixed(1)} )`, true) : ''}
         ${rock ? 'rockGround( diffuseColor.rgb, vTerrainPos, length( vViewPosition ) );' : ''}
       }`,
     );
@@ -1066,7 +1068,7 @@ const ROCK_UNLOAD = 30; // s
 export const PLANET_D = { ...PLANET, name: 'rock planet', height: WORLD_D.height, shapeHeight: WORLD_D.shapeHeight };
 function colorD(out, h, slope, d) {
   // (Black, between its rocks: never earth.)
-  return out.setRGB(0.03, 0.03, 0.032).multiplyScalar(0.8 + 0.4 * colorNoiseD(d));
+  return out.setRGB(0.17, 0.17, 0.18).multiplyScalar(0.8 + 0.4 * colorNoiseD(d)); // (dark basalt grey, user 2026-12-27: lighter (was 0.03); its rocks the same: rockShapes)
 }
 const colorNoiseD = (d) => 0.5 + 0.5 * Math.sin(d.x * 61 + Math.sin(d.y * 47) * 2) * Math.sin(d.z * 53 + Math.sin(d.x * 37) * 2);
 function WaterD() {
@@ -1102,7 +1104,7 @@ function WaterD() {
  */
 const ROCK_SHAPES = 6;
 let rockShapesD = null;
-const rockShapes = () => (rockShapesD ??= Array.from({ length: ROCK_SHAPES }, (_, i) => rock(rngD(700 + i), { angular: i % 3 === 0, moss: false, base: new THREE.Color('#3a3a3e'), detailLevel: 2 })));
+const rockShapes = () => (rockShapesD ??= Array.from({ length: ROCK_SHAPES }, (_, i) => rock(rngD(700 + i), { angular: i % 3 === 0, moss: false, base: new THREE.Color('#86868c'), detailLevel: 2 }))); // (as light as the ground, by their shades: user 2026-12-27 (was #3a3a3e))
 const ROCK_MAT_D = (() => {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }); // (matte, smooth-shaded: user, less shiny and faceted)
   m.userData.uniforms = TIDE_UNIFORMS;
