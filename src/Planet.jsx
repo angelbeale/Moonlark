@@ -580,9 +580,6 @@ float wRipple( vec3 p ) {
           diffuseColor.rgb = mix( diffuseColor.rgb, deep, smoothstep( 2.0, 9.0, wPath ) * 0.6 );
           diffuseColor.a = mix( 0.22, 0.95, smoothstep( 0.0, 3.5, wPath ) );
           if ( wCosV > 0.0 ) diffuseColor.a = max( diffuseColor.a, 1.0 - smoothstep( 0.06, 0.32, wCosV ) );
-          ${d ? `// (The rock planet's: solid sooner, looking across it. Its flooded black rock, just under the surface at high
-          // tide, showed through toward the sea's edge as a second horizon under the real one (user 2026-12-27).)
-          if ( wCosV > 0.0 ) diffuseColor.a = max( diffuseColor.a, 1.0 - smoothstep( 0.2, 0.6, wCosV ) );` : ''}
           // Foam: lines of surf lapping at the shore, broken up and drifting.
           // (And round the swimming bird and its wake, as if it were a bit of shore: wake.js.)
           float fDepth = min( min( ${c ? '1e3' : 'wDepth'}, wakeDepth( vPlanetWorld, false, 0.5 ) ), crocWakeDepth( vPlanetWorld, 0.5 ) );
@@ -1075,18 +1072,25 @@ const colorNoiseD = (d) => 0.5 + 0.5 * Math.sin(d.x * 61 + Math.sin(d.y * 47) * 
 function WaterD() {
   const material = useMemo(() => makeWaterMaterial(false, false, true), []);
   const { scene } = useThree();
-  const ref = useRef();
+  const ref = useRef(), seal = useRef();
+  const geometry = useMemo(() => new THREE.SphereGeometry(PLANET.radius + TIDE_SEA, 256, 160), []);
+  // (Its surface seen from above, also in the depth: the clouds and rain, drawn after it, painted over it where
+  // nothing stood behind it; and the high tide's sea stands above its floor's outline, so at the horizon the
+  // floor's outline showed against the sky, not the water's edge (user 2026-12-27). After the fish, under it.)
+  const sealMat = useMemo(() => new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.FrontSide }), []);
   useFrame((_, dt) => {
     const u = material.userData.uniforms;
     u.uTime.value += dt;
     if (scene.fog) u.uSky.value = scene.fog.color;
     tideCentre(WORLD_TIME.t, TIDE_UNIFORMS.uTideC.value);
     ref.current?.position.copy(TIDE_UNIFORMS.uTideC.value);
+    seal.current?.position.copy(TIDE_UNIFORMS.uTideC.value);
   });
   return (
-    <mesh ref={ref} material={material}>
-      <sphereGeometry args={[PLANET.radius + TIDE_SEA, 256, 160]} />
-    </mesh>
+    <>
+      <mesh ref={ref} material={material} geometry={geometry} />
+      <mesh ref={seal} material={sealMat} geometry={geometry} renderOrder={0.9} raycast={() => null} />
+    </>
   );
 }
 /*

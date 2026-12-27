@@ -34,6 +34,9 @@ const BASE = new THREE.Color('#6e5530');
 // so they blend in as they do at night).
 const BLADE_ANGLE = 0.3;
 const ROOT = 0.55; // how far up a blade (of 1) the ground's colour reaches
+// (The marsh's: darker toward the ground, from ROOT_DARK of its colour at the root to all of it ROOT_DARK_UP up
+// (of 1); its land is dark, and the blades' pale feet stood out against it (user 2026-12-27).)
+const ROOT_DARK = 0.25, ROOT_DARK_UP = 0.45;
 // Its colour all the way up is the ground's under it (user 2026-12-22: green on green ground, not straw),
 // a little lighter towards the tip, with only this much of the blade's own colour left in it.
 const TIP_LIGHT = 1.35, OWN_COLOUR = 0.1;
@@ -134,6 +137,7 @@ export function makeMaterial({ fade = false, water = 0 } = {}) {
         '#include <color_fragment>',
         `#include <color_fragment>
 	diffuseColor.rgb = mix( vGround, mix( vGround * ${TIP_LIGHT.toFixed(2)}, diffuseColor.rgb, ${OWN_COLOUR.toFixed(2)} ), smoothstep( 0.0, ${ROOT.toFixed(2)}, vBladeY ) );` + (water ? `
+	diffuseColor.rgb *= mix( ${ROOT_DARK.toFixed(2)}, 1.0, smoothstep( 0.0, ${ROOT_DARK_UP.toFixed(2)}, vBladeY ) );
 	diffuseColor.rgb = mix( vec3( ${MARSH_WATER.toArray().map((v) => v.toFixed(3)).join(', ')} ), diffuseColor.rgb, smoothstep( -0.05, ${WATER_BLEND.toFixed(2)}, vAbove ) );` : ''),
       );
       if (water) shader.fragmentShader = 'varying float vAbove;\n' + shader.fragmentShader;
