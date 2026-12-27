@@ -39,7 +39,7 @@ const ahead = (p, h, dist, out) => out.copy(p).normalize().multiplyScalar(R).add
 function fishGeometry() {
   const pos = [], col = [], idx = [];
   const back = new THREE.Color(0.05, 0.14, 0.16), side = new THREE.Color(0.55, 0.6, 0.62), belly = new THREE.Color(0.85, 0.87, 0.88);
-  const RINGS = 9, AROUND = 8;
+  const RINGS = 6, AROUND = 6; // (2026-12-27: was 9 x 8; they're a few cm on screen, and all of them cost: user, lag)
   // Along it: z from the nose (+L/2) to the tail's root (-0.32 L).
   for (let i = 0; i <= RINGS; i++) {
     const t = i / RINGS, z = LEN * (0.5 - 0.82 * t);
@@ -280,13 +280,8 @@ export default function FishSchools({ world = WORLD_D, tide }) {
         stepFish(S, Math.min(S.owed, 0.15), threats, 2, S.tick & 1);
         S.owed = 0;
       } else if (!seen) { for (const f of S.fish) f.pos.add(moved); S.owed = 0; }
-      // (Placed only in view; out of sight, hidden once.)
-      if (!inView) {
-        if (!seen && !S.hidden) { _m.makeScale(0, 0, 0); for (let i = 0; i < PER; i++) m.setMatrixAt(k + i, _m); S.hidden = true; }
-        k += PER;
-        continue;
-      }
-      S.hidden = false;
+      // (Placed only in view, packed at the front of the list; the rest aren't drawn at all (m.count).)
+      if (!inView) continue;
       for (let i = 0; i < PER; i++) {
         const f = S.fish[i];
         // Placed: nose along its way (levelled a little), back to the sky.
@@ -300,6 +295,7 @@ export default function FishSchools({ world = WORLD_D, tide }) {
         m.setMatrixAt(k++, _m);
       }
     }
+    m.count = k;
     m.instanceMatrix.needsUpdate = true;
   });
 

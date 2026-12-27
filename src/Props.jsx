@@ -1,7 +1,7 @@
 // Procedurally modelled trees, bushes and rocks. Each species has several shape variants. Forest
 // trees are grown branch by branch (ezTree.js) with leaf cards; the rest are built once from noise-displaced primitives with baked vertex colours (bark detail, foliage
 // shading, rock crevices and moss), then drawn as instanced meshes.
-import { useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { mergeVertices, mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -12,6 +12,8 @@ import { growTree, varyPreset, TREE_PRESETS, leafTexture } from './ezTree.js';
 import { facetedRock, stoneMaterial } from './stone.js';
 import { leafCloud } from './cards.js';
 import { addLeafSway } from './leafSway.js';
+import { LIGHT } from './quality.js';
+import { farGeometry, simplifierReady } from './farModel.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const Y = V(0, 1, 0);
@@ -616,11 +618,86 @@ function visibleItems(items, mesh, camera) {
   }
   }
   c.count = n;
+  (c.cam ??= new THREE.Vector3()).copy(cullCam);
   return c;
 }
 
-function SpeciesVariant({ geometry, material, items }) {
-  const ref = useRef();
+/*
+ * Far off, a plant drawn in a lighter version (user 2026-12-27: the trees cost most of a frame): its leaf
+ * cards one in FAR_KEEP, each grown to cover what the others did (farCards), and its wood and body
+ * simplified (farModel.js). Past FAR_FROM m (and its own height) from the camera.
+ */
+const FAR_FROM = LIGHT ? 18 : 28, FAR_KEEP = 2, FAR_WORTH = 1000; // (triangles: smaller plants not worth a draw of their own) // (all-far looked the same at the start, even close: 2026-12-27 test)
+const FAR_CARDS = new WeakMap();
+function farCards(geo) {
+  if (FAR_CARDS.has(geo)) return FAR_CARDS.get(geo);
+  const pos = geo.attributes.position;
+  let out = null;
+  if (!geo.index && pos.count % 6 === 0 && pos.count >= 6 * 8) {
+    const cards = pos.count / 6, kept = Math.ceil(cards / FAR_KEEP);
+    out = new THREE.BufferGeometry();
+    for (const [name, a] of Object.entries(geo.attributes)) {
+      const s = a.itemSize, arr = new a.array.constructor(kept * 6 * s);
+      for (let c = 0, j = 0; c < cards; c += FAR_KEEP, j++) arr.set(a.array.subarray(c * 6 * s, (c + 1) * 6 * s), j * 6 * s);
+      out.setAttribute(name, new THREE.BufferAttribute(arr, s, a.normalized));
+    }
+    // (Each card grown about its middle, corners 0 and 2 being opposite.)
+    const p = out.attributes.position.array, grow = Math.sqrt(FAR_KEEP);
+    for (let j = 0; j < kept; j++) {
+      const o = j * 18, cx = (p[o] + p[o + 6]) / 2, cy = (p[o + 1] + p[o + 7]) / 2, cz = (p[o + 2] + p[o + 8]) / 2;
+      for (let v = 0; v < 6; v++) { const q = o + v * 3; p[q] = cx + (p[q] - cx) * grow; p[q + 1] = cy + (p[q + 1] - cy) * grow; p[q + 2] = cz + (p[q + 2] - cz) * grow; }
+    }
+    out.computeBoundingSphere();
+  }
+  FAR_CARDS.set(geo, out);
+  return out;
+}
+/** A body's far shape: its corners that share a spot joined (each triangle has its own: the simplifier needs them
+ * shared), normals averaged, then simplified (farModel.js). Null if it gains little. */
+const FAR_BODY = new WeakMap();
+function farBody(geo) {
+  if (FAR_BODY.has(geo)) return FAR_BODY.get(geo);
+  let g = geo;
+  if (!geo.index) {
+    const pos = geo.attributes.position, n = pos.count, at = new Map(), remap = new Uint32Array(n), firsts = [];
+    for (let i = 0; i < n; i++) {
+      const k = Math.round(pos.getX(i) * 1e4) + ',' + Math.round(pos.getY(i) * 1e4) + ',' + Math.round(pos.getZ(i) * 1e4);
+      let j = at.get(k);
+      if (j === undefined) { j = firsts.length; at.set(k, j); firsts.push(i); }
+      remap[i] = j;
+    }
+    g = new THREE.BufferGeometry();
+    for (const [name, a] of Object.entries(geo.attributes)) {
+      const s = a.itemSize, arr = new a.array.constructor(firsts.length * s);
+      firsts.forEach((i, j) => { for (let c = 0; c < s; c++) arr[j * s + c] = a.array[i * s + c]; });
+      g.setAttribute(name, new THREE.BufferAttribute(arr, s, a.normalized));
+    }
+    const nor = geo.attributes.normal;
+    if (nor) {
+      const sum = new Float32Array(firsts.length * 3);
+      for (let i = 0; i < n; i++) { const j = remap[i] * 3; sum[j] += nor.getX(i); sum[j + 1] += nor.getY(i); sum[j + 2] += nor.getZ(i); }
+      for (let j = 0; j < sum.length; j += 3) { const l = Math.hypot(sum[j], sum[j + 1], sum[j + 2]) || 1; sum[j] /= l; sum[j + 1] /= l; sum[j + 2] /= l; }
+      g.setAttribute('normal', new THREE.BufferAttribute(sum, 3));
+    }
+    g.setIndex(new THREE.BufferAttribute(remap, 1));
+  }
+  const out = farGeometry(g, 0.35, 0.04);
+  if (out) out.computeBoundingSphere();
+  FAR_BODY.set(geo, out);
+  return out;
+}
+
+function SpeciesVariant({ geometry, material, items, cards = false }) {
+  const ref = useRef(), farRef = useRef();
+  const worth = (geometry.index ? geometry.index.count : geometry.attributes.position.count) / 3 >= FAR_WORTH;
+  // (Its far version: leaf cards thinned at once; the rest once the simplifier is ready. None if it gains little.)
+  useEffect(() => {
+    let live = true;
+    const set = () => { const f = cards ? farCards(geometry) : farBody(geometry); if (live && f && farRef.current) { farRef.current.geometry = f; farRef.current.userData.ready = true; if (ref.current) ref.current.userData.shown = null; } };
+    if (!worth) return;
+    if (cards) set(); else simplifierReady.then(set, () => {});
+    return () => { live = false; };
+  }, [geometry, cards]);
   const all = useMemo(() => {
     const m = new THREE.Matrix4();
     const c = new THREE.Color();
@@ -644,6 +721,8 @@ function SpeciesVariant({ geometry, material, items }) {
     mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
     mesh.userData.shown = null;
+    const far = farRef.current;
+    if (far) { far.setColorAt(0, new THREE.Color()); far.count = 0; far.visible = false; }
   }, [all]);
   useFrame(({ camera }) => {
     const mesh = ref.current;
@@ -653,20 +732,32 @@ function SpeciesVariant({ geometry, material, items }) {
     const v = visibleItems(items, mesh, camera);
     if (mesh.userData.shown === v.key) return; // already showing this set
     mesh.userData.shown = v.key;
-    const M = mesh.instanceMatrix.array, C = mesh.instanceColor.array;
+    const far = farRef.current, split = far?.userData.ready;
+    let nn = 0, nf = 0;
     for (let k = 0; k < v.count; k++) {
-      const i = v.idx[k];
-      M.set(all.matrices.subarray(i * 16, i * 16 + 16), k * 16);
-      C.set(all.colors.subarray(i * 3, i * 3 + 3), k * 3);
+      const i = v.idx[k], it = items[i];
+      const reach = window.treesFar ?? (FAR_FROM + it.height); // (tests: window.treesFar = 0 draws them all far)
+      const to = split && it.base.distanceToSquared(v.cam) > reach * reach ? far : mesh, at = to === far ? nf++ : nn++;
+      to.instanceMatrix.array.set(all.matrices.subarray(i * 16, i * 16 + 16), at * 16);
+      to.instanceColor.array.set(all.colors.subarray(i * 3, i * 3 + 3), at * 3);
     }
-    mesh.count = v.count;
     // (Sent to the graphics card: only the ones shown, not the whole list.)
-    mesh.instanceMatrix.clearUpdateRanges(); mesh.instanceMatrix.addUpdateRange(0, v.count * 16);
-    mesh.instanceColor.clearUpdateRanges(); mesh.instanceColor.addUpdateRange(0, v.count * 3);
-    mesh.instanceMatrix.needsUpdate = true;
-    mesh.instanceColor.needsUpdate = true;
+    for (const [m, n] of [[mesh, nn], [far, nf]]) {
+      if (!m) continue;
+      m.count = n;
+      if (m === far) m.visible = n > 0; // (the near one left alone: the portal view hides and shows plants too)
+      m.instanceMatrix.clearUpdateRanges(); m.instanceMatrix.addUpdateRange(0, n * 16);
+      m.instanceColor.clearUpdateRanges(); m.instanceColor.addUpdateRange(0, n * 3);
+      m.instanceMatrix.needsUpdate = true;
+      m.instanceColor.needsUpdate = true;
+    }
   });
-  return <instancedMesh ref={ref} args={[geometry, material, items.length]} frustumCulled={false} />;
+  return (
+    <>
+      <instancedMesh ref={ref} args={[geometry, material, items.length]} frustumCulled={false} />
+      {worth && <instancedMesh ref={farRef} args={[geometry, material, items.length]} frustumCulled={false} />}
+    </>
+  );
 }
 
 /** The moons' boulder (IslandPlants.jsx draws it; the bird stands on it: rocks.js). Built once. */
@@ -730,7 +821,7 @@ export default function Flora({ body, items: all = FLORA, recolor = false }) {
         if (!MERGED.has(mk)) { const g = mergeGeometries(parts); g.computeBoundingSphere(); MERGED.set(mk, g); }
         const geometry = MERGED.get(mk);
         const M = rc ? MATERIALS_B : MATERIALS, tag = own ? '-own' : '';
-        (parts.leaves ?? []).forEach((l, i) => out.push({ key: `${species}-${v}${tag}-leaves${i}`, geometry: l.geometry, items, material: leafMaterial(l.texture, rc ? (SHRUBS.has(species) ? 'shrub' : 'plant') : null) }));
+        (parts.leaves ?? []).forEach((l, i) => out.push({ key: `${species}-${v}${tag}-leaves${i}`, geometry: l.geometry, items, cards: true, material: leafMaterial(l.texture, rc ? (SHRUBS.has(species) ? 'shrub' : 'plant') : null) }));
         out.push({ key: `${species}-${v}${tag}`, geometry, items, material: species === 'moonRock' ? STONE : rc && ROCK_SPECIES.has(species) ? MATERIALS_B.rock : rc && SHRUBS.has(species) ? MATERIALS_B.shrub : species === 'palm' || species === 'kelp' ? M.doubleSided : M.default });
         }
       }
@@ -738,5 +829,5 @@ export default function Flora({ body, items: all = FLORA, recolor = false }) {
     return out;
   }, [body, all, recolor]);
 
-  return groups.map((g) => <SpeciesVariant key={g.key} geometry={g.geometry} material={g.material} items={g.items} />);
+  return groups.map((g) => <SpeciesVariant key={g.key} geometry={g.geometry} material={g.material} items={g.items} cards={g.cards} />);
 }

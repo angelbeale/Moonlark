@@ -1103,8 +1103,10 @@ function WaterD() {
  * edge so none pop; and over the whole planet, bigger crags and boulders, seen from afar (CRAGS).
  */
 const ROCK_SHAPES = 6;
-let rockShapesD = null;
-const rockShapes = () => (rockShapesD ??= Array.from({ length: ROCK_SHAPES }, (_, i) => rock(rngD(700 + i), { angular: i % 3 === 0, moss: false, base: new THREE.Color('#86868c'), detailLevel: 2 }))); // (as light as the ground, by their shades: user 2026-12-27 (was #3a3a3e))
+const rockShapesD = {};
+// (detail 2 near the bird, 1 (a quarter of the triangles) farther off and for the crags: 2026-12-27, lag: user; the same shapes, seed by seed)
+const rockShapes = (detail = 2) => (rockShapesD[detail] ??= Array.from({ length: ROCK_SHAPES }, (_, i) => rock(rngD(700 + i), { angular: i % 3 === 0, moss: false, base: new THREE.Color('#86868c'), detailLevel: detail }))); // (as light as the ground, by their shades: user 2026-12-27 (was #3a3a3e))
+const CARPET_NEAR = LIGHT ? 10 : 14; // m: the carpet's rocks this close in full detail
 const ROCK_MAT_D = (() => {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }); // (matte, smooth-shaded: user, less shiny and faceted)
   m.userData.uniforms = TIDE_UNIFORMS;
@@ -1133,7 +1135,7 @@ const inHoleD = (d) => (inPortal(d, WORLD_D) && WORLD_D.height(d) < SEA - 12) ||
 function RockCarpet() {
   const { meshes, cap } = useMemo(() => {
     const cap = Math.ceil(((Math.PI * CARPET_R * CARPET_R) / (CARPET_CELL * CARPET_CELL)) * CARPET_PER * 1.3 / ROCK_SHAPES);
-    return { cap, meshes: rockShapes().map((g) => { const im = new THREE.InstancedMesh(g, ROCK_MAT_D, cap); im.count = 0; im.frustumCulled = false; im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); im.setColorAt(0, _ccol.setScalar(1)); return im; }) };
+    return { cap, meshes: [...rockShapes(2), ...rockShapes(1)].map((g) => { const im = new THREE.InstancedMesh(g, ROCK_MAT_D, cap); im.count = 0; im.frustumCulled = false; im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); im.setColorAt(0, _ccol.setScalar(1)); return im; }) };
   }, []);
   const at = useRef(null);
   // (Each cell's rocks worked out once and kept while it's near (user: it stuttered as they were all laid
@@ -1172,7 +1174,7 @@ function RockCarpet() {
           if (rk.hole) continue;
           const dist = rk.d.angleTo(here) * R;
           if (dist > CARPET_R) continue;
-          const im = meshes[rk.shape];
+          const im = meshes[rk.shape + (dist < CARPET_NEAR ? 0 : ROCK_SHAPES)];
           if (im.count >= cap) continue;
           const fade = Math.round((1 - THREE.MathUtils.smoothstep(dist, CARPET_R - CARPET_FADE, CARPET_R)) * 8) / 8; // (sinking into the ground toward the edge, in a few steps)
           if (fade !== rk.fade) { rk.m = placeRockD(rk.m ?? new THREE.Matrix4(), rk.d, rk.size, rngD(rk.seed), 0.6 + 0.9 * (1 - fade)).clone(); rk.fade = fade; }
@@ -1191,7 +1193,7 @@ function RockCarpet() {
 const CRAGS = LIGHT ? 2500 : 6000, CRAG_SIZE = [1.2, 5], CRAG_PATCHES = [8, 16];
 function RocksD() {
   const meshes = useMemo(() => {
-    const shapes = rockShapes(), r = rngD(4141), out = [], d = new THREE.Vector3(), m = new THREE.Matrix4(), col = new THREE.Color();
+    const shapes = rockShapes(1), r = rngD(4141), out = [], d = new THREE.Vector3(), m = new THREE.Matrix4(), col = new THREE.Color();
     const bins = Array.from({ length: CRAG_PATCHES[0] * CRAG_PATCHES[1] * ROCK_SHAPES }, () => []);
     for (let i = 0; i < CRAGS; i++) {
       d.set(r() * 2 - 1, r() * 2 - 1, r() * 2 - 1); if (d.lengthSq() > 1 || d.lengthSq() < 1e-4) { i--; continue; } d.normalize();
