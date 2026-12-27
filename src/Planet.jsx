@@ -2,6 +2,7 @@ import { Children, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { LIGHT } from './quality.js';
+import { farGeometry, simplifierReady } from './farModel.js';
 import { THREAT } from './threats.js';
 import { growIslandPlants } from './islandPlants.js';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -17,6 +18,7 @@ import { isleGardens } from './planetGarden.js';
 import Beam from './Beam.jsx';
 import Portal from './Portal.jsx';
 import Mosasaur from './Mosasaur.jsx';
+import FishSchools from './FishSchools.jsx';
 import Clouds from './Clouds.jsx';
 import PuffClouds from './PuffClouds.jsx';
 
@@ -190,9 +192,13 @@ function isleDress(P) {
 /** An island dressed as the new world's (user 2026-12-26: to tell it apart): its sand all over, its green only at the very middle. */
 const SAND_ISLE = new Map(); // (one for each island, kept: a new one each time would rebuild its island)
 const sandIsle = (P) => SAND_ISLE.get(P) ?? SAND_ISLE.set(P, sandIsleOf(P)).get(P);
+const WET_SAND = SAND_B.clone().multiplyScalar(0.55), DEEP_SAND = SAND_B.clone().multiplyScalar(0.22);
 const sandIsleOf = (P) => (out, h, slope, d) => {
-  planetColorB(out, h, slope, d);
-  const land = THREE.MathUtils.smoothstep(h, SEA + 0.15, SEA + 0.7);
+  // (On a tide world its slope below the middle sea is bared or under thin water at low tide: wet sand
+  // darkening down it, not the new world's pale lagoon floor (user 2026-12-26: a jagged pale band round it).)
+  if (P.world.tide) out.copy(WET_SAND).lerp(DEEP_SAND, THREE.MathUtils.smoothstep(h, SEA - 1, SEA - 7));
+  else planetColorB(out, h, slope, d);
+  const land = THREE.MathUtils.smoothstep(h, P.world.tide ? SEA - 0.3 : SEA + 0.15, SEA + 0.7);
   if (land <= 0) return out;
   const mid = isleMiddle(P, d);
   return out.lerp(SAND_B, land * (1 - mid)).lerp(GREEN_B, land * mid);
@@ -437,8 +443,18 @@ function isleShoreTexture(w) {
       }
       if (r0 < 0) r0 = 0;
       if (r1 < 0) r1 = r0 + 0.1; // (no shallows that way)
+      // (And the opening's channel round the island, from where the ground falls into it to where it
+      // comes up again: deep water, whatever the ground map makes of so narrow a ring (isleHole).)
+      let c0 = -1, c1 = -1;
+      for (let rho = 0; rho < P.lip * 1.3 && c1 < 0; rho += 0.1) {
+        const z = h(rho);
+        if (c0 < 0 && z < SEA - 12) c0 = rho;
+        if (c0 >= 0 && z >= SEA - 12) c1 = rho;
+      }
+      if (c0 < 0) c0 = c1 = 0;
+      else if (c1 < 0) c1 = P.lip * 1.3;
       const o = (k * n + j) * 4;
-      data[o] = half(r0); data[o + 1] = half(Math.max(r1, r0 + 0.1)); data[o + 2] = 0; data[o + 3] = half(1);
+      data[o] = half(r0); data[o + 1] = half(Math.max(r1, r0 + 0.1)); data[o + 2] = half(c0); data[o + 3] = half(c1);
     }
   });
   const t = new THREE.DataTexture(data, n, rows, THREE.RGBAFormat, THREE.HalfFloatType);
@@ -449,7 +465,7 @@ function isleShoreTexture(w) {
 }
 function isleGlsl(w) {
   const ps = w.portals, n = ps.length, v = (x) => `vec3( ${x.x.toFixed(6)}, ${x.y.toFixed(6)}, ${x.z.toFixed(6)} )`;
-  if (!n) return 'float isleDepth( vec3 up ) { return 1e3; }';
+  if (!n) return 'float isleDepth( vec3 up ) { return 1e3; }\nfloat isleHole( vec3 up ) { return 0.0; }';
   return /* glsl */ `
 const vec3 ISLE_U[${n}] = vec3[]( ${ps.map((P) => v(P.u)).join(', ')} );
 const vec3 ISLE_A[${n}] = vec3[]( ${ps.map((P) => v(P.a)).join(', ')} );
@@ -466,6 +482,19 @@ float isleDepth( vec3 up ) {
     best = min( best, max( 0.0, rho - sh.x ) / max( sh.y - sh.x, 0.1 ) );
   }
   return best;
+}
+// 1 over an opening's channel round its island (isleShoreTexture b, a), else 0.
+float isleHole( vec3 up ) {
+  float deep = 0.0;
+  for ( int k = 0; k < ${n}; k++ ) {
+    float c = dot( up, ISLE_U[k] );
+    if ( c < 0.9 ) continue;
+    vec2 q = vec2( dot( up, ISLE_A[k] ), dot( up, ISLE_B[k] ) ) / c * ${PLANET.radius.toFixed(1)};
+    float rho = length( q );
+    vec2 ch = texture2D( uIsle, vec2( atan( q.y, q.x ) / 6.28318, ( float( k ) + 0.5 ) / ${n}.0 ) ).ba;
+    deep = max( deep, smoothstep( ch.x - 0.5, ch.x + 0.3, rho ) * ( 1.0 - smoothstep( ch.y - 0.3, ch.y + 0.5, rho ) ) );
+  }
+  return deep;
 }`;
 }
 
@@ -534,7 +563,7 @@ float wRipple( vec3 p ) {
         vec3 wDir = ${d ? 'normalize( vPlanetWorld )' : 'wUp'}; // (the ground's maps go by the planet's middle)
         vec2 wLL = vec2( fract( atan( wDir.z, wDir.x ) / 6.28318 + 1.0 ), asin( clamp( wDir.y, -1.0, 1.0 ) ) / 3.14159 + 0.5 );
         float wDepth = ${d ? `max( 0.0, length( vPlanetWorld ) - ${PLANET.radius.toFixed(1)} - ( texture2D( uDeepen, wLL ).r * ${(2 * GROUND_D_SCALE).toFixed(1)} - ${GROUND_D_SCALE.toFixed(1)} ) )` : c ? `texture2D( uDeepen, wLL ).r * ${DEPTH_C_SCALE.toFixed(1)}` : b ? 'max( 0.0, -cnpHeightB( wUp ) )' : `max( 0.0, -cnpHeight( wUp ) + texture2D( uDeepen, wLL ).r * ${DEEPEN_SCALE.toFixed(3)} )`};
-        ${d ? '// (the rock planet: its ground map has the islands, and the tide moves: the islands\' shore map, made for a still sea, would foam their tops over: user)' : 'wDepth = min( wDepth, isleDepth( wUp ) ); // (shallow by the islands, as by any shore)'}
+        ${d ? 'wDepth = max( wDepth, 14.0 * isleHole( wDir ) ); // (the openings\' channels: deep, too narrow for its ground map (user 2026-12-26: the window showed through as a jagged band at low tide))\n        // (the rock planet: its ground map has the islands, and the tide moves: the islands\' shore map, made for a still sea, would foam their tops over: user)' : 'wDepth = min( wDepth, isleDepth( wUp ) ); // (shallow by the islands, as by any shore)'}
         float wCosV = dot( wUp, normalize( cameraPosition - vPlanetWorld ) ); // 1 looking straight down, 0 grazing
         {
           // Open ocean, not a lagoon: dark slate-green over the black sand, falling away fast to
@@ -789,16 +818,34 @@ function HorizonGlow() {
   );
 }
 
-/** A moon's ground: its island (see island.js), its planted top toward the planet. */
+/** A moon's ground: its island (see island.js), its planted top toward the planet. Seen from far off
+ * (MOON_FAR m past its edge), a simpler shape of it, a tenth of its triangles (user 2026-12-26: lighter
+ * moons; ~136k triangles each, six of them in the sky at once), made in a quiet moment after it's in. */
+const MOON_FAR = 60;
 function IslandGround({ moon }) {
   const geometry = useMemo(() => {
     const g = moon.island.islandGeometry().applyMatrix4(moon.toMoon);
     g.computeBoundingSphere();
     return g;
   }, [moon]);
+  const mesh = useRef(), farGeo = useRef(null);
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(() => simplifierReady.then(() => {
+      const idle = window.requestIdleCallback ?? ((f) => setTimeout(f, 0));
+      idle(() => { if (live) farGeo.current = farGeometry(geometry, 0.1, 0.004); });
+    }, () => {}), 2000 + Math.random() * 3000);
+    return () => { live = false; clearTimeout(t); };
+  }, [geometry]);
+  useFrame(({ camera }) => {
+    const m = mesh.current;
+    if (!m || !farGeo.current) return;
+    const want = camera.position.distanceTo(moon.center) - moon.reach > MOON_FAR ? farGeo.current : geometry;
+    if (m.geometry !== want) m.geometry = want;
+  });
   return (
     <>
-      <mesh geometry={geometry} material={MOON_MATERIAL} />
+      <mesh ref={mesh} geometry={geometry} material={MOON_MATERIAL} />
       <IslandFuzz geometry={geometry} />
     </>
   );
@@ -812,6 +859,7 @@ function Moon({ moon }) {
     ref.current.quaternion.copy(moon.quat);
     ref.current.scale.setScalar(moon.scale);
     if (moon === MOON && window.__moonGroup !== ref.current && new URLSearchParams(location.search).has('debug')) window.__moonGroup = ref.current; // (for tests)
+    if (TEST_FLAGS.has('debug')) (window.__moons ??= new Set()).add(ref.current); // (tests: all of them, to hide)
   });
   return (
     <group ref={ref}>
@@ -993,6 +1041,7 @@ function MarshWorld() {
         <Terrain body={PLANET_C} detail={110} colorFn={planetColorC} material={TERRAIN_MATERIAL_C} portals={WORLD_C.portals} />
         {WORLD_C.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL_B} colorFn={planetColorC} {...isleDress(p)} />)}
         <WaterC />
+        <FishSchools world={WORLD_C} />
         <FloraC />
         <MarshPads />
         <Grass world={WORLD_C} />
@@ -1207,6 +1256,7 @@ function RockWorld() {
         <RocksD />
         <RockCarpet />
         <Mosasaur />
+        <FishSchools world={WORLD_D} tide={TIDE_UNIFORMS} />
         <FloraD />
         <IsleGrass world={WORLD_D} />
         <IslePads world={WORLD_D} />
@@ -1354,6 +1404,7 @@ export default function World() {
         <Terrain body={PLANET} detail={110} colorFn={GROUND_A} portals={WORLD_A.portals} />
         {WORLD_A.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL} colorFn={GROUND_A} {...isleDress(p)} />)}
         <Water />
+        <FishSchools world={WORLD_A} />
         <Flora body={PLANET} />
         <PlanetGarden />
         <PlanetGarden plants={isleGardens(WORLD_A)} />
@@ -1372,6 +1423,7 @@ export default function World() {
         <Terrain body={PLANET_B} detail={110} colorFn={GROUND_B} material={TERRAIN_MATERIAL_B} portals={WORLD_B.portals} />
         {WORLD_B.portals.map((p, i) => <Portal key={i} portal={p} material={TERRAIN_MATERIAL_B} colorFn={GROUND_B} {...isleDress(p)} />)}
         <Water material={WATER_MATERIAL_B} />
+        <FishSchools world={WORLD_B} />
         <FloraB />
         <PlanetGarden plants={isleGardens(WORLD_B)} />
         <Grass world={WORLD_B} />

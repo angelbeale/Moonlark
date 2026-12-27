@@ -142,9 +142,9 @@ export default function Portal({ portal: P, material, colorFn, isleColorFn = col
   const it = useMemo(() => {
     const target = (TARGET ??= new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType }));
     const windowMat = new THREE.ShaderMaterial({
-      uniforms: { uTex: { value: target.texture }, uRes: { value: new THREE.Vector2(1, 1) }, uMix: { value: 0 }, uPatch: { value: new THREE.Color() } },
+      uniforms: { uTex: { value: target.texture }, uRes: { value: new THREE.Vector2(1, 1) }, uMix: { value: 0 }, uPatch: { value: new THREE.Color() }, uMurk: { value: 0 } },
       vertexShader: 'void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 ); }',
-      fragmentShader: 'uniform sampler2D uTex; uniform vec2 uRes; uniform float uMix; uniform vec3 uPatch; void main() { vec3 c = uPatch; if ( uMix > 0.0 ) c = mix( c, texture2D( uTex, gl_FragCoord.xy / uRes ).rgb, uMix ); gl_FragColor = vec4( c, 1.0 ); }',
+      fragmentShader: 'uniform sampler2D uTex; uniform vec2 uRes; uniform float uMix; uniform vec3 uPatch; uniform float uMurk; void main() { vec3 c = uPatch; if ( uMix > 0.0 ) c = mix( c, texture2D( uTex, gl_FragCoord.xy / uRes ).rgb, uMix ); c = mix( c, vec3( 0.004, 0.016, 0.03 ), uMurk ); gl_FragColor = vec4( c, 1.0 ); }', // (uMurk: a tide world's, seen from over its water: user 2026-12-26)
       side: THREE.DoubleSide,
       toneMapped: false,
     });
@@ -234,6 +234,10 @@ export default function Portal({ portal: P, material, colorFn, isleColorFn = col
     const want = near ? 1 - THREE.MathUtils.smoothstep(dist, FADE_FROM, window.portalNear ?? FAR) : 0;
     it.mix = near ? Math.min(want, it.mix + Math.min(delta, 0.1) / FADE_IN) : 0;
     it.windowMat.uniforms.uMix.value = it.mix;
+    // (On a tide world, from over the water: as deep water, a dark blue. Looking slant over an island's shallow
+    // edge down into its channel, the water there drawn thin, the far side's sky showed through as a bright
+    // jagged band at low tide (user 2026-12-26).)
+    it.windowMat.uniforms.uMurk.value = P.world.tide && camera.position.length() > PLANET.radius + P.world.tide(P.u) ? 0.88 : 0;
     if (it.mix <= 0) return;
     gl.getDrawingBufferSize(it.size);
     if (it.target.width !== it.size.x || it.target.height !== it.size.y) it.target.setSize(it.size.x, it.size.y);

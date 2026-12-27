@@ -111,6 +111,7 @@ function Grass({ tufts, moon }) {
           {
             float d = distance( ( modelMatrix * instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xyz, cameraPosition );
             float dens = uNear * ( ${GRASS_MIN.toFixed(3)} + ${(1 - GRASS_MIN).toFixed(3)} * ( 1.0 - smoothstep( ${GRASS_FULL.toFixed(1)}, ${GRASS_THIN.toFixed(1)}, d ) ) );
+            dens *= 1.0 - smoothstep( 120.0, 200.0, d ); // (none at all far off: a tuft there is under a pixel (user 2026-12-26: lighter moons))
             transformed *= smoothstep( aRank, aRank + ${GRASS_FADE.toFixed(3)}, dens * ${(1 + GRASS_FADE).toFixed(3)} );
           }` + GRASS_PART_GLSL);
       shader.fragmentShader = 'varying vec3 vGround;\nvarying float vBladeY;\n' + shader.fragmentShader.replace(

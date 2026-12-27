@@ -9,9 +9,12 @@ const ERROR = 0.02; // the most the shape may change, as a share of its size
 const FAR = new WeakMap();
 let ready = false;
 MeshoptSimplifier.ready.then(() => { ready = true; }, () => {});
+/** When the simplifier is ready (a promise). */
+export const simplifierReady = MeshoptSimplifier.ready;
 
-/** The far shape of geometry geo (null until the simplifier is ready, or if geo can't be simplified). */
-function farGeometry(geo) {
+/** The far shape of geometry geo (null until the simplifier is ready, or if geo can't be simplified):
+ * share of its triangles kept, the shape changed by at most error of its size. */
+export function farGeometry(geo, share = SHARE, error = ERROR) {
   if (FAR.has(geo)) return FAR.get(geo);
   if (!ready) return null;
   let g = null;
@@ -19,7 +22,7 @@ function farGeometry(geo) {
     const pos = geo.attributes.position, n = pos.count, p = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) { p[i * 3] = pos.getX(i); p[i * 3 + 1] = pos.getY(i); p[i * 3 + 2] = pos.getZ(i); }
     const idx = new Uint32Array(geo.index.array);
-    const [out] = MeshoptSimplifier.simplify(idx, p, 3, Math.floor((idx.length * SHARE) / 3) * 3, ERROR);
+    const [out] = MeshoptSimplifier.simplify(idx, p, 3, Math.floor((idx.length * share) / 3) * 3, error);
     if (out.length < idx.length * 0.8) {
       g = new THREE.BufferGeometry();
       for (const k in geo.attributes) g.setAttribute(k, geo.attributes[k]);

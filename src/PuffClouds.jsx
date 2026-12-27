@@ -10,7 +10,8 @@
 import { useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { PLANET, SEA, SUN_DIR, VIEW, rng, WORLDS, WORLD_C } from './world.js';
+import { PLANET, SEA, SUN_DIR, VIEW, rng, WORLDS, WORLD_C, WORLD_D } from './world.js';
+import { deckHoles, DECK, SUN_CLEAR } from './overcast.js';
 import { WEATHER, RAIN_CENTRE, RAIN_INNER, RAIN_OUTER } from './weather.js';
 
 if (typeof window !== 'undefined') window.sunDir = SUN_DIR; // (for tests)
@@ -27,6 +28,7 @@ const BASE_LOW = 47; // m above the planet's radius: the lowest cloud bases (the
 const BASE_SPREAD = 9; // m: bases vary over this much from area to area
 const WIND_AXIS = new THREE.Vector3(0.3, 1, 0.2).normalize(); // the cloud field turns about this
 const WIND_RATE = 0.004; // rad/s (about 0.6 m/s at the cloud bases)
+const DECK_WIND = 10; // times faster over the rock planet: a strong wind streaming its overcast round the globe (user), about 6 m/s, once round in 2.6 min
 
 /* ---------- Placement noise (CPU) ---------- */
 const hash = (x, y, z) => {
@@ -292,6 +294,43 @@ function makePuffs(seed = 4242, gaps = false) {
   return puffs;
 }
 
+/** The rock planet's overcast (user 2026-12-26): low domes of puffs packed over the whole sky, their
+ * bottoms flat, some heaped higher; drawn only there (the others' skies keep their own clouds). */
+const deckWhole = (dir) => smooth(0.36, 0.46, fbm(dir, 3.2, 91)); // (about a quarter of the sky open, in breaks of 20-50 m)
+// (Where in the sky (world) the deck is whole, for its light (overcast.js): its breaks drift with the wind.)
+const _brk = new THREE.Vector3();
+DECK.breakAt = (up) => deckWhole(_brk.copy(up).applyQuaternion(CLOUD_FIELD.unturn));
+function makeDeck(seed = 6161) {
+  const r = rng(seed), puffs = [];
+  const N = 820, golden = Math.PI * (3 - Math.sqrt(5));
+  const dir = new THREE.Vector3(), t1 = new THREE.Vector3(), t2 = new THREE.Vector3();
+  for (let i = 0; i < N; i++) {
+    const y = 1 - ((i + 0.5) / N) * 2, ring = Math.sqrt(1 - y * y);
+    dir.set(Math.cos(golden * i + 0.9) * ring + (r() - 0.5) * 0.06, y + (r() - 0.5) * 0.06, Math.sin(golden * i + 0.9) * ring + (r() - 0.5) * 0.06).normalize();
+    const whole = deckWhole(dir); // (its breaks: none here, a thinning edge, or whole)
+    if (whole <= 0) continue;
+    const heap = smooth(0.35, 0.75, fbm(dir, 2.2, 57)); // (where the deck heaps up)
+    const base = R + BASE_LOW + 4 * noise3(dir.x * 3 + 2, dir.y * 3, dir.z * 3 - 5);
+    const width = 22 + 8 * r(), height = 6 + 22 * heap * r();
+    const n = Math.round((7 + 4 * heap * r()) * (0.4 + 0.6 * whole));
+    t1.set(0, 1, 0).cross(dir);
+    if (t1.lengthSq() < 1e-6) t1.set(1, 0, 0).cross(dir);
+    t1.normalize();
+    t2.crossVectors(dir, t1);
+    const centre = dir.clone().multiplyScalar(base + height * 0.4);
+    for (let k = 0; k < n; k++) {
+      const h = k < 5 ? 0.1 * r() : Math.pow(r(), 1.3); // (the first ones low: an unbroken underside)
+      const spread = width * Math.sqrt(Math.max(0.1, 1 - h * h * 0.85));
+      const a = r() * Math.PI * 2, rad = spread * Math.sqrt(r());
+      const size = (14 + 8 * r()) * (1 - 0.3 * h) * (0.55 + 0.45 * whole);
+      const alt = base + size * 0.4 + h * height;
+      const pos = dir.clone().multiplyScalar(alt).addScaledVector(t1, Math.cos(a) * rad).addScaledVector(t2, Math.sin(a) * rad);
+      puffs.push({ pos, centre, size, hn: (alt - base) / (height + size), variant: Math.floor(r() * 4), rot: r() * Math.PI * 2, deck: true });
+    }
+  }
+  return puffs;
+}
+
 /** Four soft, lumpy blob shapes (one per channel): a few overlapping balls, edges eaten by noise. */
 function makePuffTexture() {
   const S = 128;
@@ -342,6 +381,8 @@ const vertexShader = /* glsl */ `
   uniform float uTall;
   uniform float uLow; // (how high the clouds are, of their own height: the marsh's half: user)
   uniform float uStormy; // (the marsh world: stormier, user)
+  uniform float uDeck; // (the rock planet: overcast, user)
+  uniform vec4 uHoles[4]; // (its islands: open sky over them: dir, angular radius)
   varying float vStorm;
   varying vec2 vQuad;
   varying vec2 vUv;
@@ -372,7 +413,11 @@ const vertexShader = /* glsl */ `
     vec3 up = normalize(p);
     vSunH = dot(up, uSun);
     // Over the wandering rain: storm cloud (dark and heavy, seen from anywhere).
-    vStorm = smoothstep(uRainCos.x - 0.35 * uStormy, uRainCos.y - 0.1 * uStormy, dot(up, uRainDir)); // (the marsh's storm clouds reach farther)
+    vStorm = smoothstep(uRainCos.x - 0.35 * max(uStormy, uDeck), uRainCos.y - 0.1 * max(uStormy, uDeck), dot(up, uRainDir));
+    // (Open over the islands: thinning and shrinking toward the middle over a wide edge (user 2026-12-26: softer edges).)
+    if (uDeck > 0.5) for (int k = 0; k < 4; k++) { if (uHoles[k].w <= 0.0) continue; float ang = acos(clamp(dot(up, uHoles[k].xyz), -1.0, 1.0)); float op = smoothstep(uHoles[k].w * 0.45, uHoles[k].w * 1.65, ang); a *= op; size *= 0.4 + 0.6 * op; } // (the marsh's storm clouds reach farther)
+    // (The rock planet's overcast, under the sun: evaporating, thinner and smaller toward the point under it: user.)
+    if (uDeck > 0.5 && iData.z > 15.5) { float ev = smoothstep(${SUN_CLEAR[0].toFixed(2)}, ${SUN_CLEAR[1].toFixed(2)}, acos(clamp(dot(up, uSun), -1.0, 1.0))); a *= ev; size *= 0.35 + 0.65 * ev; }
     vAlpha = a;
     mv.xy += position.xy * size;
     float cr = cos(iData.w), sr = sin(iData.w);
@@ -384,7 +429,8 @@ const vertexShader = /* glsl */ `
     vHn = iData.y;
     gl_Position = projectionMatrix * mv;
     if (mod(floor(iData.z / 4.0), 2.0) > 0.5 && uTall < 0.5) a = 0.0; // (the marsh's extra clouds: not elsewhere)
-    if (iData.z > 7.5 && uTall > 0.5) a = 0.0; // (small, thin clouds: not in the marsh)
+    if (mod(floor(iData.z / 8.0), 2.0) > 0.5 && uTall > 0.5) a = 0.0; // (small, thin clouds: not in the marsh)
+    if (iData.z > 15.5 && uDeck < 0.5) a = 0.0; // (the overcast: the rock planet's only)
     if (a < 0.003) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // nothing to draw: off screen
   }`;
 
@@ -396,6 +442,7 @@ const fragmentShader = /* glsl */ `
   uniform float uRain;
   uniform float uStormy;
   uniform float uIris; // (the marsh world's only: user)
+  uniform float uDeck;
   uniform vec3 uMist;
   uniform float uFlash;
   varying vec2 vQuad;
@@ -434,6 +481,10 @@ const fragmentShader = /* glsl */ `
     float phase = 0.6 + 0.8 * pow(cosSun, 5.0) + 0.3 * pow(cosSun, 32.0);
     // Less sun reaches deep and low in a cloud.
     // (The blue shadow light mostly on the shaded side: on the lit side it turned orange to pink.)
+    if (uDeck > 0.5) { // (the rock planet's (user's picture): moonlit silver light, deep teal and navy shade)
+      sunCol = mix(vec3(0.62, 0.74, 0.86), vec3(0.95, 0.72, 0.5), 0.35 * gold) * 1.5;
+      amb = mix(vec3(0.012, 0.03, 0.05), vec3(0.04, 0.1, 0.13), vHn) * 1.2;
+    }
     vec3 col = sunCol * diff * mix(0.3, 1.0, vHn) * phase * mix(0.6, 0.85, gold) + amb * (1.0 - 0.65 * diff * gold);
     // Light through the cloud: against the sun the whole cloud glows (silver by day, molten gold at
     // sunset); and at golden hour its sunlit side glows warm. (Per puff, a bright rim round each
@@ -458,6 +509,7 @@ const fragmentShader = /* glsl */ `
     // Night: no sunlight, only a dim cool moonlit grey (paler at the tops), so the clouds stay
     // as soft shapes against the stars. Dusk blends one into the other.
     vec3 nightCol = vec3(0.12, 0.14, 0.2) * (0.65 + 0.35 * vHn) * (0.85 + 0.3 * diff);
+    if (uDeck > 0.5) nightCol = mix(vec3(0.008, 0.02, 0.035), vec3(0.03, 0.075, 0.1), vHn) + vec3(0.12, 0.16, 0.2) * diff * vHn * vHn + vec3(0.06, 0.04, 0.025) * (1.0 - vHn) * 0.4; // (navy below, teal above, silver-lit tops, a warm glow low down)
     col = mix(nightCol, col, smoothstep(-0.06, 0.22, vSunH));
     // In the wandering rain (weather.js): heavy grey rain cloud; lightning lights them up.
     col = mix(col, uMist, uRain * 0.9);
@@ -481,13 +533,13 @@ const fragmentShader = /* glsl */ `
   }`;
 
 export default function PuffClouds() {
-  const { geometry, material, puffs, src, order, keys } = useMemo(() => {
-    const base = makePuffs(), gaps = makePuffs(5151, true);
+  const { geometry, material, puffs, src, orders, keys } = useMemo(() => {
+    const base = makePuffs(), gaps = makePuffs(5151, true), deck = makeDeck();
     gaps.push(...makeColumns(base.concat(gaps)));
     for (const p of gaps) p.gap = true;
     CLOUD_FIELD.puffs = base; // (the hawk's: the clouds everywhere)
     CLOUD_FIELD.gaps = gaps; // (the marsh's extra ones)
-    const puffs = base.concat(gaps);
+    const puffs = base.concat(gaps, deck);
     const n = puffs.length;
     const geometry = new THREE.InstancedBufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 3));
@@ -502,12 +554,13 @@ export default function PuffClouds() {
     puffs.forEach((p, i) => {
       p.pos.toArray(src.pos, i * 3);
       p.centre.toArray(src.centre, i * 3);
-      src.data.set([p.size, p.hn, p.variant + (p.gap ? 4 : 0) + (p.sparse ? 8 : 0), p.rot], i * 4); // (+4: the marsh's only; +8: never in the marsh)
+      src.data.set([p.size, p.hn, p.variant + (p.gap ? 4 : 0) + (p.sparse ? 8 : 0) + (p.deck ? 16 : 0), p.rot], i * 4); // (+4: the marsh's only; +8: never in the marsh)
     });
     const material = new THREE.ShaderMaterial({
       uniforms: {
         uPuff: { value: makePuffTexture() }, uWind: { value: new THREE.Matrix3() }, uSun: { value: SUN_DIR },
-        uClear: { value: 0 }, uFade: { value: 220 }, uFadeOn: { value: 1 }, uRain: { value: 0 }, uStormy: { value: 0 }, uIris: { value: 0 }, uLow: { value: 1 }, uTall: { value: 0 }, uMist: { value: WEATHER.mist }, uFlash: { value: 0 },
+        uClear: { value: 0 }, uFade: { value: 220 }, uFadeOn: { value: 1 }, uRain: { value: 0 }, uStormy: { value: 0 }, uIris: { value: 0 }, uLow: { value: 1 }, uTall: { value: 0 }, uMist: { value: WEATHER.mist }, uFlash: { value: 0 }, uDeck: { value: 0 },
+        uHoles: { value: [0, 1, 2, 3].map(() => new THREE.Vector4(0, 1, 0, -1)) },
         uRainDir: { value: RAIN_CENTRE }, uRainCos: { value: new THREE.Vector2(Math.cos(RAIN_OUTER + 0.1), Math.cos(RAIN_INNER * 0.7)) },
       },
       vertexShader,
@@ -518,13 +571,15 @@ export default function PuffClouds() {
       blendSrc: THREE.OneFactor,
       blendDst: THREE.OneMinusSrcAlphaFactor,
     });
-    return { geometry, material, puffs, src, order: new Uint32Array(n).map((_, i) => i), keys: new Float32Array(n) };
+    // (Two orders: with the overcast (the rock planet) and without it, every other sky: not sorted there.)
+    const most = n - deck.length;
+    return { geometry, material, puffs, src, orders: [new Uint32Array(most).map((_, i) => i), new Uint32Array(n).map((_, i) => i)], keys: new Float32Array(n) };
   }, []);
 
   const wind = useMemo(() => ({ q: new THREE.Quaternion(), m4: new THREE.Matrix4(), cam: new THREE.Vector3(), t: 0, sorted: new THREE.Vector3(1e9, 0, 0), since: 0 }), []);
   useFrame(({ camera }, dt) => {
     const u = material.uniforms;
-    wind.t += dt;
+    wind.t += dt * (WORLDS.cam === WORLD_D ? DECK_WIND : 1);
     wind.q.setFromAxisAngle(WIND_AXIS, wind.t * WIND_RATE);
     CLOUD_FIELD.turn.copy(wind.q);
     CLOUD_FIELD.unturn.copy(wind.q).invert();
@@ -534,22 +589,26 @@ export default function PuffClouds() {
     u.uStormy.value = u.uIris.value = WORLDS.cam === WORLD_C ? 1 : 0;
     u.uLow.value = cloudHeightK();
     u.uTall.value = WORLDS.cam === WORLD_C ? 1 : 0;
+    u.uDeck.value = WORLDS.cam === WORLD_D ? 1 : 0;
+    if (u.uDeck.value && u.uHoles.value[0].w < 0) deckHoles().slice(0, 4).forEach((h, k) => u.uHoles.value[k].set(h.u.x, h.u.y, h.u.z, h.r));
     u.uFlash.value = WEATHER.flash;
     // Between the camera and the bird there is never cloud (see Clouds.jsx).
     u.uClear.value = camera.position.distanceTo(VIEW.target) + 3;
     u.uFade.value = 220 + Math.max(0, r - R) * 12;
     const low = SEA + (BASE_LOW - SEA) * cloudHeightK(); // (the cloud bases, lowered in the marsh)
-    u.uFadeOn.value = 1 - THREE.MathUtils.smoothstep(r, R + low - 5, R + low + 5);
+    u.uFadeOn.value = u.uDeck.value ? 0 : 1 - THREE.MathUtils.smoothstep(r, R + low - 5, R + low + 5); // (the overcast: unbroken to the horizon)
+    const order = orders[u.uDeck.value], fresh = geometry.instanceCount !== order.length;
+    geometry.instanceCount = order.length;
     // Far to near: the camera, turned back into the clouds' own (unturned) frame.
     wind.cam.copy(camera.position).applyQuaternion(wind.q.invert());
     // (Sorted again only once the camera has moved a metre among them, or a fifth of a second on: the
     // order hardly changes from frame to frame, and sorting them all each frame cost: user 2026-12-22, speed.)
     wind.since += dt;
-    if (wind.cam.distanceToSquared(wind.sorted) < 1 && wind.since < 0.2) return;
+    if (!fresh && wind.cam.distanceToSquared(wind.sorted) < 1 && wind.since < 0.2) return;
     wind.sorted.copy(wind.cam);
     wind.since = 0;
     const cx = wind.cam.x, cy = wind.cam.y, cz = wind.cam.z, P = src.pos;
-    for (let i = 0; i < puffs.length; i++) {
+    for (let i = 0; i < order.length; i++) {
       const dx = P[i * 3] - cx, dy = P[i * 3 + 1] - cy, dz = P[i * 3 + 2] - cz;
       keys[i] = dx * dx + dy * dy + dz * dz;
     }

@@ -4,7 +4,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOONS, nearestMoon, rng, randomUnit, WORLDS, WORLD_B, WORLD_C, nearestPortal } from './world.js';
+import { SUN_DIR, sunDirectionAt, WORLD_TIME, PLANET_RADIUS, SEA, PLANET, MOONS, nearestMoon, rng, randomUnit, WORLDS, WORLD_B, WORLD_C, WORLD_D, nearestPortal } from './world.js';
+import { deckCover, DECK_HAZE, DECK_LIGHT } from './overcast.js';
 import { GLOW } from './glow.js';
 import { WEATHER, rainAt } from './weather.js';
 
@@ -445,6 +446,13 @@ export default function Sky() {
     hemi.current.position.copy(up);
     hemi.current.groundColor.copy(GROUND_BOUNCE).multiplyScalar(0.15 + 0.85 * day).lerp(SUN_GOLDEN, sunset * 0.15);
     if (rain > 0) hemi.current.color.lerp(tmp.c.copy(OVERCAST).lerp(WHITE, 0.2), rain * 0.7); // flat grey daylight
+    if (w === WORLD_D) { // (the rock planet's cloud deck: dim, cool moonlit light under it: user)
+      const cover = deckCover(pos);
+      sunLight.current.intensity *= 1 - 0.75 * cover;
+      hemi.current.color.lerp(DECK_LIGHT, 0.6 * cover);
+      hemi.current.intensity *= 1 - 0.25 * cover * day;
+      starOpacity.value *= 1 - cover;
+    }
     if (flash > 0) {
       hemi.current.intensity += 2.4 * flash; // the lightning lights everything from above
       hemi.current.color.lerp(FLASH_LIGHT, flash);
@@ -512,6 +520,8 @@ export default function Sky() {
     bolt.age += Math.min(delta, 0.1);
     if (bolt.wait <= 0) strike();
     const flash = (WEATHER.flash = LIGHTNING ? boltGlow(bolt.age) * rain : 0);
+    const deck = WORLDS.cam === WORLD_D ? deckCover(camera.position) : 0; // (the rock planet's overcast: user)
+    if (deck > 0) haze.lerp(tmp.c.copy(DECK_HAZE).multiplyScalar(0.45 + 0.55 * day), 0.85 * deck);
     if (flash > 0) haze.lerp(FLASH_SKY, flash * 0.75);
     // The sky and clouds go the mist's own colour, so far trees and hills fade into it (the sky
     // shader works in display colours, the haze in linear light: convert).
@@ -520,7 +530,7 @@ export default function Sky() {
     skyMaterial.uniforms.uGrey.value.copy(haze).convertLinearToSRGB();
     SKY_NOW.overcast = rain * 0.95;
     SKY_NOW.grey.copy(skyMaterial.uniforms.uGrey.value);
-    starOpacity.value *= 1 - rain;
+    starOpacity.value *= (1 - rain) * (1 - deck);
     fog.color.copy(haze);
     fog.density = 0.0085 * density * (1 + 2.5 * rain);
     // Under the sea surface (and above the seabed): murky blue water.
@@ -536,6 +546,8 @@ export default function Sky() {
     // Behind the cloud: no disc, no glare.
     sunMaterial.uniforms.uTint.value.multiplyScalar(1 - rain);
     sunMaterial.uniforms.uLook.value *= 1 - rain;
+    sunMaterial.uniforms.uTint.value.multiplyScalar(1 - deck);
+    sunMaterial.uniforms.uLook.value *= 1 - deck;
     lightAt(camera.position, WORLDS.cam, camera);
   });
 

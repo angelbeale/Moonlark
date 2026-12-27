@@ -21,6 +21,8 @@ import { PLANET, WORLDS, WORLD_D, WORLD_TIME, rng } from './world.js';
 import { THREAT } from './threats.js';
 
 const URL = `${import.meta.env.BASE_URL}models/mosasaur.glb`;
+/** Where it is, for the fish to flee (FishSchools.jsx). */
+export const MOSA = { M: null };
 const SIZE = 1.8; // its model is 12.7 m long: about 23 m (user: twice as big, then 25% smaller)
 const DEEP_MIN = 5.5; // m of water it keeps to (its body ~3.3 m deep)
 const TIDE_AHEAD = 20; // s: water still that deep this far ahead in the tide
@@ -385,6 +387,7 @@ export default function Mosasaur() {
       cue: null, addCue: null, busy: null, emoteT: between(EMOTE_EVERY), snapT: 0, turnTo: new THREE.Vector3(), turnRate: 0,
     };
     if (new URLSearchParams(location.search).has('debug')) window.mosasaur = M; // (for tests)
+    MOSA.M = M;
     return M;
   }, []);
   useEffect(() => () => { if (THREAT.mouth.owner === M) THREAT.mouth.active = false; }, [M]);
