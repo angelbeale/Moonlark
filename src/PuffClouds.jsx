@@ -612,7 +612,18 @@ export default function PuffClouds() {
       const dx = P[i * 3] - cx, dy = P[i * 3 + 1] - cy, dz = P[i * 3 + 2] - cz;
       keys[i] = dx * dx + dy * dy + dz * dz;
     }
-    order.sort((a, b) => keys[b] - keys[a]);
+    // (Far to near by insertion, from last time's order: nearly in order already, so a few swaps, where a
+    // full sort each time cost (2026-12-26, speed). The same order either way. Far out of order (the first
+    // time, or after a jump): a full sort.)
+    let moves = 0;
+    const most = order.length * 6;
+    for (let j = 1; j < order.length && moves <= most; j++) {
+      const i = order[j], k = keys[i];
+      let m = j - 1;
+      while (m >= 0 && keys[order[m]] < k) { order[m + 1] = order[m]; m--; moves++; }
+      order[m + 1] = i;
+    }
+    if (moves > most) order.sort((a, b) => keys[b] - keys[a]);
     const ap = geometry.attributes.iPos.array, ac = geometry.attributes.iCentre.array, ad = geometry.attributes.iData.array;
     for (let j = 0; j < order.length; j++) {
       const i = order[j];

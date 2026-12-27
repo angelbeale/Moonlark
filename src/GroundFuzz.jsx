@@ -15,6 +15,7 @@ import { PLANET, SEA, rng, WORLD_A } from './world.js';
 import { PLANET_TERRAIN, TERRAIN_OF, PLANET_B, PLANET_C } from './Planet.jsx';
 import { grassChance } from './Grass.jsx';
 import Still from './Still.jsx';
+import { worldShown } from './quality.js';
 
 const LAYERS = 14;
 const HEIGHT = 0.24; // m: the fuzz's full height
@@ -231,8 +232,9 @@ function setLayers(g, n) {
 }
 
 /** Draw patches (makePatches) of fur, only those near the camera. */
-function FuzzPatches({ patches, material }) {
+function FuzzPatches({ patches, material, world = null }) {
   const refs = useRef([]);
+  const tick = useRef(0);
   const centres = useMemo(() => patches.map(() => new THREE.Vector3()), [patches]);
   const known = useRef(-1);
   useFrame(({ camera }, dt) => {
@@ -240,11 +242,14 @@ function FuzzPatches({ patches, material }) {
     // (The patches' centres in the world, worked out again only when they've moved: a moon's fur moves with its moon.)
     const v = refs.current[0]?.parent?.userData.still?.v ?? -1, again = v !== known.current || v < 0;
     known.current = v;
-    for (let i = 0; i < patches.length; i++) {
+    if (again) for (let i = 0; i < patches.length; i++) { const mesh = refs.current[i]; if (mesh) centres[i].copy(patches[i].boundingSphere.center).applyMatrix4(mesh.matrixWorld); }
+    // (A planet's not on the screen: left as it is. On it, half the patches each frame, by turns (2026-12-26, speed).)
+    if (world && !worldShown(world)) return;
+    const half = ++tick.current & 1;
+    for (let i = half; i < patches.length; i += 2) {
       const mesh = refs.current[i];
       if (!mesh) continue;
       const s = patches[i].boundingSphere, c = centres[i];
-      if (again) c.copy(s.center).applyMatrix4(mesh.matrixWorld);
       // (Only the layers that reach that high at its nearest point: the rest would be thrown away in the shader.)
       const near = 1 - sm(camera.position.distanceTo(c) - s.radius, FADE_START, FADE_END);
       mesh.visible = near > 0;
@@ -268,7 +273,7 @@ export default function GroundFuzz({ world = WORLD_A }) {
     const d = new THREE.Vector3();
     return makePatches(geo, fuzz, (p) => { d.copy(p).normalize(); return `${Math.round(d.x * CELLS)},${Math.round(d.y * CELLS)},${Math.round(d.z * CELLS)}`; });
   }, [home, world]);
-  return <FuzzPatches patches={patches} material={material} />;
+  return <FuzzPatches patches={patches} material={material} world={world} />;
 }
 
 /** A moon's fur: where its ground mesh (island.js islandGeometry) carries a `fuzz` weight (the

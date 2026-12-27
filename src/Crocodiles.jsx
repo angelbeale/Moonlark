@@ -323,7 +323,17 @@ function crocHomes() {
  * water cell's distance to the nearest land; then uphill on that, to the point farthest from every
  * shore (the middle of the cove or lake, not of the open sea beyond).
  */
+// (Each shore spot's answer kept: the same few spots were worked out again and again, 3,700 heights each
+// time, while a crocodile looked for empty water (2026-12-26, speed).)
+const MIDDLES = new WeakMap();
 function toMiddle(spot) {
+  const kept = MIDDLES.get(spot);
+  if (kept && kept.at.equals(spot)) return kept.middle.clone();
+  const middle = findMiddle(spot);
+  MIDDLES.set(spot, { at: spot.clone(), middle: middle.clone() });
+  return middle;
+}
+function findMiddle(spot) {
   const n = 30, size = 2 * n + 1, at = (i, j) => (j + n) * size + (i + n);
   const t1 = new THREE.Vector3(0, 1, 0).cross(spot);
   if (t1.lengthSq() < 1e-6) t1.set(1, 0, 0).cross(spot);

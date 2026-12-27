@@ -19,6 +19,8 @@ import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { PLANET, WORLDS, WORLD_D, WORLD_TIME, rng } from './world.js';
 import { THREAT } from './threats.js';
+import { inView } from './quality.js';
+import { skippable } from './Still.jsx';
 
 const URL = `${import.meta.env.BASE_URL}models/mosasaur.glb`;
 /** Where it is, for the fish to flee (FishSchools.jsx). */
@@ -114,7 +116,7 @@ function makeMoves(root, animations) {
 }
 
 /** Its moves this frame: a move asked for (M.cue) over its swimming, its swimming blended by how it steers. */
-function animate(A, M, dt) {
+function animate(A, M, dt, seen = true) {
   if (M.cue && A.actions[M.cue]) {
     if (A.once && A.once !== M.cue) { if (A.prev) A.actions[A.prev].stop(); A.prev = A.once; A.prevW = A.onceW; }
     A.once = M.cue; A.onceT = 0;
@@ -155,14 +157,14 @@ function animate(A, M, dt) {
     A.sprint[i].setEffectiveTimeScale(THREE.MathUtils.clamp(M.speed / CHASE, 0.7, 1.4));
   }
   A.idle.setEffectiveWeight(base * A.iw);
-  A.mixer.update(dt);
+  if (seen) A.mixer.update(dt);
 }
 
 function Body({ M }) {
   const { scene, animations } = useGLTF(URL);
   const group = useRef();
   const inst = useMemo(() => {
-    const root = cloneSkinned(scene);
+    const root = skippable(cloneSkinned(scene));
     root.scale.setScalar(SIZE);
     root.traverse((o) => { if (o.isMesh) { o.frustumCulled = false; o.castShadow = false; } });
     const A = makeMoves(root, animations);
@@ -176,11 +178,11 @@ function Body({ M }) {
   }, [scene, animations]);
   useEffect(() => () => inst.A.mixer.stopAllAction(), [inst]);
 
-  useFrame((_, rawDt) => {
+  useFrame(({ camera }, rawDt) => {
     const g = group.current;
     if (!g) return;
     const dt = Math.min(rawDt, 0.1);
-    if (WORLDS.bird !== WORLD_D || THREAT.paused) return;
+    if (WORLDS.bird !== WORLD_D || THREAT.paused) { inst.root.userData.skip = true; return; } // (still: its bones not placed again)
     think(M, dt);
     // Placed: its belly at M.pos, facing its heading, pitched with its climb.
     _up.copy(M.pos).normalize();
@@ -189,10 +191,17 @@ function Body({ M }) {
     const left = _c.crossVectors(up, fwd).normalize(); // (the model's +x is its left)
     g.quaternion.setFromRotationMatrix(_m.makeBasis(left, up, fwd)).multiply(_q.setFromAxisAngle(_Z, M.roll)); // (its twist about its length)
     g.position.copy(M.pos).addScaledVector(up, -0.9 * SIZE);
-    animate(inst.A, M, dt);
+    // (Out of sight, and away from the bird: not animated, its bones not placed (2026-12-26, speed). Placed here,
+    // and not again as the scene is drawn.)
+    const seen = M.mode === 'lunge' || M.mode === 'carry' || M.mode === 'tail' || (!!THREAT.player && M.pos.distanceTo(THREAT.player.pos) < 60) || inView(camera, WORLD_D, M.pos, 14);
+    animate(inst.A, M, dt, seen);
+    g.visible = seen;
+    // (Its bones placed here, once: Still.jsx skippable, as the crocodiles'. Unseen, only the model's own place.)
+    inst.root.userData.fresh = false; inst.root.userData.skip = !seen;
     g.updateMatrixWorld(true);
-    // Its jaws and tail: a strike that reaches, or the catch held there.
-    const mouth = inst.head.localToWorld(_d.copy(inst.mouthLocal));
+    if (seen) inst.root.userData.fresh = true;
+    // Its jaws and tail: a strike that reaches, or the catch held there. (Unseen: its head roughly ahead.)
+    const mouth = seen ? inst.head.localToWorld(_d.copy(inst.mouthLocal)) : _d.copy(M.pos).addScaledVector(fwd, 10);
     M.mouth.copy(mouth);
     const s = THREAT.player;
     if (s && !s.broken) {

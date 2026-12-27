@@ -10,6 +10,8 @@ export const LIGHT = q.has('phone') || (!q.has('full') && TOUCH.device);
 
 // What an opening's window shows this frame (Portal.jsx): the world seen through it, and its view.
 export const PORTAL_VIEW = { world: null, frustum: new THREE.Frustum(), t: -1e9 };
+/** Whether anything of world w may be on the screen: the camera's world, or seen through an opening just now. */
+export const worldShown = (w) => w === WORLDS.cam || (PORTAL_VIEW.world === w && performance.now() - PORTAL_VIEW.t < 250);
 
 const fr = new THREE.Frustum(), m = new THREE.Matrix4(), sph = new THREE.Sphere();
 /**

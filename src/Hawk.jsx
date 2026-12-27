@@ -35,6 +35,8 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 // animations, web-sized textures).
 const MODEL_URL = `${import.meta.env.BASE_URL}models/eagle.glb`;
 import { PLANET, SEA, SUN_DIR, WORLD_TIME, rng, inMoonBeam, nearestMoon, WORLDS, WORLD_A } from './world.js';
+import { inView } from './quality.js';
+import { skippable } from './Still.jsx';
 import { GLOW } from './glow.js';
 import { THREAT } from './threats.js';
 import { COLLIDERS } from './flora.js';
@@ -1717,7 +1719,7 @@ function HawkModel() {
   const { scene, animations } = useGLTF(MODEL_URL);
   const group = useRef();
   const inst = useMemo(() => {
-    const model = cloneSkinned(scene);
+    const model = skippable(cloneSkinned(scene));
     model.traverse((o) => {
       if (!o.isMesh) return;
       o.frustumCulled = false;
@@ -1781,7 +1783,7 @@ function HawkModel() {
     }
     if (THREAT.paused) return;
     // No hawk in the new world (user): it waits, as it was, while the bird is there.
-    if (WORLDS.bird !== WORLD_A) { THREAT.hawkNear = 0; THREAT.hawkEdge.a = 0; return; }
+    if (WORLDS.bird !== WORLD_A) { THREAT.hawkNear = 0; THREAT.hawkEdge.a = 0; inst.model.userData.skip = true; return; } // (still: its bones not placed again)
     H.cam.copy(camera.position);
     H.camRight.setFromMatrixColumn(camera.matrixWorld, 0);
     const dt = Math.min(frameDt, 0.1);
@@ -1917,13 +1919,20 @@ function HawkModel() {
     if (want === 'strike') a.time = H.strikeP * ATTACK_REACH;
     if (want === 'landing') a.time = Math.min(H.shore.landT, LAND_TIME);
     if (inst.crumpled) inst.wings.forEach((w) => w.bone.quaternion.copy(w.was));
-    inst.mixer.update(dt);
+    // (Out of sight, and away from the bird: not animated, its bones not placed (2026-12-26, speed). Placed here,
+    // and not again as the scene is drawn.)
+    const seen = grounded || grabbing || H.mode === 'carry' || H.mode === 'strike' || H.mode === 'stoop' || H.mode === 'swoop' || H.mode === 'reel' || (!!B && H.pos.distanceTo(B.pos) < 60) || inView(camera, WORLD_A, H.pos, 12);
+    if (seen) inst.mixer.update(dt);
     // A struck wing, folding up.
     inst.crumpled = H.crumple[0] > 0.01 || H.crumple[1] > 0.01;
     if (inst.crumpled) inst.wings.forEach((w) => { w.was.copy(w.bone.quaternion); w.bone.quaternion.slerp(w.folded, H.crumple[w.k]); });
 
     // Where its talons are now (for the strike, and to hold the catch).
+    g.visible = seen;
+    // (Its bones placed here, once: Still.jsx skippable, as the crocodiles'. Unseen, only the model's own place.)
+    inst.model.userData.fresh = false; inst.model.userData.skip = !seen;
     g.updateMatrixWorld(true);
+    if (seen) inst.model.userData.fresh = true;
     divebombed(g, inst, dt);
     // How hard its wings are pushing down (-1 … 1): a laden hawk rises on each downstroke.
     if (inst.wing && dt > 1e-4) {

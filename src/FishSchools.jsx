@@ -12,7 +12,7 @@ import { THREAT } from './threats.js';
 import { MOSA } from './Mosasaur.jsx';
 import { LIGHT } from './quality.js';
 
-const SCHOOLS = 7, PER = LIGHT ? 150 : 250; // (user: much bigger schools; phones fewer)
+const SCHOOLS = 7, PER = LIGHT ? 120 : 250; // (user: much bigger schools; phones fewer (2026-12-26: fewer still, for speed))
 const LEN = 0.5; // m: a sardine's, as big again as the bird is (Bird.jsx SCALE 3), and a little more (user)
 const DEEP_MIN = 2.5; // m of water a school keeps to, now and TIDE_AHEAD s on
 const TIDE_AHEAD = 20;
@@ -32,6 +32,7 @@ const depthAt = (d, t = WORLD_TIME.t) => seaAt(d, t) - W.height(d);
 const wetAt = (d) => (W.tide ? Math.min(depthAt(d), depthAt(d, WORLD_TIME.t + TIDE_AHEAD)) : depthAt(d));
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3(), _up = new THREE.Vector3();
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _x = new THREE.Vector3(), _z = new THREE.Vector3();
+const _view = new THREE.Frustum(), _pv = new THREE.Matrix4(), _ball = new THREE.Sphere();
 const ahead = (p, h, dist, out) => out.copy(p).normalize().multiplyScalar(R).addScaledVector(h, dist).normalize();
 
 /** The fish: a slim body, deeper than wide, a forked tail, a fin on its back; dark blue-green above, silver below. */
@@ -143,26 +144,37 @@ function band(d) {
 
 /** A school's fish, a step on: toward its middle, its way, apart from close fellows (found by cells of
  * NEAR), from danger fast; kept in the water's band there. */
-const _cells = new Map();
-function stepFish(S, dt, threats) {
-  const lo = S.lo, hi = S.hi, F = S.fish;
-  _cells.clear();
-  const key = (p) => (Math.floor(p.x / NEAR) * 73856093) ^ (Math.floor(p.y / NEAR) * 19349663) ^ (Math.floor(p.z / NEAR) * 83492791);
-  for (const f of F) { const k = key(f.pos); let c = _cells.get(k); if (!c) _cells.set(k, (c = [])); c.push(f); }
-  for (const f of F) {
-    const steer = _a.subVectors(S.mid, f.pos).multiplyScalar(0.9 / SPREAD);
-    steer.addScaledVector(S.heading, S.speed * 0.8).addScaledVector(f.vel, -0.8);
-    { const r = f.pos.length(); steer.addScaledVector(_up.copy(f.pos).divideScalar(r), ((lo + hi) / 2 - r) * 0.8); } // (toward the band's middle: held only at its edges, they lay in two flat sheets there)
-    const cx = Math.floor(f.pos.x / NEAR), cy = Math.floor(f.pos.y / NEAR), cz = Math.floor(f.pos.z / NEAR);
-    for (let ix = -1; ix <= 1; ix++) for (let iy = -1; iy <= 1; iy++) for (let iz = -1; iz <= 1; iz++) {
-      const c = _cells.get(((cx + ix) * 73856093) ^ ((cy + iy) * 19349663) ^ ((cz + iz) * 83492791));
-      if (!c) continue;
-      for (const o of c) {
-        if (o === f) continue;
-        const dx = f.pos.x - o.pos.x, dy = f.pos.y - o.pos.y, dz = f.pos.z - o.pos.z, q = dx * dx + dy * dy + dz * dz;
-        if (q < NEAR * NEAR && q > 1e-6) { const l = Math.sqrt(q), w = ((NEAR - l) / NEAR) * 6 / l; steer.x += dx * w; steer.y += dy * w; steer.z += dz * w; }
+// (Cells of NEAR, hashed into a fixed table: fish i's next in its cell's list is _next[i]. Speed, 2026-12-26: a Map of arrays
+// made each step was most of the fish's cost.)
+const HASH = 4096, _head = new Int32Array(HASH), _next = new Int32Array(SCHOOLS * PER), _seen = new Int32Array(27);
+const cellOf = (x, y, z) => ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) & (HASH - 1);
+/** part, phase: only fish phase, phase + part, ... look for close fellows this step; the rest keep the push they found last. */
+function stepFish(S, dt, threats, part = 1, phase = 0) {
+  const lo = S.lo, hi = S.hi, F = S.fish, n = F.length;
+  _head.fill(-1);
+  for (let i = 0; i < n; i++) { const p = F[i].pos, h = cellOf(Math.floor(p.x / NEAR), Math.floor(p.y / NEAR), Math.floor(p.z / NEAR)); _next[i] = _head[h]; _head[h] = i; }
+  for (let i = 0; i < n; i++) {
+    const f = F[i];
+    if (i % part === phase) {
+      const push = f.push.set(0, 0, 0);
+      const cx = Math.floor(f.pos.x / NEAR), cy = Math.floor(f.pos.y / NEAR), cz = Math.floor(f.pos.z / NEAR);
+      let ns = 0;
+      for (let ix = -1; ix <= 1; ix++) for (let iy = -1; iy <= 1; iy++) for (let iz = -1; iz <= 1; iz++) {
+        const h = cellOf(cx + ix, cy + iy, cz + iz);
+        let dup = false;
+        for (let j = 0; j < ns; j++) if (_seen[j] === h) { dup = true; break; }
+        if (dup) continue;
+        _seen[ns++] = h;
+        for (let o = _head[h]; o >= 0; o = _next[o]) {
+          if (o === i) continue;
+          const op = F[o].pos, dx = f.pos.x - op.x, dy = f.pos.y - op.y, dz = f.pos.z - op.z, q = dx * dx + dy * dy + dz * dz;
+          if (q < NEAR * NEAR && q > 1e-6) { const l = Math.sqrt(q), w = ((NEAR - l) / NEAR) * 6 / l; push.x += dx * w; push.y += dy * w; push.z += dz * w; }
+        }
       }
     }
+    const steer = _a.subVectors(S.mid, f.pos).multiplyScalar(0.9 / SPREAD);
+    steer.addScaledVector(S.heading, S.speed * 0.8).addScaledVector(f.vel, -0.8).add(f.push);
+    { const r = f.pos.length(); steer.addScaledVector(_up.copy(f.pos).divideScalar(r), ((lo + hi) / 2 - r) * 0.8); } // (toward the band's middle: held only at its edges, they lay in two flat sheets there)
     let scare = 0;
     for (const [p, reach] of threats) {
       const dd = f.pos.distanceTo(p);
@@ -202,7 +214,7 @@ export default function FishSchools({ world = WORLD_D, tide }) {
       const fish = Array.from({ length: PER }, () => {
         const a = Math.random() * Math.PI * 2, rr = SPREAD * Math.sqrt(Math.random());
         const pos = mid.clone().addScaledVector(heading, Math.cos(a) * rr).addScaledVector(side, Math.sin(a) * rr).addScaledVector(d, (Math.random() - 0.5) * (hi - lo));
-        return { pos, vel: heading.clone().multiplyScalar(CRUISE), fright: 0 };
+        return { pos, vel: heading.clone().multiplyScalar(CRUISE), fright: 0, push: new THREE.Vector3() };
       });
       const S = { mid, heading, speed: CRUISE, wander: r() * 6, turn: 0, fish, fright: 0, away: new THREE.Vector3(), lo, hi, tick: 0, owed: 0 };
       for (let i = 0; i < 12; i++) stepFish(S, 0.15, []); // (a couple of seconds' swimming: settled, before they're seen; few steps, for the load time)
@@ -221,6 +233,7 @@ export default function FishSchools({ world = WORLD_D, tide }) {
 
   useFrame(({ camera }, rawDt) => {
     const m = mesh.current;
+    _view.setFromProjectionMatrix(_pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     if (!m) return;
     const dt = Math.min(rawDt, 0.05);
     m.visible = !window.fishOff; // (tests: their cost)
@@ -256,14 +269,24 @@ export default function FishSchools({ world = WORLD_D, tide }) {
       const moved = was.subVectors(S.mid, was);
       // Its fish: near the camera each frame; farther, in sight, every few frames; out of sight, carried along.
       const dist = camera.position.distanceTo(S.mid), seen = dist < 400;
+      const inView = seen && _view.intersectsSphere(_ball.set(S.mid, SPREAD * 2 + 6));
       S.owed += dt;
-      if (dist < ACTIVE || (seen && ++S.tick % MID_EVERY === 0)) {
+      ++S.tick;
+      // (In view and near: each frame, half its fish looking for close fellows by turns. Near but out of view, or far: every few.)
+      if ((dist < ACTIVE && inView) || (seen && S.tick % MID_EVERY === 0)) {
         const threats = [];
         if (s && WORLDS.bird === world && !s.broken) threats.push([s.pos, BIRD_FRIGHT]);
         if (M && world === WORLD_D && WORLDS.bird === world) threats.push([M.pos, MOSA_FRIGHT]);
-        stepFish(S, Math.min(S.owed, 0.15), threats);
+        stepFish(S, Math.min(S.owed, 0.15), threats, 2, S.tick & 1);
         S.owed = 0;
       } else if (!seen) { for (const f of S.fish) f.pos.add(moved); S.owed = 0; }
+      // (Placed only in view; out of sight, hidden once.)
+      if (!inView) {
+        if (!seen && !S.hidden) { _m.makeScale(0, 0, 0); for (let i = 0; i < PER; i++) m.setMatrixAt(k + i, _m); S.hidden = true; }
+        k += PER;
+        continue;
+      }
+      S.hidden = false;
       for (let i = 0; i < PER; i++) {
         const f = S.fish[i];
         // Placed: nose along its way (levelled a little), back to the sky.
@@ -274,7 +297,7 @@ export default function FishSchools({ world = WORLD_D, tide }) {
         _x.crossVectors(_up, _z).normalize();
         _a.crossVectors(_z, _x);
         _m.makeBasis(_x, _a, _z).setPosition(f.pos);
-        m.setMatrixAt(k++, seen ? _m : _m.makeScale(0, 0, 0));
+        m.setMatrixAt(k++, _m);
       }
     }
     m.instanceMatrix.needsUpdate = true;

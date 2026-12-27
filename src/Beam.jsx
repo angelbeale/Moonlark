@@ -6,7 +6,8 @@
 import { useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { islandToWorld, PLANET_RADIUS, SEA, MOON } from './world.js';
+import { islandToWorld, PLANET_RADIUS, SEA, MOON, moonsOf, WORLD_A, WORLD_B, WORLD_C } from './world.js';
+import { worldShown } from './quality.js';
 
 const N = 200; // points round the rim
 const STRENGTH = 0.011; // overall brightness: very faint
@@ -73,7 +74,9 @@ export default function Beam({ moon = MOON }) {
 
   const top = useMemo(() => Array.from({ length: N }, () => new THREE.Vector3()), []);
   const tmp = useMemo(() => ({ a: new THREE.Vector3(), b: new THREE.Vector3(), t: new THREE.Vector3(), n: new THREE.Vector3() }), []);
+  const world = useMemo(() => [WORLD_A, WORLD_B, WORLD_C].find((w) => moonsOf(w).includes(moon)) ?? null, [moon]);
   useFrame(() => {
+    if (world && !worldShown(world)) return; // (its world not on the screen: left as it is (2026-12-26, speed))
     // The rim where the island is now, and straight below it toward the planet's centre, on the ground.
     for (let i = 0; i < N; i++) islandToWorld(rim[i], top[i], true, moon);
     const pos = geometry.attributes.position.array;

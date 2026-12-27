@@ -7,7 +7,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { PLANET, CRATERS, rng, WORLD_A, SEA } from './world.js';
 import { grassPatches, isleGrass, grassChance, grassRegion, STRIDE } from './grassPlaces.js';
-import { LIGHT } from './quality.js';
+import { LIGHT, worldShown } from './quality.js';
 import { WATER_SEEN } from './groundColor.js';
 import Still from './Still.jsx';
 
@@ -251,6 +251,7 @@ export default function Grass({ world = WORLD_A, isle = null }) {
     });
   }, [world, isle]);
   const meshes = useRef([]);
+  const tick = useRef(0);
   const setters = useMemo(() => patches.map((_, i) => (m) => (meshes.current[i] = m)), [patches]);
   // (The marsh's, everywhere: put up STAGGER patches a frame, not all at once (a 2 s freeze on a phone).)
   const [shown, setShown] = useState(marsh && !isle ? 0 : Infinity);
@@ -259,9 +260,13 @@ export default function Grass({ world = WORLD_A, isle = null }) {
   useFrame(({ clock, camera }, dt) => {
     if (home && !isle) updateGrassEnemies(Math.min(dt, 0.1), camera.position);
     material.userData.time.value = clock.elapsedTime;
+    // (Its world not on the screen: left as it is. On it, half its patches thinned for their distance each
+    // frame, by turns (2026-12-26, speed).)
+    if (!worldShown(world)) return;
+    const half = ++tick.current & 1;
     patches.forEach((p, i) => {
       const mesh = meshes.current[i];
-      if (!mesh) return;
+      if (!mesh || (i & 1) !== half) return;
       const d = Math.max(0, camera.position.distanceTo(p.centre) - p.radius); // (its nearest point)
       const k = Math.min(1, grassDensity(d) * (1 + GRASS_FADE));
       mesh.count = Math.min(p.n, Math.ceil(p.n * k));

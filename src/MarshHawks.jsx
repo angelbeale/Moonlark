@@ -13,6 +13,8 @@ import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { PLANET, SEA, rng, WORLDS, WORLD_C } from './world.js';
+import { inView } from './quality.js';
+import { skippable } from './Still.jsx';
 import { THREAT } from './threats.js';
 import { emitImpact } from './Feathers.jsx';
 
@@ -53,7 +55,7 @@ function OneHawk({ seed }) {
   const h = useMemo(() => {
     for (const t of [bodyTex, featherTex]) { t.flipY = false; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; t.needsUpdate = true; } // (as the model's own were)
     const r = rng(seed);
-    const model = cloneSkinned(scene);
+    const model = skippable(cloneSkinned(scene));
     model.traverse((o) => {
       if (!o.isMesh) return;
       o.frustumCulled = false;
@@ -84,7 +86,7 @@ function OneHawk({ seed }) {
     return () => window.marshHawks.splice(window.marshHawks.indexOf(h), 1);
   }, [h]);
 
-  useFrame((_, delta) => {
+  useFrame(({ camera }, delta) => {
     const dt = Math.min(delta, 0.1), g = group.current;
     if (!g) return;
     // The circle's middle wanders (turning about an axis that itself turns slowly).
@@ -177,7 +179,11 @@ function OneHawk({ seed }) {
       to.reset().play();
       from.crossFadeTo(to, 0.5, false);
     }
-    h.mixer.update(dt);
+    // (Out of sight: not animated, nor placed or drawn (2026-12-26, speed).)
+    const seen = inView(camera, WORLD_C, h.pos, 12);
+    g.visible = seen;
+    h.model.userData.skip = !seen;
+    if (seen) h.mixer.update(dt);
   });
 
   return (

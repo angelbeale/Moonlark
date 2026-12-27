@@ -55,9 +55,47 @@ function worldMatrix(R, out) {
   return out.multiplyMatrices(bodyM.compose(R.body.center, R.body.quat, one), R.local);
 }
 
+// (The planet's rocks by cells GRID m wide: looked for only in the cells round p (2026-12-26, speed: all of
+// them were looked over each frame). Moon rocks, few and moving, always.)
+const GRID = 24, GRIDS = new WeakMap(), cand = [];
+const cellKey = (x, y, z) => (x + 512) * 1048576 + (y + 512) * 1024 + (z + 512);
+function gridOf(list) {
+  let g = GRIDS.get(list);
+  if (g) return g;
+  g = { cells: new Map(), big: 0, moons: [] };
+  list.forEach((R, i) => {
+    if (R.body !== PLANET) { g.moons.push(i); return; }
+    g.big = Math.max(g.big, R.size);
+    const k = cellKey(Math.floor(R.centre.x / GRID), Math.floor(R.centre.y / GRID), Math.floor(R.centre.z / GRID));
+    if (!g.cells.has(k)) g.cells.set(k, []);
+    g.cells.get(k).push(i);
+  });
+  GRIDS.set(list, g);
+  return g;
+}
+
 /** The rocks (of world w: the bird's unless given) whose bounding sphere comes within `pad` of p. Calls fn(rock) for each. */
 export function rocksNear(p, pad, fn, w) {
-  for (const R of rocks(w)) {
+  const list = rocks(w), g = gridOf(list), span = Math.ceil((g.big + pad) / GRID);
+  if (span <= 4) {
+    cand.length = 0;
+    const cx = Math.floor(p.x / GRID), cy = Math.floor(p.y / GRID), cz = Math.floor(p.z / GRID);
+    for (let x = cx - span; x <= cx + span; x++) for (let y = cy - span; y <= cy + span; y++) for (let z = cz - span; z <= cz + span; z++) {
+      const c = g.cells.get(cellKey(x, y, z));
+      if (c) for (const i of c) cand.push(i);
+    }
+    for (const i of g.moons) cand.push(i);
+    cand.sort((a, b) => a - b); // (in the list's order, as before)
+    for (const i of cand.slice()) {
+      const R = list[i];
+      if (R.body === PLANET) cW.copy(R.centre);
+      else cW.copy(R.centre).applyQuaternion(R.body.quat).add(R.body.center);
+      const reach = R.size + pad;
+      if (cW.distanceToSquared(p) < reach * reach) fn(R, cW);
+    }
+    return;
+  }
+  for (const R of list) {
     if (R.body === PLANET) cW.copy(R.centre);
     else cW.copy(R.centre).applyQuaternion(R.body.quat).add(R.body.center);
     const reach = R.size + pad;

@@ -36,6 +36,12 @@ function nearPlaneAt(cam, n, p, plane, clip, q) {
   e[2] = clip.x; e[6] = clip.y; e[10] = clip.z + 1; e[14] = clip.w;
   cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
 }
+// (Farther than SKY_ONLY m from the opening, from the air: in the window, not the other world but this one's own
+// sky, drawn as it is (clouds moving and all) from the other opening's place, and tinted for the world it
+// leads to (user 2026-12-26: speed; the ocean world, seen from the first, orange). Nearer, the live view.)
+const SKY_ONLY = 60;
+// (Washed over its light and shade: its brightness, in this colour, so much (a blue sky turns orange).)
+const SKY_TINT = { AB: { colour: new THREE.Color(1.0, 0.5, 0.18), amount: 0.8 } };
 const RINGS = 40, AROUND = 160;
 
 /** The lip: from just under the plane at the waist, up and out to the lip ring; facing the water. */
@@ -142,9 +148,9 @@ export default function Portal({ portal: P, material, colorFn, isleColorFn = col
   const it = useMemo(() => {
     const target = (TARGET ??= new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType }));
     const windowMat = new THREE.ShaderMaterial({
-      uniforms: { uTex: { value: target.texture }, uRes: { value: new THREE.Vector2(1, 1) }, uMix: { value: 0 }, uPatch: { value: new THREE.Color() }, uMurk: { value: 0 } },
+      uniforms: { uTex: { value: target.texture }, uRes: { value: new THREE.Vector2(1, 1) }, uMix: { value: 0 }, uPatch: { value: new THREE.Color() }, uMurk: { value: 0 }, uTint: { value: new THREE.Color(1, 1, 1) }, uTintAmt: { value: 0 } },
       vertexShader: 'void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 ); }',
-      fragmentShader: 'uniform sampler2D uTex; uniform vec2 uRes; uniform float uMix; uniform vec3 uPatch; uniform float uMurk; void main() { vec3 c = uPatch; if ( uMix > 0.0 ) c = mix( c, texture2D( uTex, gl_FragCoord.xy / uRes ).rgb, uMix ); c = mix( c, vec3( 0.004, 0.016, 0.03 ), uMurk ); gl_FragColor = vec4( c, 1.0 ); }', // (uMurk: a tide world's, seen from over its water: user 2026-12-26)
+      fragmentShader: 'uniform sampler2D uTex; uniform vec2 uRes; uniform float uMix; uniform vec3 uPatch; uniform float uMurk; uniform vec3 uTint; uniform float uTintAmt; void main() { vec3 c = uPatch; if ( uMix > 0.0 ) { vec3 t = texture2D( uTex, gl_FragCoord.xy / uRes ).rgb; t = mix( t, dot( t, vec3( 0.299, 0.587, 0.114 ) ) * 2.2 * uTint, uTintAmt ); c = mix( c, t, uMix ); } c = mix( c, vec3( 0.004, 0.016, 0.03 ), uMurk ); gl_FragColor = vec4( c, 1.0 ); }', // (uMurk: a tide world's, seen from over its water: user 2026-12-26)
       side: THREE.DoubleSide,
       toneMapped: false,
     });
@@ -231,6 +237,12 @@ export default function Portal({ portal: P, material, colorFn, isleColorFn = col
     const pc = it.windowMat.uniforms.uPatch.value.copy(ZENITH_NIGHT).lerp(ZENITH_DAY, day);
     pc.setRGB(pc.r ** 2.2 * PATCH_GLOW, pc.g ** 2.2 * PATCH_GLOW, pc.b ** 2.2 * PATCH_GLOW);
     // The live view over it: fading in with nearness, and in time once it's on (not all at once).
+    // (This world's sky only, from far off in the air; changing over, faded in afresh from the glowing patch.)
+    const skyOnly = !window.portalLive && dist > (window.portalSkyFrom ?? SKY_ONLY) && camera.position.length() > PLANET.radius + SEA + 2;
+    if (skyOnly !== it.skyOnly) { it.skyOnly = skyOnly; it.mix = 0; }
+    const tint = skyOnly ? SKY_TINT[P.world.key + P.other.world.key] : null;
+    if (tint) it.windowMat.uniforms.uTint.value.copy(tint.colour);
+    it.windowMat.uniforms.uTintAmt.value = tint ? tint.amount : 0;
     const want = near ? 1 - THREE.MathUtils.smoothstep(dist, FADE_FROM, window.portalNear ?? FAR) : 0;
     it.mix = near ? Math.min(want, it.mix + Math.min(delta, 0.1) / FADE_IN) : 0;
     it.windowMat.uniforms.uMix.value = it.mix;
@@ -247,7 +259,7 @@ export default function Portal({ portal: P, material, colorFn, isleColorFn = col
     cam.copy(camera, false);
     cam.matrixAutoUpdate = false; cam.matrixWorldAutoUpdate = false; // (copy turns these back on: three would place it where the real camera is)
     cam.matrixWorld.multiplyMatrices(P.mat, camera.matrixWorld);
-    cam.layers.mask = 1 | (1 << P.other.world.layer);
+    cam.layers.mask = it.skyOnly ? 1 : 1 | (1 << P.other.world.layer); // (the sky alone: what's on no world's layer)
     cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
     // (Where the window falls on the screen: only that is drawn, a view narrowed to it.)
     const W = it.size.x, H = it.size.y;
@@ -272,37 +284,50 @@ export default function Portal({ portal: P, material, colorFn, isleColorFn = col
     it.target.scissorTest = true;
     // Its near plane: the other opening's plane (what's past it there is that world's far side, not this view's).
     nearPlaneAt(cam, P.other.u, P.other.C, it.plane, it.clip, it.q);
-    PORTAL_VIEW.world = P.other.world; PORTAL_VIEW.t = performance.now(); // (what it sees: quality.js inView)
+    if (!it.skyOnly) { PORTAL_VIEW.world = P.other.world; PORTAL_VIEW.t = performance.now(); } // (what it sees: quality.js inView)
     PORTAL_VIEW.frustum.setFromProjectionMatrix(it.m.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
     // (Not in its own view: the window, and what's drawn for the real camera's sky alone. Under the
     // water, nothing the fog doesn't reach either (the sky, sun and stars): the far side fades into
     // the murk, as all round it does; seen through the window the sky would give the trick away.)
     d.visible = false;
     it.hidden.length = 0;
-    const under = !!window.portalMurk && !!scene.fog && camera.position.length() < PLANET.radius + SEA; // (user: the window drawn as this side is, sky and all, so it doesn't turn murky going under; portalMurk: the old way, for tests)
+    const skyView = it.skyOnly;
+    const under = !skyView && !!window.portalMurk && !!scene.fog && camera.position.length() < PLANET.radius + SEA; // (user: the window drawn as this side is, sky and all, so it doesn't turn murky going under; portalMurk: the old way, for tests)
     const plain = dist > (window.portalPlain ?? PLAIN) && !window.portalFullFar, only = 1 << P.other.world.layer;
-    scene.traverseVisible((o) => { if (o.userData.portalHide || (plain && o.isInstancedMesh && o.layers.mask === only) || (under && o.material && !Array.isArray(o.material) && !o.material.fog)) it.hidden.push(o); });
+    // (The sky alone: only what's kept out of every view through, found now and then, not the whole scene looked over each frame.)
+    if (skyView) {
+      if (!it.keptOut || ++it.keptOutAge > 120) { it.keptOut = []; it.keptOutAge = 0; scene.traverse((o) => { if (o.userData.portalHide) it.keptOut.push(o); }); }
+      for (const o of it.keptOut) if (o.visible) it.hidden.push(o);
+    } else scene.traverseVisible((o) => { if (o.userData.portalHide || (plain && o.isInstancedMesh && o.layers.mask === only) || (under && o.material && !Array.isArray(o.material) && !o.material.fog)) it.hidden.push(o); });
     const background = scene.background;
     if (under) scene.background = scene.fog.color;
     // (The far side's own water: the view through, from under the water there, as murky as it is there
     // and in its colour (its time of day), so the camera coming through finds it as it was in the window.)
     const fog = scene.fog, fogWas = fog && it.fogWas.copy(fog.color), densityWas = fog && fog.density;
     const camThere = it.camThere.setFromMatrixPosition(cam.matrixWorld);
-    if (fog && inSea(P.other.world, camThere)) fog.density = seaFog(camThere, fog.color);
-    LIGHT_AT.fn?.(camThere, P.other.world, null, cam.matrixWorld); // (and lit by its own sun, under its own sky)
-    WORLDS.drawing = P.other.world; // (its own air's tint: Planet.jsx)
+    if (!skyView) {
+      if (fog && inSea(P.other.world, camThere)) fog.density = seaFog(camThere, fog.color);
+      LIGHT_AT.fn?.(camThere, P.other.world, null, cam.matrixWorld); // (and lit by its own sun, under its own sky)
+      WORLDS.drawing = P.other.world; // (its own air's tint: Planet.jsx)
+    }
     for (const o of it.hidden) o.visible = false;
     const bird = PORTAL_BIRD.obj, birdWas = bird && bird.visible;
-    if (bird) bird.visible = PORTAL_BIRD.past && PORTAL_BIRD.shown; // (the bird once only: world.js PORTAL_BIRD)
+    if (bird) bird.visible = !skyView && PORTAL_BIRD.past && PORTAL_BIRD.shown; // (the bird once only: world.js PORTAL_BIRD)
     const prev = gl.getRenderTarget();
     gl.setRenderTarget(it.target);
     gl.clear();
+    // (Everything where it was last placed: not walked through again to place it all for this view, only
+    // for the camera's own after it (2026-12-26, speed: the scene's placing was a sixth of each frame).)
+    scene.matrixWorldAutoUpdate = false;
     gl.render(scene, cam);
+    scene.matrixWorldAutoUpdate = true;
     gl.setRenderTarget(prev);
     scene.background = background;
     if (fog) { fog.color.copy(fogWas); fog.density = densityWas; }
-    WORLDS.drawing = null;
-    LIGHT_AT.fn?.(camera.position, WORLDS.cam, camera);
+    if (!skyView) {
+      WORLDS.drawing = null;
+      LIGHT_AT.fn?.(camera.position, WORLDS.cam, camera);
+    }
     for (const o of it.hidden) o.visible = true;
     if (bird) bird.visible = birdWas;
     d.visible = true;
