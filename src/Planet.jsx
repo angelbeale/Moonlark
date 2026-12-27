@@ -580,6 +580,9 @@ float wRipple( vec3 p ) {
           diffuseColor.rgb = mix( diffuseColor.rgb, deep, smoothstep( 2.0, 9.0, wPath ) * 0.6 );
           diffuseColor.a = mix( 0.22, 0.95, smoothstep( 0.0, 3.5, wPath ) );
           if ( wCosV > 0.0 ) diffuseColor.a = max( diffuseColor.a, 1.0 - smoothstep( 0.06, 0.32, wCosV ) );
+          ${d ? `// (The rock planet's: solid sooner, looking across it. Its flooded black rock, just under the surface at high
+          // tide, showed through toward the sea's edge as a second horizon under the real one (user 2026-12-27).)
+          if ( wCosV > 0.0 ) diffuseColor.a = max( diffuseColor.a, 1.0 - smoothstep( 0.2, 0.6, wCosV ) );` : ''}
           // Foam: lines of surf lapping at the shore, broken up and drifting.
           // (And round the swimming bird and its wake, as if it were a bit of shore: wake.js.)
           float fDepth = min( min( ${c ? '1e3' : 'wDepth'}, wakeDepth( vPlanetWorld, false, 0.5 ) ), crocWakeDepth( vPlanetWorld, 0.5 ) );

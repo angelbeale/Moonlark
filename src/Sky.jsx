@@ -513,7 +513,7 @@ export default function Sky() {
     haze.copy(NIGHT_HAZE).lerp(worldB ? DAY_HAZE_B : DAY_HAZE, day).lerp(SUNSET_HAZE, sunset * 0.45);
     // The wandering rain (weather.js): overcast, grey and thick with haze.
     const rain = (WEATHER.rain = rainAt(camera.position, WORLD_TIME.t));
-    WEATHER.light = 0.25 + 0.75 * day;
+    WEATHER.light = 0.1 + 0.9 * day; // (the rain's: faint at night, user 2026-12-27: it stood out in the dark (was 0.25 at night))
     if (rain > 0) haze.lerp(tmp.c.copy(RAIN_MIST).multiplyScalar(0.4 + 0.6 * day), rain * 0.9);
     // Lightning (keeps its rhythm everywhere; only seen in the rain).
     bolt.wait -= Math.min(delta, 0.1);

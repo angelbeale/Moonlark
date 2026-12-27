@@ -73,7 +73,7 @@ function makeMaterial() {
       varying float vAlpha;
       void main() {
         if (vAlpha < 0.01) discard;
-        gl_FragColor = vec4(vec3(0.7, 0.74, 0.78) * uLight, vAlpha * 0.2);
+        gl_FragColor = vec4(vec3(0.7, 0.74, 0.78) * uLight, vAlpha * 0.17 * sqrt(uLight)); // (fainter, and fainter still in the dark: user 2026-12-27)
       }`,
   });
 }
