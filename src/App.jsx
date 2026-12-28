@@ -226,28 +226,35 @@ function FlightGuide({ started, paused }) {
  * processor, not the graphics, holds it back, it doesn't); with frames to spare, a step sharper again.
  */
 const DPR_MAX = 1.25, DPR_MIN = 0.7;
+const LATE_MOST = 0.03; // (share of late frames that lowers the sharpness)
+const LATE_CALM = 12; // (s without late frames before it is raised again)
 function AutoQuality({ active }) {
   const setDpr = useThree((s) => s.setDpr);
-  const st = useRef({ t: 0, n: 0, dpr: null, tried: null, hold: 0 });
+  const st = useRef({ t: 0, n: 0, dpr: null, tried: null, hold: 0, dts: [], calm: 0 });
   useFrame((state, dt) => {
     const q = st.current;
     const top = Math.min(window.devicePixelRatio || 1, DPR_MAX);
     q.dpr ??= top;
-    if (!active || dt > 0.5) { q.t = 0; q.n = 0; return; } // (paused, or back from another tab)
+    if (!active || dt > 0.5) { q.t = 0; q.n = 0; q.dts.length = 0; return; } // (paused, or back from another tab)
     q.hold -= dt;
-    q.t += dt; q.n++;
+    q.t += dt; q.n++; q.dts.push(dt);
     if (q.t < 2) return;
     const avg = q.t / q.n;
-    q.t = 0; q.n = 0;
+    // Late frames (user, 2026-12-27: choppy camera on the PC at 60 a second on average): a frame
+    // taking half again the screen's beat or more. A few in a hundred make the view judder.
+    const beat = [...q.dts].sort((a, b) => a - b)[q.dts.length >> 2];
+    const late = q.dts.filter((d) => d > beat * 1.5).length / q.dts.length;
+    q.calm = late < 0.005 ? q.calm + q.t : 0;
+    q.t = 0; q.n = 0; q.dts.length = 0;
     const set = (d) => { q.dpr = d; setDpr(d); COMPOSER.current?.current?.setSize(state.size.width, state.size.height); };
     if (q.tried) { // (the step down just taken: did it help?)
-      if (avg > q.tried.avg * 0.92) { set(q.tried.from); q.hold = 30; } else q.hold = 20;
+      if (avg > q.tried.avg * 0.92 && late > q.tried.late * 0.6) { set(q.tried.from); q.hold = 30; } else q.hold = 20;
       q.tried = null;
       return;
     }
     if (q.hold > 0) return;
-    if (avg > 1 / 30 && q.dpr > DPR_MIN + 0.01) { q.tried = { avg, from: q.dpr }; set(Math.max(DPR_MIN, Math.round((q.dpr - 0.15) * 100) / 100)); }
-    else if (avg < 1 / 55 && q.dpr < top - 0.01) { set(Math.min(top, Math.round((q.dpr + 0.1) * 100) / 100)); q.hold = 6; }
+    if ((avg > 1 / 30 || late > LATE_MOST) && q.dpr > DPR_MIN + 0.01) { q.tried = { avg, late, from: q.dpr }; set(Math.max(DPR_MIN, Math.round((q.dpr - 0.15) * 100) / 100)); }
+    else if (avg < 1 / 55 && q.calm >= LATE_CALM && q.dpr < top - 0.01) { set(Math.min(top, Math.round((q.dpr + 0.1) * 100) / 100)); q.hold = 6; q.calm = 0; }
   });
   return null;
 }

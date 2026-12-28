@@ -176,6 +176,19 @@ void rockGround( inout vec3 col, vec3 p, float dist ) {
 }
 `;
 const TERRAIN_MATERIAL_D = makeTerrainMaterial({}, false, false, true);
+// (Its ground painted with the carpet's rocks past where they're laid (rockPaint, below): the rock planet's own only.)
+const CARPET_C = { value: new THREE.Vector3(1e5, 0, 0) }; // (where the carpet was last laid round: RockCarpet)
+{
+  const own = TERRAIN_MATERIAL_D.onBeforeCompile;
+  TERRAIN_MATERIAL_D.onBeforeCompile = (sh, r) => {
+    own(sh, r);
+    sh.uniforms.uCarpetC = CARPET_C;
+    sh.fragmentShader = sh.fragmentShader
+      .replace('void rockGround(', ROCK_PAINT_GLSL() + '\nvoid rockGround(')
+      .replace('  col = mix( col, col * 0.55, rockWet( p ) ); // (wet: darker)', '  rockPaint( col, p );\n  col = mix( col, col * 0.55, rockWet( p ) ); // (wet: darker)');
+  };
+  TERRAIN_MATERIAL_D.customProgramCacheKey = () => 'terrain-rock-painted';
+}
 // (An island in another world dressed as the rock planet's: wet below that world's own still sea.)
 const TERRAIN_MATERIAL_D_ISLE = makeTerrainMaterial({}, false, false, { uTideC: { value: new THREE.Vector3() }, uTideR: { value: PLANET.radius + SEA } });
 /**
@@ -1122,6 +1135,41 @@ const ROCK_MAT_D = (() => {
 const CARPET_R = LIGHT ? 30 : 42, CARPET_FADE = 10, CARPET_STEP = 4, CARPET_CELL = 2; // m
 const CARPET_PER = LIGHT ? 7 : 11; // rocks to a cell (user: almost no ground showing)
 const CARPET_SIZE = [0.45, 2]; // m across
+// (Rocks whose tops lie deeper than this under the water aren't drawn: the dark water hides them (user 2026-12-27).
+// The tide moves, so the carpet is looked over again every TIDE_RELAY s as well.)
+const DEEP_HIDE = 3, TIDE_RELAY = 3; // m, s
+/*
+ * Past the carpet, its rocks painted on the ground (user 2026-12-27: from afar they were missing, then
+ * appeared): stones about a carpet rock across, each its own shade as they are, dark cracks between, a
+ * little lighter in the middle; fading in over the band where the real ones sink away, and to their
+ * average shade where they'd be smaller than a few pixels.
+ */
+const PAINT_CELL = 0.8; // m
+const ROCK_PAINT_GLSL = () => /* glsl */ `
+uniform vec3 uCarpetC;
+void rockPaint( inout vec3 col, vec3 p ) {
+  float k = smoothstep( ${(CARPET_R - CARPET_FADE).toFixed(1)}, ${(CARPET_R - CARPET_FADE * 0.3).toFixed(1)}, distance( p, uCarpetC ) );
+  if ( k <= 0.0 ) return;
+  float detail = 1.0 - smoothstep( 0.06, 0.3, length( fwidth( p ) ) / ${PAINT_CELL.toFixed(2)} );
+  float shade = 0.74, crack = 1.0, dome = 1.0;
+  if ( detail > 0.0 ) {
+    vec3 q = p / ${PAINT_CELL.toFixed(2)}, i = floor( q ), f = fract( q );
+    float d1 = 8.0, d2 = 8.0, id = 0.0;
+    for ( int x = -1; x <= 1; x++ ) for ( int y = -1; y <= 1; y++ ) for ( int z = -1; z <= 1; z++ ) {
+      vec3 g = vec3( float( x ), float( y ), float( z ) );
+      vec3 o = vec3( sandHash( i + g ), sandHash( i + g + 17.1 ), sandHash( i + g + 31.7 ) );
+      vec3 r = g + o - f;
+      float d = dot( r, r );
+      if ( d < d1 ) { d2 = d1; d1 = d; id = sandHash( i + g + 5.3 ); } else if ( d < d2 ) d2 = d;
+    }
+    d1 = sqrt( d1 ); d2 = sqrt( d2 );
+    shade = mix( shade, 0.62 + 0.24 * pow( id, 1.8 ), detail );
+    crack = mix( 1.0, mix( 0.3, 1.0, smoothstep( 0.0, 0.16, d2 - d1 ) ), detail );
+    dome = mix( 1.0, 0.85 + 0.3 * ( 1.0 - smoothstep( 0.0, 0.8, d1 ) ), detail );
+  }
+  col = mix( col, vec3( 0.216, 0.216, 0.228 ) * shade * crack * dome, k );
+}
+`;
 const _ch = new THREE.Vector3(), _cd = new THREE.Vector3(), _ce = new THREE.Vector3(), _cq = new THREE.Quaternion(), _cq2 = new THREE.Quaternion(), _cs = new THREE.Vector3(), _cm = new THREE.Matrix4(), _cy = new THREE.Vector3(0, 1, 0), _ccol = new THREE.Color();
 /** A rock's place, turn and size into m, on the rock planet's ground along d (size: m across; deep: how far into the ground, of its height). */
 function placeRockD(m, d, size, r, deep) {
@@ -1140,11 +1188,13 @@ function RockCarpet() {
   const at = useRef(null);
   // (Each cell's rocks worked out once and kept while it's near (user: it stuttered as they were all laid
   // again every few metres): a re-lay works out only the cells just come into range, and copies the rest.)
-  const cells = useRef(new Map());
+  const cells = useRef(new Map()), laid = useRef(0);
   useFrame(({ camera }) => {
     const c = THREAT.player?.pos ?? camera.position;
-    if (at.current && at.current.distanceTo(c) < CARPET_STEP) return;
+    if (at.current && at.current.distanceTo(c) < CARPET_STEP && Math.abs(WORLD_TIME.t - laid.current) < TIDE_RELAY) return;
     at.current = c.clone();
+    laid.current = WORLD_TIME.t;
+    CARPET_C.value.copy(c); // (the ground's painted rocks fade in where these sink away)
     // (Cells on the sphere by latitude and longitude, CARPET_CELL across, so a cell is the same wherever you come from.)
     const R = PLANET.radius, here = _ch.copy(c).normalize(), lat0 = Math.asin(here.y), lon0 = Math.atan2(here.z, here.x);
     const dLat = CARPET_CELL / R, rowN = Math.ceil((CARPET_R + CARPET_CELL) / CARPET_CELL);
@@ -1172,6 +1222,8 @@ function RockCarpet() {
         live.add(key);
         for (const rk of cell) {
           if (rk.hole) continue;
+          rk.h ??= WORLD_D.height(rk.d);
+          if (WORLD_D.tide(rk.d) - (rk.h + rk.size * 0.4) > DEEP_HIDE) continue; // (deep under the water)
           const dist = rk.d.angleTo(here) * R;
           if (dist > CARPET_R) continue;
           const im = meshes[rk.shape + (dist < CARPET_NEAR ? 0 : ROCK_SHAPES)];
@@ -1201,6 +1253,7 @@ function RocksD() {
       if (inHoleD(d)) { i--; continue; } // (none in the opening)
       if (h < 1.5 && r() < 0.6) { i--; continue; } // (more on the peaks and their slopes)
       const size = CRAG_SIZE[0] * Math.pow(CRAG_SIZE[1] / CRAG_SIZE[0], r() * r()), shape = Math.floor(r() * ROCK_SHAPES);
+      if (TIDE_SEA - TIDE_SHIFT - (h + size * 0.4) > DEEP_HIDE) { for (let k = 0; k < 9; k++) r(); continue; } // (always deep under the water, even at low tide: not drawn; its random numbers still drawn, so the rest stay put)
       const lat = Math.asin(d.y), lon = Math.atan2(d.z, d.x) + Math.PI;
       const b = ((Math.min(CRAG_PATCHES[0] - 1, Math.floor((lat / Math.PI + 0.5) * CRAG_PATCHES[0])) * CRAG_PATCHES[1] + Math.min(CRAG_PATCHES[1] - 1, Math.floor((lon / (Math.PI * 2)) * CRAG_PATCHES[1]))) * ROCK_SHAPES) + shape;
       bins[b].push([placeRockD(m, d, size, r, 0.3 + 0.4 * r()).clone(), 0.62 + 0.22 * r() ** 1.8]); // (the lighter ones fewer and darker, then all closer in shade: user; r() ** 1.8 keeps the order of random numbers)
